@@ -180,7 +180,7 @@ class BookingLifecycleService:
 
     # ─── START TRIP (activate) ─────────────────────────────────────────────
     @classmethod
-    async def start_trip(cls, db: AsyncSession, booking_id: int, current_user: User) -> Booking:
+    async def start_trip(cls, db: AsyncSession, booking_id: int, current_user: User, bypass_handover: bool = False) -> Booking:
         booking = await cls._load_booking_locked(db, booking_id, current_user.tenant_id)
 
         if booking.status == BookingStatus.active:
@@ -198,7 +198,8 @@ class BookingLifecycleService:
                 title="Contract Not Signed",
                 message="This trip can't start yet because the rental contract isn't signed. Send the contract to the client and wait for them to sign it.",
             )
-        if "handover" in issues:
+        # ✅ UPDATED: Only block if handover is missing AND user didn't choose to bypass
+        if "handover" in issues and not bypass_handover:
             raise ConflictError(
                 title="Handover Checklist Not Signed",
                 message="This trip can't start yet because the vehicle handover checklist hasn't been signed. Please complete the handover process at pickup.",

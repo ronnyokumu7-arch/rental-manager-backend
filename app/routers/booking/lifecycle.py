@@ -25,7 +25,7 @@ from app.dependencies.subscription import require_active_subscription
 from app.dependencies.commission_lock import require_not_commission_locked
 from app.models.bookings import CancellationReason
 from app.models.users import User
-from app.schemas.booking import BookingOut, CancelBookingPayload
+from app.schemas.booking import BookingOut, CancelBookingPayload, ActivateBookingPayload
 from app.services.booking_lifecycle import BookingLifecycleService
 
 router = APIRouter()
@@ -49,11 +49,13 @@ async def confirm_booking(
 async def activate_booking(
     request: Request,
     booking_id: int,
+    payload: Optional[ActivateBookingPayload] = None,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_active_subscription),
 ):
     """Start the trip (from pending OR confirmed). Sets vehicle→rented + commission."""
-    return await BookingLifecycleService.start_trip(db, booking_id, current_user)
+    bypass_handover = payload.bypass_handover if payload else False
+    return await BookingLifecycleService.start_trip(db, booking_id, current_user, bypass_handover=bypass_handover)
 
 
 @router.post("/{booking_id}/complete", response_model=BookingOut)

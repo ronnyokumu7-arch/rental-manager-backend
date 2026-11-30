@@ -1,3 +1,5 @@
+# app/schemas/booking.py
+
 from datetime import datetime
 from decimal import Decimal
 from typing import Optional, Dict, Any, List
@@ -80,6 +82,15 @@ class CancelBookingPayload(BaseModel):
         ..., description="client_cancelled | agency_cancelled | no_show | expired_unpaid",
     )
     note: Optional[str] = Field(default=None, max_length=500)
+
+
+# ✅ NEW: Payload for activating a booking with an optional handover bypass
+class ActivateBookingPayload(BaseModel):
+    """
+    Optional payload to allow bypassing the handover checklist on trip start.
+    bypass_handover defaults to False so existing calls without a body keep working.
+    """
+    bypass_handover: bool = False
 
 
 class BookingOut(BaseModel):
