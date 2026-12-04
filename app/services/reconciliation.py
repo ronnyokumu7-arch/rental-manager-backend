@@ -77,7 +77,7 @@ async def fix_booking_vehicle_drift(db: AsyncSession, tenant_id: int, report: di
     return fixed
 
 
-# ─── 2. SIGNED + PICKUP ARRIVED BUT NOT ACTIVE → AUTO-START (time-gated) ───
+# ─── 2. CONFIRMED + SIGNED + PICKUP ARRIVED → AUTO-START (time-gated) ───
 async def auto_start_signed_trips(db: AsyncSession, tenant_id: int) -> int:
     started = 0
     now = datetime.now(timezone.utc)
@@ -88,7 +88,7 @@ async def auto_start_signed_trips(db: AsyncSession, tenant_id: int) -> int:
         .where(
             Booking.tenant_id == tenant_id,
             Contract.signed_by_client == True,
-            Booking.status.in_([BookingStatus.pending, BookingStatus.confirmed]),
+            Booking.status == BookingStatus.confirmed,
             Booking.is_archived == False,
         )
     )

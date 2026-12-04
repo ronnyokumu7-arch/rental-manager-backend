@@ -244,6 +244,8 @@ async def _build_public_view(
         vehicle_description=f"{vehicle.make} {vehicle.model} ({vehicle.plate_number})" if vehicle else "N/A",
         vehicle_name=f"{vehicle.make} {vehicle.model}" if vehicle else None,
         vehicle_plate=vehicle.plate_number if vehicle else None,
+        booking_number=booking.booking_number if booking else None,
+        booking_status=booking.status.value if booking else None,
         booking_start_date=str(booking.start_date) if booking else None,
         booking_end_date=str(booking.end_date) if booking else None,
         driver_name=driver.full_name if driver else None,
@@ -298,6 +300,47 @@ async def accept_quotation_public(
     await invalidate_invoice_cache(booking.tenant_id)
     await invalidate_contract_cache(booking.tenant_id)
 
+    return await _build_public_view(db, invoice.id, token)
+
+
+@router.post("/public/{token}/confirm", response_model=PublicInvoiceView)
+@limiter.limit("10/minute")
+async def confirm_booking_public(
+    request: Request,
+    token: str,
+    db: AsyncSession = Depends(get_db),
+):
+    """Confirm a pending booking from its invoice share link; no document conversion."""
+    invoice = await _load_invoice_by_token(db, token)
+    if invoice.status == InvoiceStatus.void:
+        raise _voided_doc_error()
+    if invoice.doc_type != "invoice":
+        raise BadRequestError(
+            title="Quotation Needs Acceptance",
+            message="Review and accept this quotation to confirm the booking.",
+        )
+
+    booking = await _load_booking_locked(db, invoice.booking_id)
+    if booking.status in (BookingStatus.cancelled, BookingStatus.completed):
+        raise BadRequestError(
+            title="Booking No Longer Available",
+            message="This booking can no longer be confirmed. Contact the rental agency for help.",
+            action=_PUBLIC_HOME,
+        )
+
+    changed = booking.status == BookingStatus.pending
+    if changed:
+        await BookingLifecycleService.confirm_client(db, booking)
+    elif booking.status not in (BookingStatus.confirmed, BookingStatus.active):
+        raise BadRequestError(
+            title="Confirmation Unavailable",
+            message="This booking can no longer be confirmed. Contact the rental agency for help.",
+            action=_PUBLIC_HOME,
+        )
+
+    await db.commit()
+    if changed:
+        await invalidate_booking_cache(booking.tenant_id)
     return await _build_public_view(db, invoice.id, token)
 
 

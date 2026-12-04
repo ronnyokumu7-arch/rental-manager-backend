@@ -20,7 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.core import timeutils
+from app.schemas.standard_response import success_with_data
 from app.core.errors import (
     AppException,
     BadRequestError,
@@ -34,9 +34,9 @@ from app.core.limiter import limiter
 from app.db.database import get_db, set_public_rls_context, set_rls_context
 from app.models.bookings import Booking
 from app.models.contracts import Contract, ContractStatus
+from app.models.invoices import Invoice, InvoiceStatus
 from app.models.tenant_profile import TenantProfile
 from app.schemas.contract import ContractSignPayload, ContractHandoverPayload, PublicContractView
-from app.services.booking_lifecycle import BookingLifecycleService
 from app.services.notification_triggers import NotificationTriggers
 from app.services.cache import (
     invalidate_booking_cache, invalidate_vehicle_cache, invalidate_contract_cache,
@@ -145,6 +145,24 @@ async def view_contract_public(request: Request, token: str, db=Depends(get_db))
 
     booking = contract.booking
     driver = booking.driver if booking else None
+    invoice = (await db.execute(
+        select(Invoice)
+        .where(
+            Invoice.booking_id == booking.id,
+            Invoice.tenant_id == contract.tenant_id,
+            Invoice.doc_type == "invoice",
+            Invoice.status != InvoiceStatus.void,
+        )
+        .order_by(Invoice.created_at.desc())
+    )).scalars().first() if booking else None
+    invoice_token = None
+    if invoice and invoice.share_token:
+        token_is_current = (
+            invoice.share_token_expires_at is None
+            or invoice.share_token_expires_at >= datetime.now(timezone.utc)
+        )
+        if token_is_current:
+            invoice_token = invoice.share_token
 
     tenant_profile = None
     if booking.tenant_id:
@@ -186,6 +204,10 @@ async def view_contract_public(request: Request, token: str, db=Depends(get_db))
         end_date=str(booking.end_date),
         total_amount=str(booking.total_amount),
         currency_code=booking.currency_code,
+        invoice_token=invoice_token,
+        invoice_status=invoice.status.value if invoice else None,
+        invoice_amount_due=str(invoice.amount_due) if invoice else None,
+        invoice_amount_paid=str(invoice.amount_paid or 0) if invoice else None,
         status=contract.status,
         signed_by_client=contract.signed_by_client,
         created_at=contract.created_at,
@@ -300,18 +322,8 @@ async def sign_contract_public(
         # ✅ FIX: Use logger.exception to capture full traceback in production
         logger.exception("Failed to trigger contract signed notification")
 
-    # ✅ AUTO-START: only when pickup time has arrived (now or past).
-    # Future pickups stay pending/confirmed — the scheduler starts them at pickup time.
-    raw_pickup = booking.pickup_at or booking.start_date
-    if raw_pickup is not None:
-        pickup_at = timeutils.normalize(raw_pickup)
-        if pickup_at <= now:
-            try:
-                await BookingLifecycleService.start_trip_auto(db, booking)
-            except Exception as e:
-                # ✅ Phase B: log instead of silent pass — signing still succeeds
-                # ✅ FIX: Use logger.exception to capture full traceback in production
-                logger.exception(f"Auto-start skipped for booking {booking.id}")
+    # Signing records the client's agreement. Confirmation remains an explicit
+    # action on the invoice page or in the operator dashboard.
 
     await db.commit()
     await set_rls_context(db, tenant_id=contract.tenant_id)
@@ -322,13 +334,11 @@ async def sign_contract_public(
     await invalidate_vehicle_cache(booking.tenant_id)
     await invalidate_contract_cache(booking.tenant_id)
 
-    return {
-        "type": "success",
-        "title": "Contract Signed",
-        "message": "Thank you — your rental agreement is confirmed. The agency has been notified.",
-        "contract_number": contract.contract_number,
-        "signed_at": now.isoformat(),
-    }
+    return success_with_data(
+        title="Contract Signed",
+        message="Thank you — your rental agreement is confirmed. The agency has been notified.",
+        data={"contract_number": contract.contract_number, "signed_at": now.isoformat()},
+    )
 
 
 # =============================================================================
@@ -406,10 +416,8 @@ async def submit_handover_public(
     # ✅ Invalidate contract cache so the dashboard reflects the handover instantly
     await invalidate_contract_cache(contract.tenant_id)
 
-    return {
-        "type": "success",
-        "title": "Handover Confirmed",
-        "message": "Thank you — the vehicle handover checklist has been recorded and signed.",
-        "contract_number": contract.contract_number,
-        "handover_signed_at": now.isoformat(),
-    }
+    return success_with_data(
+        title="Handover Confirmed",
+        message="Thank you — the vehicle handover checklist has been recorded and signed.",
+        data={"contract_number": contract.contract_number, "handover_signed_at": now.isoformat()},
+    )

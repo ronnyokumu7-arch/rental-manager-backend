@@ -8,7 +8,7 @@ parsing. Route paths are unchanged so the existing frontend keeps working
 until Phase 5 updates labels/buttons.
 
 Endpoints:
-  POST /{id}/confirm    → service.confirm   (client-driven via quotation accept)
+  POST /{id}/confirm    → service.confirm   (operator action or quotation accept)
   POST /{id}/activate   → service.start_trip (from pending|confirmed)
   POST /{id}/complete   → service.complete  (sets actual_return_at + mileage_due)
   POST /{id}/cancel     → service.cancel(reason)
@@ -39,8 +39,7 @@ async def confirm_booking(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_not_commission_locked),
 ):
-    """Confirm a pending booking. (Dashboard button removed in Phase 5;
-    the public quotation-accept flow is the primary driver.)"""
+    """Confirm a pending booking after operator review."""
     return await BookingLifecycleService.confirm(db, booking_id, current_user)
 
 
@@ -53,7 +52,7 @@ async def activate_booking(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_active_subscription),
 ):
-    """Start the trip (from pending OR confirmed). Sets vehicle→rented + commission."""
+    """Start a confirmed trip. Sets vehicle→rented + commission."""
     bypass_handover = payload.bypass_handover if payload else False
     return await BookingLifecycleService.start_trip(db, booking_id, current_user, bypass_handover=bypass_handover)
 

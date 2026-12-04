@@ -1,16 +1,9 @@
 """
-Invoice + Quotation creation/update for bookings.
+Invoice and legacy booking-quotation helpers.
 
-✅ PHASE 1 SINGLE SOURCE OF TRUTH:
-  - Totals come from the booking snapshot (booking.total_amount / computed_total).
-  - Rate overrides (custom_rate) re-price via the pure self-drive engine
-    (quote_selfdrive). No legacy config tables, no local day math.
-
-✅ LIFECYCLE (quotation pipeline):
-  - create_quotation_for_booking  → auto-called on booking create (doc_type=quotation)
-  - morph_quotation_to_invoice    → called on client accept (quotation → invoice,
-                                    due_date = rental start)
-  New functions flush (don't commit) so callers commit atomically.
+Totals come from the booking snapshot. Rate overrides re-price through the
+self-drive engine. Legacy quotation helpers remain for already-shared booking
+quotation links; new quotations use their standalone model.
 """
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -65,7 +58,7 @@ async def create_invoice_for_booking(
     Precedence for the invoice amount:
       custom_amount  >  engine total (after custom_rate re-price)  >  booking.total_amount
     """
-    existing_stmt = select(Invoice).where(Invoice.booking_id == booking.id)
+    existing_stmt = select(Invoice).where(Invoice.booking_id == booking.id, Invoice.doc_type == "invoice")
     existing_result = await db.execute(existing_stmt)
     existing_invoice = existing_result.scalars().first()
 

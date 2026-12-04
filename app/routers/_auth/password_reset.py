@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, Request, status
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.schemas.standard_response import success
 from app.core.config import get_settings
 from app.core.errors import ValidationFailedError
 from app.core.limiter import limiter
@@ -199,8 +200,7 @@ async def reset_password(
     except Exception as e:
         print(f"⚠️ Password reset confirmation email failed for user {user.id}: {e}")
 
-    return {
-        "type": "success",
-        "title": "Password Updated",
-        "message": "Password reset successfully. You can now log in with your new password.",
-    }
+    return success(
+        title="Password Updated",
+        message="Password reset successfully. You can now log in with your new password.",
+    )

@@ -1,9 +1,9 @@
 """
-✅ CREATE + QUOTE — CONTRACT v2: thin handlers over the booking factory.
+✅ CREATE + QUOTE — thin handlers over the booking factory.
 
   POST /quote  → truthful live preview for the unified datetime control
-  POST /       → create (factory owns schedule, conflicts, pricing, quotation,
-                 tasks, activity logs, cache invalidation — one atomic commit)
+  POST /       → direct pending booking with schedule, conflicts, pricing,
+                 tasks, activity logs, and cache invalidation
 
 Pricing rule (untouched): vehicle rate × billable days via the pure engines.
 All datetimes flow through app/core/timeutils.py (aware-only, naive→EAT,
@@ -71,6 +71,8 @@ async def quote_booking(
         toll_fees=quote.toll_fees,
         parking_fees=quote.parking_fees,
         delivery_fee=quote.delivery_fee,  # ✅ NEW: Pass delivery fee to factory
+        is_historical=quote.is_historical,
+        actual_return_raw=quote.actual_return_at,
     )
 
 
@@ -86,9 +88,8 @@ async def create_booking(
     current_user: User = Depends(require_not_commission_locked),
 ):
     """
-    ✅ QUOTATION PIPELINE preserved: the factory creates the booking together
-    with its quotation (doc_type=quotation, status=sent, share_token ready)
-    in ONE atomic commit. Client accepts on the public page → morph to
-    invoice + pending→confirmed.
+    Direct bookings start pending for operator review and confirmation; they do
+    not create a booking-linked quotation. Standalone quotations use /quotations
+    and create their booking only after acceptance and client verification.
     """
     return await booking_factory.create_booking(db, booking, current_user)

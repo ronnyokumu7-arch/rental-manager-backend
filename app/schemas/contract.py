@@ -99,6 +99,10 @@ class PublicContractView(BaseModel):
     end_date: str
     total_amount: str
     currency_code: str
+    invoice_token: Optional[str] = None
+    invoice_status: Optional[str] = None
+    invoice_amount_due: Optional[str] = None
+    invoice_amount_paid: Optional[str] = None
     status: ContractStatus
     signed_by_client: bool
     created_at: datetime

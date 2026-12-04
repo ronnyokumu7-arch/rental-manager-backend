@@ -37,6 +37,10 @@ class FakeSession:
         self.statements.append(statement)
         return FakeResult(self.results.pop(0) if self.results else None)
 
+    async def scalar(self, statement):
+        self.statements.append(statement)
+        return False
+
     def add(self, value):
         self.added.append(value)
 
@@ -98,7 +102,8 @@ async def test_public_payment_report_stays_pending_and_does_not_change_invoice(m
         request("/invoices/public/token/pay"),
         "token",
         PublicPaymentCreate(amount=Decimal("100.00"), method=PaymentMethod.mpesa, reference="ABC123"),
-        db,
+        background_tasks=public_invoice.BackgroundTasks(),
+        db=db,
     )
 
     claim = db.added[0]

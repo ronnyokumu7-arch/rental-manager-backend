@@ -40,6 +40,7 @@ from app.routers import (
     financials,
     health,
     invoices,
+    quotations,
     investor_contracts,
     investors,
     notifications,  # ✅ ADDED: Notifications router
@@ -166,6 +167,7 @@ routers = [
     bookings,
     subscriptions,
     invoices,
+    quotations,
     payments,
     payment_verifications,
     pricing,

@@ -32,6 +32,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.schemas.standard_response import success, success_with_data
 from app.core.errors import (
     AppException,
     BadRequestError,
@@ -47,6 +48,7 @@ from app.db.database import get_db, set_public_rls_context, set_rls_context
 from app.dependencies.auth import get_current_user
 from app.dependencies.subscription import require_active_subscription
 from app.models.client_invite import ClientInvite, ClientInviteStatus
+from app.models.quotations import Quotation, QuotationStatus
 from app.models.clients import Client, ClientStatus
 from app.models.tenants import Tenant
 from app.models.users import User
@@ -279,11 +281,10 @@ async def revoke_invite(
     invite.status = ClientInviteStatus.revoked
     invite.uploaded_files = None
     await db.commit()
-    return {
-        "type": "success",
-        "title": "Invite Revoked",
-        "message": "The onboarding link has been deactivated. Any uploaded files were cleaned up.",
-    }
+    return success(
+        title="Invite Revoked",
+        message="The onboarding link has been deactivated. Any uploaded files were cleaned up.",
+    )
 
 
 # ── PUBLIC SIDE (no auth) ───────────────────────────────────────────────────
@@ -434,6 +435,15 @@ async def submit_invite(
         invite.status = ClientInviteStatus.accepted
         invite.accepted_client_id = client.id
         invite.uploaded_files = None
+        quotation = (await db.execute(
+            select(Quotation).where(
+                Quotation.share_token == token,
+                Quotation.tenant_id == invite.tenant_id,
+                Quotation.status == QuotationStatus.accepted,
+            ).with_for_update()
+        )).scalars().first()
+        if quotation is not None and quotation.client_id is None:
+            quotation.client_id = client.id
         await db.commit()
     except IntegrityError:
         await db.rollback()
@@ -536,13 +546,11 @@ async def upload_invite_document(
             except Exception:
                 pass
 
-        return {
-            "type": "success",
-            "title": "Document Received",
-            "message": "Your document was uploaded successfully.",
-            "url": file_url,
-            "field": field,
-        }
+        return success_with_data(
+            title="Document Received",
+            message="Your document was uploaded successfully.",
+            data={"url": file_url, "field": field},
+        )
     except AppException:
         raise
     except Exception as e:

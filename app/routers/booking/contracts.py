@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.schemas.standard_response import success_with_data
 from app.core.errors import ConflictError
 from app.db.database import get_db
 from app.core.limiter import limiter
@@ -76,11 +77,12 @@ async def generate_contract_for_booking(
     await invalidate_contract_cache(current_user.tenant_id)   # ✅ ADD
 
     # ✅ Phase B: success envelope (old keys preserved)
-    return {
-        "type": "success",
-        "title": "Contract Ready",
-        "message": "The contract is ready to review and send to the client.",
-        "contract_id": contract.id,
-        "contract_number": contract.contract_number,
-        "pdf_path": contract.pdf_path
-    }
+    return success_with_data(
+        title="Contract Ready",
+        message="The contract is ready to review and send to the client.",
+        data={
+            "contract_id": contract.id,
+            "contract_number": contract.contract_number,
+            "pdf_path": contract.pdf_path,
+        },
+    )

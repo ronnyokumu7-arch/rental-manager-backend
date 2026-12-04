@@ -71,4 +71,7 @@ __all__ = [
     "LeaseStatus",
     # ✅ CRITICAL FIX: Export InvestorContract
     "InvestorContract",
+    "Quotation",
+    "QuotationStatus",
 ]
+from app.models.quotations import Quotation, QuotationStatus

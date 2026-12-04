@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.schemas.standard_response import success_with_data
 from app.core.config import get_settings
 from app.core.errors import BadRequestError, NotFoundError, ServerError
 from app.core.limiter import limiter
@@ -155,14 +156,15 @@ async def generate_share_link(
     await db.refresh(contract)
     await invalidate_contract_cache(current_user.tenant_id)
 
-    return {
-        "type": "success",
-        "title": "Share Link Ready",
-        "message": "The signing link is valid for 30 days.",
-        "share_token": contract.share_token,
-        "share_url": f"{settings.frontend_url.rstrip('/')}/contracts/view/{contract.share_token}",
-        "expires_at": contract.share_token_expires_at,
-    }
+    return success_with_data(
+        title="Share Link Ready",
+        message="The signing link is valid for 30 days.",
+        data={
+            "share_token": contract.share_token,
+            "share_url": f"{settings.frontend_url.rstrip('/')}/contracts/view/{contract.share_token}",
+            "expires_at": contract.share_token_expires_at,
+        },
+    )
 
 
 @router.post("/{contract_id}/send-to-client", response_model=ContractOut)

@@ -104,6 +104,16 @@ def success(
     return SuccessResponse(title=title, message=message, action=action, details=details)
 
 
+def success_with_data(
+    title: str,
+    message: str,
+    data: dict[str, Any],
+    action: Optional[ActionButton] = None,
+) -> dict[str, Any]:
+    """Return a StandardResponse success envelope alongside legacy payload keys."""
+    return {**data, **success(title=title, message=message, action=action).to_dict()}
+
+
 def error(
     title: str,
     message: str,

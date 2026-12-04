@@ -113,12 +113,19 @@ def resolve_schedule(
 # ---------------------------------------------------------------------------
 # VALIDATION
 # ---------------------------------------------------------------------------
-def validate_new_schedule(pickup: datetime, return_at: datetime) -> None:
+def validate_new_schedule(
+    pickup: datetime, return_at: datetime, *, allow_historical: bool = False,
+) -> None:
     """
-    New bookings: block strictly-past pickups (2-min grace), require return > pickup.
+    Standard bookings block strictly-past pickups. Backfilled rentals require
+    a pickup in the past, while their return may be past or future. Both paths
+    require return > pickup.
     Raises ValueError (mapped to 422 by callers).
     """
-    if pickup < now_utc() - PAST_GRACE:
+    now = now_utc()
+    if allow_historical and pickup >= now:
+        raise ValueError("A backfilled rental must have a pickup time in the past.")
+    if not allow_historical and pickup < now - PAST_GRACE:
         raise ValueError("Pickup time cannot be in the past. Please select now or a future date and time.")
     if return_at <= pickup:
         raise ValueError("Return must be strictly after pickup.")

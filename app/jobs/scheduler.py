@@ -92,6 +92,17 @@ def start_scheduler():
         logger.error(f"❌ Could not import subscription_jobs: {e}", exc_info=True)
 
     try:
+        from app.jobs.quotation_jobs import expire_unaccepted_quotations
+        jobs_to_register.append((
+            expire_unaccepted_quotations,
+            CronTrigger(hour=2, minute=0),
+            "quotation_expiry",
+            "Expire unaccepted quotations",
+        ))
+    except Exception as e:
+        logger.error("Could not import quotation expiry job: %s", e, exc_info=True)
+
+    try:
         from app.jobs.booking_jobs import run_booking_auto_archive
         jobs_to_register.append((
             run_booking_auto_archive,

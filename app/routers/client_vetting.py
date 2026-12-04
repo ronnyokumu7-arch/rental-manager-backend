@@ -14,6 +14,7 @@
   - Tokens are single-use and expire (72h default).
 """
 import io
+import logging
 import os
 import secrets
 from datetime import datetime, timedelta, timezone
@@ -24,6 +25,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.schemas.standard_response import success
 from app.core.errors import BadRequestError, ConflictError, GoneError, NotFoundError, ServerError, ValidationFailedError, navigate_action
 from app.core.limiter import limiter
 from app.db.database import get_db, set_public_rls_context, set_rls_context
@@ -46,7 +48,9 @@ from app.schemas.vetting import (
 from app.services.client_verification import missing_client_verification_requirements
 from app.services.document_security import secure_prepare, register_document, assert_allowed_content_type
 from app.services.storage import upload_file
+from app.services.quotations import materialize_verified_quotation
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 _PUBLIC_HOME = navigate_action("Go Home", "/")
@@ -321,7 +325,7 @@ async def save_vetting_driving_details(
     _save_client_driving_details(client, payload)
 
     await db.commit()
-    return {"type": "success", "message": "Driving details saved."}
+    return success(title="Driving Details Saved", message="Driving details saved.")
 
 
 @router.post("/vetting/{token}/upload-document", status_code=status.HTTP_201_CREATED)
@@ -440,7 +444,7 @@ async def upload_vetting_selfie(
         
     await db.commit()
     
-    return {"type": "success", "title": "Selfie Received", "message": "Your identity photo was uploaded securely."}
+    return success(title="Selfie Received", message="Your identity photo was uploaded securely.")
 
 
 # ─── PUBLIC: SUBMIT ──────────────────────────────────────────────────────────
@@ -483,7 +487,7 @@ async def submit_vetting(request: Request, token: str, payload: VettingSubmitPay
     target.verification_expires_at = None
     
     await db.commit()
-    return {"type": "success", "title": "Submission Received", "message": "Your documents are now under review."}
+    return success(title="Submission Received", message="Your documents are now under review.")
 
 
 # ─── ADMIN: REVIEW ───────────────────────────────────────────────────────────
@@ -536,7 +540,22 @@ async def review_client(
         client.verification_expires_at = None
         
     await db.commit()
-    return {"type": "success", "message": f"Client {payload.decision}d successfully."}
+    if payload.decision == "approve":
+        try:
+            from sqlalchemy import select
+            from app.models.quotations import Quotation, QuotationStatus
+            accepted = (await db.execute(select(Quotation.id).where(
+                Quotation.tenant_id == scope.tenant_id,
+                Quotation.client_id == client.id,
+                Quotation.status == QuotationStatus.accepted,
+                Quotation.booking_id.is_(None),
+            ))).scalars().all()
+            for quotation_id in accepted:
+                await materialize_verified_quotation(db, quotation_id, scope.tenant_id, current_user.id)
+        except Exception as exc:
+            await db.rollback()
+            logger.exception("Verified client, but accepted quotation conversion needs retry: %s", exc)
+    return success(title="Client Verification Updated", message=f"Client {payload.decision}d successfully.")
 
 
 @router.post("/drivers/{driver_id}/review")
@@ -569,4 +588,4 @@ async def review_driver(
         driver.verification_expires_at = None
         
     await db.commit()
-    return {"type": "success", "message": f"Driver {payload.decision}d successfully."}
+    return success(title="Driver Verification Updated", message=f"Driver {payload.decision}d successfully.")

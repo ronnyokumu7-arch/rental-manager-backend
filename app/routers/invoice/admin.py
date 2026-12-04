@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.schemas.standard_response import success_with_data
 from app.core.config import get_settings
 from app.core.errors import (
     AppException,
@@ -349,11 +350,12 @@ async def generate_invoice_share_link(
 
     # ✅ Use settings.frontend_url instead of os.getenv
     base_url = settings.frontend_url.rstrip("/")
-    return {
-        "type": "success",
-        "title": "Share Link Ready",
-        "message": "The payment link is valid for 30 days.",
-        "share_token": invoice.share_token,
-        "share_url": f"{base_url}/invoice/{invoice.share_token}",
-        "expires_at": invoice.share_token_expires_at.isoformat(),
-    }
+    return success_with_data(
+        title="Share Link Ready",
+        message="The payment link is valid for 30 days.",
+        data={
+            "share_token": invoice.share_token,
+            "share_url": f"{base_url}/invoice/{invoice.share_token}",
+            "expires_at": invoice.share_token_expires_at.isoformat(),
+        },
+    )

@@ -185,10 +185,10 @@ class BookingLifecycleService:
 
         if booking.status == BookingStatus.active:
             return await cls._reload(db, booking.id)          # idempotent
-        if booking.status not in (BookingStatus.pending, BookingStatus.confirmed):
+        if booking.status != BookingStatus.confirmed:
             raise BadRequestError(
                 title="Trip Can't Start",
-                message="Only pending or confirmed bookings can start. Check the booking status and try again.",
+                message="Confirm this booking before starting the trip.",
             )
 
         # ✅ TRIP-START GATE: friendly, specific blockers
@@ -516,16 +516,16 @@ class BookingLifecycleService:
     @classmethod
     async def start_trip_auto(cls, db: AsyncSession, booking: Booking) -> Booking:
         """
-        ✅ Signed-at-handover ⇒ auto-start. FLUSH only — caller commits.
-        No authenticated user (public sign) → commission created_by=None.
+        Start a confirmed booking after signature and payment gates pass.
+        FLUSH only — caller commits; no authenticated user means system-triggered.
         Raises if preconditions fail — caller falls back to manual Start Trip.
         """
         if booking.status == BookingStatus.active:
             return booking
-        if booking.status not in (BookingStatus.pending, BookingStatus.confirmed):
+        if booking.status != BookingStatus.confirmed:
             raise BadRequestError(
                 title="Trip Can't Start",
-                message="This booking can't start in its current status. Check the booking status and try again.",
+                message="Confirm this booking before the trip can start.",
             )
 
         # ✅ TRIP-START GATE: silently skip until signed + paid (scheduler retries)

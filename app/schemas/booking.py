@@ -35,8 +35,10 @@ class BookingBase(BaseModel):
 
     # ✅ MILESTONE 1: Service type + exact times (primary input)
     service_type: str = "selfdrive"
+    is_historical: bool = False
     pickup_at: Optional[datetime] = None
     scheduled_return_at: Optional[datetime] = None
+    actual_return_at: Optional[datetime] = None
 
     # ✅ MILESTONE 2: Staff driver assignment (validated tenant-side)
     driver_id: Optional[int] = None
@@ -161,6 +163,8 @@ class BookingQuote(BaseModel):
     vehicle_id: int
     pickup_at: Optional[datetime] = None
     return_at: Optional[datetime] = None
+    actual_return_at: Optional[datetime] = None
+    is_historical: bool = False
     service_type: str = "selfdrive"
     driver_id: Optional[int] = None
     toll_fees: Decimal = Field(default=0.00, ge=0, decimal_places=2)

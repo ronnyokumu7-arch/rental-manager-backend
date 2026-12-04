@@ -140,7 +140,7 @@ class PublicInvoiceView(BaseModel):
 
     ✅ LIFECYCLE: `doc_type` drives the morphing public page:
       - "quotation" → [Accept & Confirm] [Cancel Booking] [Reschedule]
-      - "invoice"   → [Pay] / [Record Payment]
+      - "invoice"   → [Confirm Booking] when pending, plus [Pay] / [Record Payment]
     """
     id: int
     invoice_number: str
@@ -177,6 +177,7 @@ class PublicInvoiceView(BaseModel):
 
     # Booking reference
     booking_number: Optional[str] = None
+    booking_status: Optional[str] = None
     booking_start_date: Optional[str] = None
     booking_end_date: Optional[str] = None
 

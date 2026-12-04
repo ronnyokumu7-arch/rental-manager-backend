@@ -3,7 +3,7 @@
 
 Modes:
   - quote_new    : dry-run pricing for a new booking (no writes)
-  - create       : commit mode (booking + quotation born atomically)
+  - create       : commit mode for a direct operator-created booking
   - quote_change : dry-run extend / reduce / reschedule with delta (no writes)
   - apply_change : commit mode for changes (recompute-diff, invoice sync, log)
 
@@ -40,8 +40,7 @@ from app.models.vehicles import Vehicle, VehicleStatus
 from app.schemas.booking import BookingCreate
 from app.services.activity_log import ActivityLogService
 from app.services.booking_tasks import BookingTaskService
-from app.services.cache import invalidate_booking_cache, invalidate_invoice_cache
-from app.services.invoices import create_quotation_for_booking
+from app.services.cache import invalidate_booking_cache, invalidate_invoice_cache, invalidate_vehicle_cache
 from app.services.number_generator import generate_booking_number
 from app.services.pricing_airport import quote_airport_transfer
 from app.services.pricing_prodriver import quote_prodriver
@@ -49,6 +48,7 @@ from app.services.pricing_selfdrive import quote_selfdrive
 from app.services.pricing_wedding import quote_wedding
 from app.services.activity_logs.booking import BookingActivityLogger
 from app.services.activity_logs.client import ClientActivityLogger
+from app.services.activity_logs.vehicle import VehicleActivityLogger
 
 SELFDRIVE = "selfdrive"
 AIRPORT_TRANSFER = "airport_transfer"
@@ -69,7 +69,9 @@ def _lines_payload(quote) -> list:
     ]
 
 
-async def _load_vehicle(db: AsyncSession, tenant_id: int, vehicle_id: int) -> Vehicle:
+async def _load_vehicle(
+    db: AsyncSession, tenant_id: int, vehicle_id: int, *, allow_historical: bool = False,
+) -> Vehicle:
     vehicle = (await db.execute(select(Vehicle).where(
         Vehicle.id == vehicle_id, Vehicle.tenant_id == tenant_id,
     ))).scalars().first()
@@ -78,7 +80,7 @@ async def _load_vehicle(db: AsyncSession, tenant_id: int, vehicle_id: int) -> Ve
             title="Vehicle Not Found",
             message="We couldn't find this vehicle. Refresh the list and try again.",
         )
-    if vehicle.status != VehicleStatus.available or vehicle.is_archived:
+    if not allow_historical and (vehicle.status != VehicleStatus.available or vehicle.is_archived):
         raise ConflictError(
             title="Vehicle Unavailable",
             message="This vehicle is not available for booking. Choose another available vehicle.",
@@ -115,18 +117,21 @@ async def _assert_vehicle_free(
     db: AsyncSession, *, tenant_id: int, vehicle_id: int,
     pickup: datetime, ret: datetime, plate: str,
     exclude_booking_id: Optional[int] = None,
+    include_completed: bool = False,
 ) -> None:
     """Time-exact double-booking prevention (lifted from router; reusable for changes)."""
+    blocking_statuses = LIVE_STATUSES + ([BookingStatus.completed] if include_completed else [])
     stmt = select(Booking.id).where(
         Booking.vehicle_id == vehicle_id,
         Booking.tenant_id == tenant_id,
-        Booking.is_archived == False,
-        Booking.status.in_(LIVE_STATUSES),
+        Booking.status.in_(blocking_statuses),
         and_(
             func.coalesce(Booking.pickup_at, Booking.start_date) < ret,
             func.coalesce(Booking.scheduled_return_at, Booking.end_date) > pickup,
         ),
     )
+    if not include_completed:
+        stmt = stmt.where(Booking.is_archived == False)
     if exclude_booking_id is not None:
         stmt = stmt.where(Booking.id != exclude_booking_id)
     if (await db.execute(stmt)).scalars().first():
@@ -281,23 +286,49 @@ async def quote_new(
     service_type: str = SELFDRIVE, driver_id: Optional[int] = None,
     service_details: Optional[Dict[str, Any]] = None,
     toll_fees: Decimal = Decimal("0"), parking_fees: Decimal = Decimal("0"),
-    delivery_fee: Decimal = Decimal("0"),
+    delivery_fee: Decimal = Decimal("0"), is_historical: bool = False,
+    actual_return_raw: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """Dry-run pricing with defaults (pickup=now, return=+1d) and conflict check."""
-    vehicle = await _load_vehicle(db, tenant_id, vehicle_id)
+    vehicle = await _load_vehicle(db, tenant_id, vehicle_id, allow_historical=is_historical)
     driver = await load_driver_assignment(db, tenant_id, driver_id)
 
     pickup, ret = timeutils.resolve_schedule(pickup_raw, return_raw)
     try:
-        timeutils.validate_new_schedule(pickup, ret)
+        timeutils.validate_new_schedule(pickup, ret, allow_historical=is_historical)
     except ValueError as e:
         raise ValidationFailedError(title="Invalid Schedule", message=str(e))
 
+    actual_return = timeutils.normalize(actual_return_raw) if actual_return_raw else None
+    if actual_return is not None:
+        if not is_historical:
+            raise ValidationFailedError(
+                title="Invalid Actual Return",
+                message="An actual return time can only be supplied for a backfilled rental.",
+            )
+        if actual_return >= timeutils.now_utc() or actual_return <= pickup:
+            raise ValidationFailedError(
+                title="Invalid Actual Return",
+                message="The actual return time must be in the past and after pickup.",
+            )
+
+    is_ongoing_backfill = is_historical and actual_return is None
+    if is_ongoing_backfill and (
+        vehicle.is_archived
+        or vehicle.status not in (VehicleStatus.available, VehicleStatus.rented)
+    ):
+        raise ConflictError(
+            title="Vehicle Unavailable",
+            message="This vehicle is not available for an ongoing rental record. Check its current booking and fleet status.",
+        )
+
+    occupancy_end = actual_return or ret
     await _assert_vehicle_free(db, tenant_id=tenant_id, vehicle_id=vehicle_id,
-                               pickup=pickup, ret=ret, plate=vehicle.plate_number)
+                               pickup=pickup, ret=occupancy_end, plate=vehicle.plate_number,
+                               include_completed=is_historical)
 
     price = _price(service_type=service_type, vehicle=vehicle, driver=driver,
-                   pickup=pickup, ret=ret, service_details=service_details,
+                   pickup=pickup, ret=occupancy_end, service_details=service_details,
                    toll_fees=toll_fees, parking_fees=parking_fees,
                    delivery_fee=delivery_fee)
     return _quote_payload(service_type, pickup, ret, price)
@@ -307,7 +338,7 @@ async def quote_new(
 # MODE 2: CREATE (COMMIT)
 # =============================================================================
 async def create_booking(db: AsyncSession, intent: BookingCreate, user: User) -> Booking:
-    """Full atomic create: validate → schedule → price → persist → quotation → tasks/logs."""
+    """Create a pending direct booking or an active/completed backfill."""
     # 1. Client (lifted)
     client = (await db.execute(select(Client).where(
         Client.id == intent.client_id, Client.tenant_id == user.tenant_id,
@@ -324,7 +355,9 @@ async def create_booking(db: AsyncSession, intent: BookingCreate, user: User) ->
         )
 
     # 2. Vehicle + driver
-    vehicle = await _load_vehicle(db, user.tenant_id, intent.vehicle_id)
+    vehicle = await _load_vehicle(
+        db, user.tenant_id, intent.vehicle_id, allow_historical=intent.is_historical,
+    )
     driver = await load_driver_assignment(db, user.tenant_id, intent.driver_id)
 
     # 3. ✅ Schedule: exact > legacy > defaults; aware-only validation
@@ -333,16 +366,41 @@ async def create_booking(db: AsyncSession, intent: BookingCreate, user: User) ->
         intent.scheduled_return_at or intent.end_date,
     )
     try:
-        timeutils.validate_new_schedule(pickup, ret)
+        timeutils.validate_new_schedule(pickup, ret, allow_historical=intent.is_historical)
     except ValueError as e:
         raise ValidationFailedError(title="Invalid Schedule", message=str(e))
 
+    actual_return = timeutils.normalize(intent.actual_return_at) if intent.actual_return_at else None
+    if actual_return is not None:
+        if not intent.is_historical:
+            raise ValidationFailedError(
+                title="Invalid Actual Return",
+                message="An actual return time can only be supplied for a backfilled rental.",
+            )
+        if actual_return >= timeutils.now_utc() or actual_return <= pickup:
+            raise ValidationFailedError(
+                title="Invalid Actual Return",
+                message="The actual return time must be in the past and after pickup.",
+            )
+
+    occupancy_end = actual_return or ret
     await _assert_vehicle_free(db, tenant_id=user.tenant_id, vehicle_id=vehicle.id,
-                               pickup=pickup, ret=ret, plate=vehicle.plate_number)
+                               pickup=pickup, ret=occupancy_end, plate=vehicle.plate_number,
+                               include_completed=intent.is_historical)
+
+    is_ongoing_backfill = intent.is_historical and actual_return is None
+    if is_ongoing_backfill and (
+        vehicle.is_archived
+        or vehicle.status not in (VehicleStatus.available, VehicleStatus.rented)
+    ):
+        raise ConflictError(
+            title="Vehicle Unavailable",
+            message="This vehicle is not available for an ongoing rental record. Check its current booking and fleet status.",
+        )
 
     # 4. ✅ Price (server is source of truth)
     price = _price(service_type=intent.service_type, vehicle=vehicle, driver=driver,
-                   pickup=pickup, ret=ret, service_details=intent.service_details,
+                   pickup=pickup, ret=occupancy_end, service_details=intent.service_details,
                    toll_fees=intent.toll_fees, parking_fees=intent.parking_fees,
                    delivery_fee=intent.delivery_fee)
 
@@ -354,6 +412,7 @@ async def create_booking(db: AsyncSession, intent: BookingCreate, user: User) ->
         pickup_location=intent.pickup_location, return_location=intent.return_location,
         start_date=pickup, end_date=ret,
         pickup_at=pickup, scheduled_return_at=ret,
+        actual_return_at=actual_return,
         service_type=intent.service_type, service_details=intent.service_details,
         driver_id=driver.id if driver else None,
         toll_fees=intent.toll_fees, parking_fees=intent.parking_fees,
@@ -362,20 +421,48 @@ async def create_booking(db: AsyncSession, intent: BookingCreate, user: User) ->
         computed_total=price["computed_total"], total_amount=price["computed_total"],
         manually_adjusted=False, price_note=None,
         currency_code=intent.currency_code or "KES",
-        tenant_id=user.tenant_id, status=BookingStatus.pending,
+        tenant_id=user.tenant_id,
+        status=(
+            BookingStatus.completed if intent.is_historical and not is_ongoing_backfill
+            else BookingStatus.active if is_ongoing_backfill
+            else BookingStatus.pending
+        ),
         booking_number=booking_number,
     )
     db.add(db_booking)
     await db.flush()
 
-    # 6. Quotation born with the booking (atomic)
-    await create_quotation_for_booking(db_booking, db)
+    # Backfilled ongoing rentals become active and mark the vehicle rented;
+    # returned records leave current fleet status intact and flag mileage.
+    if intent.is_historical:
+        if is_ongoing_backfill:
+            vehicle.status = VehicleStatus.rented
+        else:
+            vehicle.mileage_due = True
+        from app.services.booking_lifecycle import BookingLifecycleService
+        await BookingLifecycleService._create_commission_event(
+            db, db_booking, user.tenant_id, user.id,
+        )
     await db.commit()
     await db.refresh(db_booking)
 
+    # Record the fleet transition for an already-started rental backfilled today.
+    if is_ongoing_backfill:
+        try:
+            await VehicleActivityLogger.on_rented(
+                db=db, tenant_id=user.tenant_id, user_id=user.id, vehicle=vehicle,
+                booking_number=db_booking.booking_number, client_name=client.full_name,
+            )
+        except Exception as e:
+            print(f"⚠️ Warning: Failed to log backfilled vehicle rental: {e}")
+
     # 7. Tasks + activity logs (non-blocking; lifted)
     try:
-        await BookingTaskService.on_booking_created(db, db_booking, client.full_name, vehicle.plate_number)
+        await BookingTaskService.on_booking_created(
+            db, db_booking, client.full_name, vehicle.plate_number,
+            historical=intent.is_historical,
+            ongoing=is_ongoing_backfill,
+        )
     except Exception as e:
         print(f"⚠️ Warning: Failed to create tasks for booking {db_booking.id}: {e}")
     try:
@@ -393,6 +480,8 @@ async def create_booking(db: AsyncSession, intent: BookingCreate, user: User) ->
 
     await invalidate_booking_cache(user.tenant_id)
     await invalidate_invoice_cache(user.tenant_id)
+    if intent.is_historical:
+        await invalidate_vehicle_cache(user.tenant_id)
 
     from sqlalchemy.orm import selectinload
     result = await db.execute(
