@@ -307,7 +307,7 @@
                         {% if has_discount %}
                         <tr class="fee-row">
                             <td>
-                                Discount ({{ '%.2f'|format(discount_percent) }}%)
+                                Discount ({{ discount_percent_display }}%)
                                 {% if invoice.discount_reason %}
                                 <div class="sub-item">{{ invoice.discount_reason }}</div>
                                 {% endif %}

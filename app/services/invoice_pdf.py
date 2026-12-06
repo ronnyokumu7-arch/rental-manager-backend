@@ -64,6 +64,7 @@ async def generate_invoice_pdf(invoice: Invoice, db: AsyncSession) -> bytes:
         Decimal(invoice.discount_amount or 0) if has_discount else Decimal("0.00")
     )
     gross_total = amount_due_decimal + discount_amount
+    discount_percent_display = f"{discount_percent:.6f}".rstrip("0").rstrip(".")
 
     # ✅ PHASE 1: Read snapshot fields directly from the booking (source of truth).
     # No re-pricing, no config table lookup, no day-math duplication.
@@ -127,6 +128,7 @@ async def generate_invoice_pdf(invoice: Invoice, db: AsyncSession) -> bytes:
         "rental_subtotal": float(rental_subtotal),
         "gross_total": float(gross_total),
         "discount_percent": float(discount_percent),
+        "discount_percent_display": discount_percent_display,
         "discount_amount_display": float(discount_amount),
         "has_discount": has_discount,
         "driver_fees": driver_fees_breakdown,  # ✅ MILESTONE 2
