@@ -54,15 +54,23 @@ async def generate_invoice_pdf(invoice: Invoice, db: AsyncSession) -> bytes:
         profile = (await db.execute(profile_stmt)).scalars().first()
 
     # 2. CALCULATE FINANCIALS
-    amount_due = float(invoice.amount_due) if invoice.amount_due else 0.0
+    amount_due_decimal = Decimal(invoice.amount_due or 0)
+    amount_due = float(amount_due_decimal)
     amount_paid = float(invoice.amount_paid) if invoice.amount_paid else 0.0
     balance = amount_due - amount_paid
+    discount_percent = Decimal(invoice.discount_percent or 0)
+    has_discount = discount_percent > 0
+    discount_amount = (
+        Decimal(invoice.discount_amount or 0) if has_discount else Decimal("0.00")
+    )
+    gross_total = amount_due_decimal + discount_amount
 
     # ✅ PHASE 1: Read snapshot fields directly from the booking (source of truth).
     # No re-pricing, no config table lookup, no day-math duplication.
     rental_days = 1
     daily_rate = 0.0
     driver_total = Decimal("0.00")
+    additional_fees = Decimal("0.00")
 
     if booking:
         # Locked day count (Phase 1 bookings) or legacy fallback
@@ -79,14 +87,20 @@ async def generate_invoice_pdf(invoice: Invoice, db: AsyncSession) -> bytes:
         elif vehicle and vehicle.daily_rate:
             daily_rate = float(vehicle.daily_rate)
 
-        # ✅ Driver portion = total - vehicle_subtotal (whatever the booking paid the driver,
-        # whether engine-computed or manually adjusted). Phase 1: no overtime/accommodation.
-        if booking.total_amount and booking.daily_rate:
+        additional_fees = sum(
+            Decimal(str(fee or 0))
+            for fee in (booking.delivery_fee, booking.toll_fees, booking.parking_fees)
+        )
+        # Keep flat booking fees out of the driver portion of the breakdown.
+        pricing_total = booking.computed_total or booking.total_amount
+        if pricing_total and booking.daily_rate:
             vehicle_subtotal = Decimal(str(booking.daily_rate)) * rental_days
             driver_total = max(
                 Decimal("0.00"),
-                Decimal(str(booking.total_amount)) - vehicle_subtotal,
+                Decimal(str(pricing_total)) - vehicle_subtotal - additional_fees,
             )
+
+    rental_subtotal = gross_total - additional_fees
 
     # ✅ PHASE 1 driver fee breakdown — self-drive has no overtime/accommodation
     driver_fees_breakdown = {
@@ -110,6 +124,11 @@ async def generate_invoice_pdf(invoice: Invoice, db: AsyncSession) -> bytes:
         "balance": balance,
         "rental_days": rental_days,
         "daily_rate": daily_rate,
+        "rental_subtotal": float(rental_subtotal),
+        "gross_total": float(gross_total),
+        "discount_percent": float(discount_percent),
+        "discount_amount_display": float(discount_amount),
+        "has_discount": has_discount,
         "driver_fees": driver_fees_breakdown,  # ✅ MILESTONE 2
     }
 

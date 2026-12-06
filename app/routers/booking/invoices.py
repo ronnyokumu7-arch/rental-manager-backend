@@ -30,18 +30,6 @@ settings = get_settings()
 
 # ✅ Optional payload for customizing the generated invoice
 class GenerateInvoicePayload(BaseModel):
-    custom_amount: Optional[Decimal] = Field(
-        default=None, 
-        gt=0, 
-        decimal_places=2,
-        description="Optional custom amount for the invoice"
-    )
-    custom_rate: Optional[Decimal] = Field(
-        default=None, 
-        gt=0, 
-        decimal_places=2,
-        description="Optional daily rate override — written to booking.daily_rate, recomputes total"
-    )
     discount_percent: Optional[Decimal] = Field(
         default=None,
         ge=0,
@@ -49,6 +37,7 @@ class GenerateInvoicePayload(BaseModel):
         decimal_places=2,
         description="Optional invoice discount percentage",
     )
+    discount_reason: Optional[str] = Field(default=None, max_length=500)
     due_date: Optional[datetime] = Field(
         default=None, 
         description="Optional due date (today or later)"
@@ -87,9 +76,8 @@ async def generate_invoice(
     invoice = await create_invoice_for_booking(
         booking, 
         db, 
-        custom_amount=payload.custom_amount if payload else None, 
-        custom_rate=payload.custom_rate if payload else None,
         discount_percent=payload.discount_percent if payload else None,
+        discount_reason=payload.discount_reason if payload else None,
         due_date_override=payload.due_date if payload else None,
         notes=payload.notes if payload else None
     )

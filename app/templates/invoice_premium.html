@@ -247,7 +247,7 @@
                     <td class="text-right">{{ rental_days }} Days</td>
                     <td class="text-right">{{ '%.2f'|format(daily_rate) }}</td>
                     <td class="text-right">0.00</td>
-                    <td class="text-right font-bold">{{ '%.2f'|format(invoice.amount_due) }}</td>
+                    <td class="text-right font-bold">{{ '%.2f'|format(rental_subtotal) }}</td>
                 </tr>
             </tbody>
         </table>
@@ -301,8 +301,20 @@
                         <!-- Subtotal -->
                         <tr class="subtotal-row">
                             <td>Subtotal</td>
-                            <td class="text-right">{{ '%.2f'|format(invoice.amount_due) }}</td>
+                            <td class="text-right">{{ '%.2f'|format(gross_total) }}</td>
                         </tr>
+
+                        {% if has_discount %}
+                        <tr class="fee-row">
+                            <td>
+                                Discount ({{ '%.2f'|format(discount_percent) }}%)
+                                {% if invoice.discount_reason %}
+                                <div class="sub-item">{{ invoice.discount_reason }}</div>
+                                {% endif %}
+                            </td>
+                            <td class="text-right">- {{ '%.2f'|format(discount_amount_display) }}</td>
+                        </tr>
+                        {% endif %}
                         
                         <!-- VAT -->
                         <tr class="vat-row">
@@ -312,7 +324,7 @@
                         
                         <!-- Grand Total -->
                         <tr class="total-row">
-                            <td class="grand-total-label">Total Amount</td>
+                            <td class="grand-total-label">Total Due</td>
                             <td class="grand-total-value">{{ invoice.currency_code }} {{ '%.2f'|format(invoice.amount_due) }}</td>
                         </tr>
                     </tbody>

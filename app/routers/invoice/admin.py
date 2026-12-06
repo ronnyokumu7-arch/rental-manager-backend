@@ -9,6 +9,7 @@
 """
 import uuid
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query, Request, Response, status
@@ -39,7 +40,7 @@ from app.services.cache import (
     invalidate_booking_cache,
 )
 from app.services.invoice_pdf import generate_invoice_pdf
-from app.services.invoices import create_invoice_for_booking
+from app.services.invoices import calculate_invoice_discount, create_invoice_for_booking
 from app.services.invoice_sync import sync_invoice_to_booking
 
 # ✅ NEW: Import Activity Loggers
@@ -223,19 +224,57 @@ async def update_invoice(
 ):
     invoice = await _load_invoice_or_404(db, invoice_id, current_user.tenant_id)
 
-    if invoice.status in (InvoiceStatus.paid, InvoiceStatus.void) and updates.amount_due is not None:
+    has_price_update = bool(
+        {"amount_due", "discount_amount", "discount_percent"} & updates.model_fields_set
+    )
+    if invoice.status in (InvoiceStatus.paid, InvoiceStatus.void) and has_price_update:
         raise BadRequestError(
             title="Invoice Locked",
-            message=f"Cannot modify the amount of a {invoice.status.value} invoice.",
+            message=f"Cannot modify the pricing of a {invoice.status.value} invoice.",
         )
 
     update_data = updates.model_dump(exclude_unset=True)
+    amount_due_was_supplied = "amount_due" in update_data
+    discount_percent_was_supplied = "discount_percent" in update_data
+
+    if discount_percent_was_supplied:
+        discount_percent = update_data.pop("discount_percent") or Decimal("0")
+        gross_total = update_data.pop("amount_due", None)
+        update_data.pop("discount_amount", None)
+
+        if gross_total is None and invoice.booking_id:
+            gross_total = (
+                await db.execute(
+                    select(Booking.total_amount).where(Booking.id == invoice.booking_id)
+                )
+            ).scalar_one_or_none()
+
+        if gross_total is None:
+            gross_total = (
+                invoice.amount_due + invoice.discount_amount
+                if invoice.discount_percent > 0
+                else invoice.amount_due
+            )
+
+        amount_due, discount_amount = calculate_invoice_discount(
+            Decimal(gross_total), discount_percent
+        )
+        if amount_due < Decimal(invoice.amount_paid or 0):
+            raise BadRequestError(
+                title="Discount Exceeds Balance",
+                message="The discount cannot reduce the invoice below the amount already paid.",
+            )
+
+        invoice.amount_due = amount_due
+        invoice.discount_amount = discount_amount
+        invoice.discount_percent = discount_percent
+
     for field, value in update_data.items():
         setattr(invoice, field, value)
 
-    # ✅ PHASE 1: human price override propagates to the linked booking.
+    # Keep booking totals gross when an explicit invoice total is supplied.
     booking_synced = False
-    if "amount_due" in update_data:
+    if amount_due_was_supplied:
         booking_synced = (await sync_invoice_to_booking(db, invoice)) is not None
 
     await db.commit()

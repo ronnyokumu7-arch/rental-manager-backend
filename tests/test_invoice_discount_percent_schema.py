@@ -13,6 +13,7 @@ os.environ.setdefault(
 )
 
 from app.schemas.invoice import InvoiceCreate, InvoiceUpdate
+from app.services.invoices import calculate_invoice_discount
 
 VALID_DUE_DATE = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
@@ -42,3 +43,21 @@ def test_invoice_discount_percent_accepts_percentage_range(model, payload, disco
 def test_invoice_discount_percent_rejects_out_of_range_values(model, payload, discount_percent):
     with pytest.raises(ValidationError):
         model(**payload, discount_percent=discount_percent)
+
+
+@pytest.mark.parametrize(
+    "gross_total,discount_percent,expected_due,expected_discount",
+    [
+        ("16500.00", "10", "14850.00", "1650.00"),
+        ("100.00", "0", "100.00", "0.00"),
+        ("100.00", "100", "0.00", "100.00"),
+        ("10.05", "50", "5.02", "5.03"),
+    ],
+)
+def test_invoice_discount_calculation(gross_total, discount_percent, expected_due, expected_discount):
+    amount_due, discount_amount = calculate_invoice_discount(
+        Decimal(gross_total), Decimal(discount_percent)
+    )
+
+    assert amount_due == Decimal(expected_due)
+    assert discount_amount == Decimal(expected_discount)

@@ -1,27 +1,43 @@
 """
 Invoice and legacy booking-quotation helpers.
 
-Totals come from the booking snapshot. Rate overrides re-price through the
-self-drive engine. Legacy quotation helpers remain for already-shared booking
-quotation links; new quotations use their standalone model.
+Invoice totals start from the booking snapshot. Percentage discounts are
+applied to the full booking total without changing its rental rate.
+Legacy quotation helpers remain for already-shared booking quotation links;
+new quotations use their standalone model.
 """
 import uuid
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Optional
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.errors import BadRequestError
 from app.models.bookings import Booking
-from app.models.drivers import Driver
 from app.models.invoices import Invoice, InvoiceStatus
 from app.services.number_generator import generate_invoice_number
-from app.services.cache import invalidate_booking_cache
-from app.services.pricing_selfdrive import compute_billable_days, quote_selfdrive
 
 # Quotation public link validity (days)
 QUOTATION_VALID_DAYS = 7
+CENT = Decimal("0.01")
+
+
+def calculate_invoice_discount(
+    gross_total: Decimal,
+    discount_percent: Decimal,
+) -> tuple[Decimal, Decimal]:
+    """Return the discounted amount due and the rounded discount amount."""
+    gross_total = Decimal(gross_total).quantize(CENT, rounding=ROUND_HALF_UP)
+    discount_percent = Decimal(discount_percent)
+    if discount_percent < 0 or discount_percent > 100:
+        raise ValueError("discount_percent must be between 0 and 100")
+
+    discount_amount = (
+        gross_total * discount_percent / Decimal("100")
+    ).quantize(CENT, rounding=ROUND_HALF_UP)
+    return gross_total - discount_amount, discount_amount
 
 
 def _rental_start(booking: Booking) -> datetime:
@@ -39,14 +55,13 @@ def _ensure_share_token(invoice: Invoice, days: int = QUOTATION_VALID_DAYS) -> N
 
 
 # =============================================================================
-# EXISTING: manual invoice generation (Phase 1 re-pricing)
+# Manual invoice generation
 # =============================================================================
 async def create_invoice_for_booking(
     booking: Booking,
     db: AsyncSession,
     custom_amount: Optional[Decimal] = None,
     custom_currency: Optional[str] = None,
-    custom_rate: Optional[Decimal] = None,
     discount_amount: Optional[Decimal] = None,
     discount_percent: Optional[Decimal] = None,
     discount_reason: Optional[str] = None,
@@ -56,61 +71,40 @@ async def create_invoice_for_booking(
     """
     Create or update an invoice for a booking.
 
-    Precedence for the invoice amount:
-      custom_amount  >  engine total (after custom_rate re-price)  >  booking.total_amount
+    The percentage discount is applied to the full booking total, including
+    delivery and other charges. It never changes the booking's daily rate.
     """
     existing_stmt = select(Invoice).where(Invoice.booking_id == booking.id, Invoice.doc_type == "invoice")
     existing_result = await db.execute(existing_stmt)
     existing_invoice = existing_result.scalars().first()
 
-    if custom_rate is not None:
-        # ✅ PHASE 1: override the effective rate for THIS booking only and
-        # re-price through the pure self-drive engine (days × rate + driver fees).
-        booking.daily_rate = custom_rate
-        try:
-            pickup_at = booking.pickup_at or booking.start_date
-            return_at = booking.scheduled_return_at or booking.end_date
-
-            # Locked day count when present (Phase 1 bookings); legacy rows recompute.
-            days = booking.billable_days or compute_billable_days(pickup_at, return_at)
-
-            # Driver fee (explicit query — never lazy-load in async context).
-            driver_daily_fee = None
-            if booking.driver_id:
-                driver = (await db.execute(
-                    select(Driver).where(Driver.id == booking.driver_id)
-                )).scalars().first()
-                if driver:
-                    driver_daily_fee = driver.daily_fee
-
-            quote = quote_selfdrive(
-                pickup_at=pickup_at,
-                return_at=return_at,
-                daily_rate=Decimal(custom_rate),
-                driver_daily_fee=(
-                    Decimal(driver_daily_fee) if driver_daily_fee else None
-                ),
-            )
-            booking.billable_days = quote.billable_days
-            booking.computed_total = quote.total
-            booking.total_amount = quote.total
-        except ValueError:
-            pass  # invalid schedule on legacy row — keep previous total
-        await db.commit()
-        await db.refresh(booking)
-        await invalidate_booking_cache(booking.tenant_id)
-
     if existing_invoice:
-        if custom_amount is not None:
+        if discount_percent is not None:
+            if existing_invoice.status in (InvoiceStatus.paid, InvoiceStatus.void):
+                raise BadRequestError(
+                    title="Invoice Locked",
+                    message=f"Cannot modify the pricing of a {existing_invoice.status.value} invoice.",
+                )
+            gross_total = Decimal(
+                custom_amount if custom_amount is not None else booking.total_amount
+            )
+            amount_due, calculated_discount = calculate_invoice_discount(
+                gross_total, discount_percent
+            )
+            if amount_due < Decimal(existing_invoice.amount_paid or 0):
+                raise BadRequestError(
+                    title="Discount Exceeds Balance",
+                    message="The discount cannot reduce the invoice below the amount already paid.",
+                )
+            existing_invoice.amount_due = amount_due
+            existing_invoice.discount_amount = calculated_discount
+            existing_invoice.discount_percent = discount_percent
+        elif custom_amount is not None:
             existing_invoice.amount_due = custom_amount
-        elif custom_rate is not None:
-            existing_invoice.amount_due = booking.total_amount
         if custom_currency is not None:
             existing_invoice.currency_code = custom_currency
-        if discount_amount is not None:
+        if discount_amount is not None and discount_percent is None:
             existing_invoice.discount_amount = discount_amount
-        if discount_percent is not None:
-            existing_invoice.discount_percent = discount_percent
         if discount_reason is not None:
             existing_invoice.discount_reason = discount_reason
         if due_date_override is not None:
@@ -124,13 +118,16 @@ async def create_invoice_for_booking(
 
     invoice_number = await generate_invoice_number(db, booking.tenant_id)
 
-    if custom_amount is not None:
-        final_amount = custom_amount
+    gross_total = Decimal(custom_amount if custom_amount is not None else booking.total_amount)
+    if discount_percent is not None:
+        final_amount, effective_discount = calculate_invoice_discount(
+            gross_total, discount_percent
+        )
     else:
-        final_amount = booking.total_amount
+        final_amount = gross_total
+        effective_discount = discount_amount or Decimal("0")
 
     final_currency = custom_currency or booking.currency_code or "KES"
-    effective_discount = discount_amount or Decimal("0")
 
     db_invoice = Invoice(
         tenant_id=booking.tenant_id,
