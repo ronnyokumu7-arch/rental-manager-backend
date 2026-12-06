@@ -1,7 +1,19 @@
 import enum
 from decimal import Decimal
 
-from sqlalchemy import Column, Integer, String, DateTime, Numeric, ForeignKey, Enum as SAEnum, Text, Index, UniqueConstraint
+from sqlalchemy import (
+    CheckConstraint,
+    Column,
+    DateTime,
+    Enum as SAEnum,
+    ForeignKey,
+    Index,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import relationship
 
 from app.db.database import Base, AuditMixin
@@ -42,6 +54,7 @@ class Invoice(Base, AuditMixin):
     currency_code = Column(String(3), default="KES", nullable=False)
 
     discount_amount = Column(Numeric(12, 2), default=0, nullable=False)
+    discount_percent = Column(Numeric(5, 2), default=0, server_default="0", nullable=False)
     discount_reason = Column(Text, nullable=True)
 
     # Dates
@@ -67,6 +80,10 @@ class Invoice(Base, AuditMixin):
 
     # ✅ CRITICAL INDEXES & CONSTRAINTS:
     __table_args__ = (
+        CheckConstraint(
+            "discount_percent >= 0 AND discount_percent <= 100",
+            name="ck_invoices_discount_percent_range",
+        ),
         UniqueConstraint("tenant_id", "invoice_number", name="uq_tenant_invoice_number"),
         Index("ix_invoices_tenant_status_created", "tenant_id", "status", "created_at"),
         Index("ix_invoices_tenant_overdue", "tenant_id", "status", "due_date"),

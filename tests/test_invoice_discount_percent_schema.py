@@ -1,0 +1,44 @@
+import os
+from datetime import datetime, timezone
+from decimal import Decimal
+
+import pytest
+from pydantic import ValidationError
+
+os.environ.setdefault("SECRET_KEY", "test-secret-key-for-schema-validation-only")
+os.environ.setdefault("ENCRYPTION_KEY", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+os.environ.setdefault(
+    "DATABASE_URL",
+    "postgresql+asyncpg://test:test@localhost:5432/invoice_schema_test",
+)
+
+from app.schemas.invoice import InvoiceCreate, InvoiceUpdate
+
+VALID_DUE_DATE = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize(
+    "model,payload",
+    [
+        (InvoiceCreate, {"booking_id": 1, "due_date": VALID_DUE_DATE}),
+        (InvoiceUpdate, {}),
+    ],
+)
+@pytest.mark.parametrize("discount_percent", [Decimal("0"), Decimal("12.50"), Decimal("100")])
+def test_invoice_discount_percent_accepts_percentage_range(model, payload, discount_percent):
+    invoice = model(**payload, discount_percent=discount_percent)
+
+    assert invoice.discount_percent == discount_percent
+
+
+@pytest.mark.parametrize(
+    "model,payload",
+    [
+        (InvoiceCreate, {"booking_id": 1, "due_date": VALID_DUE_DATE}),
+        (InvoiceUpdate, {}),
+    ],
+)
+@pytest.mark.parametrize("discount_percent", [Decimal("-0.01"), Decimal("100.01")])
+def test_invoice_discount_percent_rejects_out_of_range_values(model, payload, discount_percent):
+    with pytest.raises(ValidationError):
+        model(**payload, discount_percent=discount_percent)

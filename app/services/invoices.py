@@ -48,6 +48,7 @@ async def create_invoice_for_booking(
     custom_currency: Optional[str] = None,
     custom_rate: Optional[Decimal] = None,
     discount_amount: Optional[Decimal] = None,
+    discount_percent: Optional[Decimal] = None,
     discount_reason: Optional[str] = None,
     due_date_override: Optional[datetime] = None,
     notes: Optional[str] = None,
@@ -108,6 +109,8 @@ async def create_invoice_for_booking(
             existing_invoice.currency_code = custom_currency
         if discount_amount is not None:
             existing_invoice.discount_amount = discount_amount
+        if discount_percent is not None:
+            existing_invoice.discount_percent = discount_percent
         if discount_reason is not None:
             existing_invoice.discount_reason = discount_reason
         if due_date_override is not None:
@@ -138,6 +141,7 @@ async def create_invoice_for_booking(
         amount_paid=Decimal("0"),
         currency_code=final_currency,
         discount_amount=effective_discount,
+        discount_percent=discount_percent or Decimal("0"),
         discount_reason=discount_reason,
         due_date=due_date_override or booking.end_date,
         notes=notes,

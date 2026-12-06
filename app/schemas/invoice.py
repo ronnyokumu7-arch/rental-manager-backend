@@ -16,6 +16,7 @@ class InvoiceCreate(BaseModel):
     amount_due: Optional[Decimal] = Field(default=None, ge=0, decimal_places=2)
     currency_code: Optional[str] = Field(default="KES", min_length=3, max_length=3)
     discount_amount: Optional[Decimal] = Field(default=Decimal("0"), ge=0, decimal_places=2)
+    discount_percent: Optional[Decimal] = Field(default=Decimal("0"), ge=0, le=100, decimal_places=2)
     discount_reason: Optional[str] = Field(default=None, max_length=500)
 
     @field_validator("currency_code")
@@ -32,6 +33,7 @@ class InvoiceUpdate(BaseModel):
     due_date: Optional[datetime] = None
     currency_code: Optional[str] = Field(default=None, min_length=3, max_length=3)
     discount_amount: Optional[Decimal] = Field(default=None, ge=0, decimal_places=2)
+    discount_percent: Optional[Decimal] = Field(default=None, ge=0, le=100, decimal_places=2)
     discount_reason: Optional[str] = Field(default=None, max_length=500)
 
     @field_validator("currency_code")
@@ -65,6 +67,7 @@ class InvoiceOut(BaseModel):
     created_at: datetime
     updated_at: datetime
     discount_amount: Decimal
+    discount_percent: Decimal
     discount_reason: Optional[str] = None
 
     # ✅ FIXED: Was Optional["BookingOut"]. Typing it as BookingOut forced deep
@@ -159,6 +162,7 @@ class PublicInvoiceView(BaseModel):
     paid_at: Optional[datetime] = None
     created_at: datetime
     discount_amount: Decimal
+    discount_percent: Decimal
     discount_reason: Optional[str] = None
     notes: Optional[str] = None
     client_name: Optional[str] = None

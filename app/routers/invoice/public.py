@@ -234,6 +234,7 @@ async def _build_public_view(
         paid_at=invoice.paid_at,
         created_at=invoice.created_at,
         discount_amount=invoice.discount_amount or 0,
+        discount_percent=invoice.discount_percent or 0,
         discount_reason=invoice.discount_reason,
         client_name=client.full_name if client else "Valued Client",
         client_phone=client.phone if client else None,
