@@ -22,6 +22,7 @@ from app.services.number_generator import generate_invoice_number
 # Quotation public link validity (days)
 QUOTATION_VALID_DAYS = 7
 CENT = Decimal("0.01")
+PERCENT_QUANTUM = Decimal("0.000001")
 
 
 def calculate_invoice_discount(
@@ -38,6 +39,28 @@ def calculate_invoice_discount(
         gross_total * discount_percent / Decimal("100")
     ).quantize(CENT, rounding=ROUND_HALF_UP)
     return gross_total - discount_amount, discount_amount
+
+
+def calculate_invoice_adjustment(
+    gross_total: Decimal,
+    adjusted_total: Decimal,
+) -> tuple[Decimal, Decimal, Decimal]:
+    """Return adjusted due, exact discount amount, and its derived percentage."""
+    gross_total = Decimal(gross_total).quantize(CENT, rounding=ROUND_HALF_UP)
+    adjusted_total = Decimal(adjusted_total).quantize(CENT, rounding=ROUND_HALF_UP)
+    if adjusted_total < 0:
+        raise ValueError("adjusted_total must not be negative")
+
+    discount_amount = max(Decimal("0.00"), gross_total - adjusted_total)
+    discount_percent = (
+        (discount_amount / gross_total * Decimal("100")).quantize(
+            PERCENT_QUANTUM,
+            rounding=ROUND_HALF_UP,
+        )
+        if gross_total > 0
+        else Decimal("0.000000")
+    )
+    return adjusted_total, discount_amount, discount_percent
 
 
 def _rental_start(booking: Booking) -> datetime:
@@ -61,6 +84,7 @@ async def create_invoice_for_booking(
     booking: Booking,
     db: AsyncSession,
     custom_amount: Optional[Decimal] = None,
+    adjusted_total: Optional[Decimal] = None,
     custom_currency: Optional[str] = None,
     discount_amount: Optional[Decimal] = None,
     discount_percent: Optional[Decimal] = None,
@@ -79,7 +103,28 @@ async def create_invoice_for_booking(
     existing_invoice = existing_result.scalars().first()
 
     if existing_invoice:
-        if discount_percent is not None:
+        if adjusted_total is not None:
+            if existing_invoice.status in (InvoiceStatus.paid, InvoiceStatus.void):
+                raise BadRequestError(
+                    title="Invoice Locked",
+                    message=f"Cannot modify the pricing of a {existing_invoice.status.value} invoice.",
+                )
+            amount_due, calculated_discount, calculated_percent = calculate_invoice_adjustment(
+                booking.total_amount,
+                adjusted_total,
+            )
+            if amount_due < Decimal(existing_invoice.amount_paid or 0):
+                raise BadRequestError(
+                    title="Discount Exceeds Balance",
+                    message="The adjusted invoice total cannot be lower than the amount already paid.",
+                )
+            existing_invoice.amount_due = amount_due
+            existing_invoice.discount_amount = calculated_discount
+            existing_invoice.discount_percent = calculated_percent
+            existing_invoice.discount_reason = (
+                discount_reason if calculated_discount > 0 and discount_reason else None
+            )
+        elif discount_percent is not None:
             if existing_invoice.status in (InvoiceStatus.paid, InvoiceStatus.void):
                 raise BadRequestError(
                     title="Invoice Locked",
@@ -105,7 +150,7 @@ async def create_invoice_for_booking(
             existing_invoice.currency_code = custom_currency
         if discount_amount is not None and discount_percent is None:
             existing_invoice.discount_amount = discount_amount
-        if discount_reason is not None:
+        if adjusted_total is None and discount_reason is not None:
             existing_invoice.discount_reason = discount_reason
         if due_date_override is not None:
             existing_invoice.due_date = due_date_override
@@ -119,15 +164,27 @@ async def create_invoice_for_booking(
     invoice_number = await generate_invoice_number(db, booking.tenant_id)
 
     gross_total = Decimal(custom_amount if custom_amount is not None else booking.total_amount)
-    if discount_percent is not None:
+    if adjusted_total is not None:
+        final_amount, effective_discount, effective_percent = calculate_invoice_adjustment(
+            booking.total_amount,
+            adjusted_total,
+        )
+    elif discount_percent is not None:
         final_amount, effective_discount = calculate_invoice_discount(
             gross_total, discount_percent
         )
+        effective_percent = discount_percent
     else:
         final_amount = gross_total
         effective_discount = discount_amount or Decimal("0")
+        effective_percent = Decimal("0")
 
     final_currency = custom_currency or booking.currency_code or "KES"
+    effective_reason = (
+        discount_reason
+        if adjusted_total is None or effective_discount > 0
+        else None
+    )
 
     db_invoice = Invoice(
         tenant_id=booking.tenant_id,
@@ -138,8 +195,8 @@ async def create_invoice_for_booking(
         amount_paid=Decimal("0"),
         currency_code=final_currency,
         discount_amount=effective_discount,
-        discount_percent=discount_percent or Decimal("0"),
-        discount_reason=discount_reason,
+        discount_percent=effective_percent,
+        discount_reason=effective_reason,
         due_date=due_date_override or booking.end_date,
         notes=notes,
     )

@@ -54,7 +54,7 @@ class Invoice(Base, AuditMixin):
     currency_code = Column(String(3), default="KES", nullable=False)
 
     discount_amount = Column(Numeric(12, 2), default=0, nullable=False)
-    discount_percent = Column(Numeric(5, 2), default=0, server_default="0", nullable=False)
+    discount_percent = Column(Numeric(9, 6), default=0, server_default="0", nullable=False)
     discount_reason = Column(Text, nullable=True)
 
     # Dates

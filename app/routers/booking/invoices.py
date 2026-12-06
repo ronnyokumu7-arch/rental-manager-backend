@@ -30,11 +30,17 @@ settings = get_settings()
 
 # ✅ Optional payload for customizing the generated invoice
 class GenerateInvoicePayload(BaseModel):
+    adjusted_total: Optional[Decimal] = Field(
+        default=None,
+        ge=0,
+        decimal_places=2,
+        description="Invoice total after any operator price adjustment",
+    )
     discount_percent: Optional[Decimal] = Field(
         default=None,
         ge=0,
         le=100,
-        decimal_places=2,
+        decimal_places=6,
         description="Optional invoice discount percentage",
     )
     discount_reason: Optional[str] = Field(default=None, max_length=500)
@@ -72,10 +78,11 @@ async def generate_invoice(
                 field_errors={"due_date": "Must be today or in the future"},
             )
 
-    # ✅ Pass customizations (including rate override) to the robust service
+    # Apply invoice-only pricing adjustments; the booking rate remains unchanged.
     invoice = await create_invoice_for_booking(
         booking, 
         db, 
+        adjusted_total=payload.adjusted_total if payload else None,
         discount_percent=payload.discount_percent if payload else None,
         discount_reason=payload.discount_reason if payload else None,
         due_date_override=payload.due_date if payload else None,
