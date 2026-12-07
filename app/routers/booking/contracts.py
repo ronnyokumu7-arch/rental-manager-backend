@@ -8,10 +8,11 @@
 
 ✅ AUDIT (Phase B):
   - NEW GUARD: cancelled bookings can't produce contracts (was silent).
-  - Duplicate → type=warning (idempotent no-op, not a silent 200).
+  - Existing unsigned contracts are refreshed from the current booking.
+  - Signed contracts are locked against regeneration.
   - Success → type=success with clear next-step copy.
 """
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -23,7 +24,11 @@ from app.dependencies.auth import get_current_user
 from app.models.bookings import Booking, BookingStatus
 from app.models.contracts import Contract
 from app.models.users import User
-from app.services.contracts import create_contract_for_booking
+from app.services.contracts import (
+    create_contract_for_booking,
+    regenerate_contract_for_booking,
+    render_and_store_contract_pdf,
+)
 from app.services.cache import invalidate_booking_cache, invalidate_contract_cache  # ✅ ADD contract
 from ._helpers import get_authorized_booking_async
 
@@ -35,12 +40,13 @@ router = APIRouter()
 async def generate_contract_for_booking(
     request: Request,
     booking_id: int,
+    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """
     Manually generate a contract for a booking.
-    Gracefully handles cases where a contract already exists.
+    Creates a contract or refreshes an existing unsigned contract.
     """
     booking = await get_authorized_booking_async(booking_id, current_user, db)
 
@@ -60,21 +66,18 @@ async def generate_contract_for_booking(
     existing_contract = existing_result.scalars().first()
 
     if existing_contract:
-        # ✅ Phase B: idempotent no-op → warning envelope (old keys preserved)
-        return {
-            "type": "warning",
-            "title": "Contract Already Exists",
-            "message": "This booking already has a contract. The existing one is shown below.",
-            "contract_id": existing_contract.id,
-            "contract_number": existing_contract.contract_number,
-            "pdf_path": existing_contract.pdf_path
-        }
-
-    contract = await create_contract_for_booking(booking, db)
+        contract = await regenerate_contract_for_booking(
+            booking.id,
+            current_user.tenant_id,
+            db,
+        )
+    else:
+        contract = await create_contract_for_booking(booking, db)
 
     # ✅ Invalidate BOTH caches so the new contract appears instantly
     await invalidate_booking_cache(current_user.tenant_id)
     await invalidate_contract_cache(current_user.tenant_id)   # ✅ ADD
+    background_tasks.add_task(render_and_store_contract_pdf, contract.id)
 
     # ✅ Phase B: success envelope (old keys preserved)
     return success_with_data(

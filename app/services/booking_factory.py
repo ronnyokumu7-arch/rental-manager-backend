@@ -34,7 +34,7 @@ from app.core.errors import (
 from app.models.bookings import Booking, BookingStatus
 from app.models.clients import Client, ClientStatus
 from app.models.drivers import Driver, DriverStatus
-from app.models.invoices import Invoice
+from app.models.invoices import Invoice, InvoiceStatus
 from app.models.users import User
 from app.models.vehicles import Vehicle, VehicleStatus
 from app.schemas.booking import BookingCreate
@@ -42,6 +42,13 @@ from app.services.activity_log import ActivityLogService
 from app.services.booking_tasks import BookingTaskService
 from app.services.cache import invalidate_booking_cache, invalidate_invoice_cache, invalidate_vehicle_cache
 from app.services.number_generator import generate_booking_number
+from app.services.contracts import ensure_contract_for_booking
+from app.services.invoices import (
+    OPEN_INVOICE_STATUSES,
+    apply_booking_change_to_invoice,
+    create_extension_invoice,
+    ensure_invoice_for_booking,
+)
 from app.services.pricing_airport import quote_airport_transfer
 from app.services.pricing_prodriver import quote_prodriver
 from app.services.pricing_selfdrive import quote_selfdrive
@@ -338,7 +345,7 @@ async def quote_new(
 # MODE 2: CREATE (COMMIT)
 # =============================================================================
 async def create_booking(db: AsyncSession, intent: BookingCreate, user: User) -> Booking:
-    """Create a pending direct booking or an active/completed backfill."""
+    """Create a booking and its initial invoice and contract atomically."""
     # 1. Client (lifted)
     client = (await db.execute(select(Client).where(
         Client.id == intent.client_id, Client.tenant_id == user.tenant_id,
@@ -432,6 +439,9 @@ async def create_booking(db: AsyncSession, intent: BookingCreate, user: User) ->
     db.add(db_booking)
     await db.flush()
 
+    await ensure_invoice_for_booking(db_booking, db)
+    await ensure_contract_for_booking(db_booking, db)
+
     # Backfilled ongoing rentals become active and mark the vehicle rented;
     # returned records leave current fleet status intact and flag mileage.
     if intent.is_historical:
@@ -487,6 +497,7 @@ async def create_booking(db: AsyncSession, intent: BookingCreate, user: User) ->
     result = await db.execute(
         select(Booking).options(
             selectinload(Booking.client), selectinload(Booking.vehicle), selectinload(Booking.driver),
+            selectinload(Booking.contract),
         ).where(Booking.id == db_booking.id)
     )
     return result.scalars().first()
@@ -670,14 +681,25 @@ async def apply_change(
         booking.computed_total = payload["new"]["total"]
     booking.total_amount = payload["new_total"]
 
-    # ✅ Sync whichever document exists (quotation or invoice) so clients see truth
-    doc = (await db.execute(
-        select(Invoice).where(Invoice.booking_id == booking.id)
+    invoice_result = await db.execute(
+        select(Invoice)
+        .where(Invoice.booking_id == booking.id, Invoice.doc_type == "invoice")
         .order_by(Invoice.created_at.desc())
-    )).scalars().first()
-    if doc:
-        doc.amount_due = booking.total_amount
-        doc.due_date = new_p
+        .with_for_update()
+    )
+    invoices = invoice_result.scalars().all()
+    open_invoice = next(
+        (invoice for invoice in invoices if invoice.status in OPEN_INVOICE_STATUSES),
+        None,
+    )
+    delta = Decimal(payload["delta_amount"])
+    if open_invoice:
+        apply_booking_change_to_invoice(open_invoice, booking.total_amount, delta)
+        open_invoice.due_date = new_r
+    elif delta > 0 and any(invoice.status == InvoiceStatus.paid for invoice in invoices):
+        await create_extension_invoice(booking, db, delta)
+    elif not invoices:
+        await ensure_invoice_for_booking(booking, db)
 
     try:
         await ActivityLogService.log(

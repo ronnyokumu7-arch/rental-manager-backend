@@ -64,6 +64,7 @@ def serialize_invoice(invoice: Invoice) -> InvoiceOut:
         invoice_number=invoice.invoice_number,
         status=invoice.status,
         doc_type=invoice.doc_type,
+        invoice_kind=invoice.invoice_kind,
         share_token=invoice.share_token,
         share_token_expires_at=invoice.share_token_expires_at,
         amount_due=invoice.amount_due,

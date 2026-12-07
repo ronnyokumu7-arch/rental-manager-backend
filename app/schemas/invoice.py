@@ -54,6 +54,7 @@ class InvoiceOut(BaseModel):
     # ✅ LIFECYCLE: quotation | invoice (morphs to invoice on client accept).
     # Legacy rows default to "invoice".
     doc_type: str = "invoice"
+    invoice_kind: str = "booking"
 
     amount_due: Decimal
     amount_paid: Decimal
@@ -149,6 +150,7 @@ class PublicInvoiceView(BaseModel):
     invoice_number: str
     status: InvoiceStatus
     doc_type: str = "invoice"
+    invoice_kind: str = "booking"
     amount_due: Decimal
     amount_paid: Decimal
     remaining_balance: Decimal

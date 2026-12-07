@@ -11,7 +11,7 @@ defaults pickup=now / return=+1d, 2-min past grace, "now" allowed).
 
 ✅ ERROR SYSTEM: typed AppException subclasses (app.core.errors).
 """
-from fastapi import APIRouter, Depends, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import NotFoundError
@@ -27,6 +27,7 @@ from app.schemas.booking import (
     BookingQuoteOut,
 )
 from app.services import booking_factory
+from app.services.contracts import render_and_store_contract_pdf
 
 router = APIRouter()
 
@@ -84,12 +85,19 @@ async def quote_booking(
 async def create_booking(
     request: Request,
     booking: BookingCreate,
+    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_not_commission_locked),
 ):
     """
-    Direct bookings start pending for operator review and confirmation; they do
-    not create a booking-linked quotation. Standalone quotations use /quotations
-    and create their booking only after acceptance and client verification.
+    Direct bookings start pending for operator review and confirmation and
+    receive an invoice and contract. Standalone quotations use /quotations and
+    create their booking only after acceptance and client verification.
     """
-    return await booking_factory.create_booking(db, booking, current_user)
+    created_booking = await booking_factory.create_booking(db, booking, current_user)
+    if created_booking.contract:
+        background_tasks.add_task(
+            render_and_store_contract_pdf,
+            created_booking.contract.id,
+        )
+    return created_booking

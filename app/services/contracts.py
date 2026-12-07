@@ -2,9 +2,8 @@
 Contract creation for bookings.
 
 ✅ LIFECYCLE:
-  - ensure_contract_for_booking → auto-called on confirm (idempotent, flush-only,
-    caller commits atomically). Background PDF render + auto-send are scheduled
-    by the confirm flow / reconciliation job.
+  - ensure_contract_for_booking → auto-called on booking creation / confirm
+    (idempotent, flush-only; caller commits atomically).
   - create_contract_for_booking → manual path (commits on its own).
 """
 import os
@@ -14,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.errors import BadRequestError, NotFoundError
 from app.models.contracts import Contract, ContractStatus
 from app.models.bookings import Booking
 from app.models.vehicles import Vehicle  # ✅ NEW: for the handover snapshot
@@ -141,30 +141,48 @@ async def regenerate_contract_for_booking(
     tenant_id: int,
     db: AsyncSession
 ) -> Contract:
-    """Delete existing contract (any status) and create a new one."""
-    existing_stmt = select(Contract).where(
-        Contract.booking_id == booking_id,
-        Contract.tenant_id == tenant_id
-    )
-    existing = (await db.execute(existing_stmt)).scalars().first()
-
-    if existing:
-        if existing.pdf_path and os.path.exists(existing.pdf_path):
-            try:
-                os.remove(existing.pdf_path)
-            except OSError:
-                pass
-
-        await db.delete(existing)
-        await db.commit()
-
+    """Replace an unsigned contract atomically with a fresh booking snapshot."""
     booking_stmt = select(Booking).where(
         Booking.id == booking_id,
         Booking.tenant_id == tenant_id
     )
     booking = (await db.execute(booking_stmt)).scalars().first()
-
     if not booking:
-        raise ValueError(f"Booking {booking_id} not found")
+        raise NotFoundError(
+            title="Booking Not Found",
+            message="We couldn't find this booking, or you may not have access to it.",
+        )
 
-    return await create_contract_for_booking(booking, db)
+    existing_stmt = select(Contract).where(
+        Contract.booking_id == booking_id,
+        Contract.tenant_id == tenant_id
+    ).with_for_update()
+    existing = (await db.execute(existing_stmt)).scalars().first()
+    old_pdf_path = existing.pdf_path if existing else None
+
+    if existing:
+        if (
+            existing.status == ContractStatus.signed
+            or existing.signed_by_client
+            or existing.signed_at
+            or existing.client_signed_at
+            or existing.handover_signed_at
+        ):
+            raise BadRequestError(
+                title="Signed Contract Locked",
+                message="A signed contract cannot be regenerated.",
+            )
+        await db.delete(existing)
+        await db.flush()
+
+    contract = await ensure_contract_for_booking(booking, db)
+    await db.commit()
+    await db.refresh(contract)
+
+    if old_pdf_path and os.path.exists(old_pdf_path):
+        try:
+            os.remove(old_pdf_path)
+        except OSError:
+            pass
+
+    return contract

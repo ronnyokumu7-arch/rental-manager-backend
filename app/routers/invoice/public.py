@@ -224,6 +224,7 @@ async def _build_public_view(
         invoice_number=invoice.invoice_number,
         status=invoice.status,
         doc_type=invoice.doc_type,
+        invoice_kind=invoice.invoice_kind,
         amount_due=invoice.amount_due,
         amount_paid=invoice.amount_paid or 0,
         remaining_balance=max(Decimal("0"), (invoice.amount_due or 0) - (invoice.amount_paid or 0)),

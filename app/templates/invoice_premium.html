@@ -223,9 +223,14 @@
                 <tr>
                     <td>
                         <span class="font-bold">
+                            {% if is_extension_invoice %}
+                            Additional Rental Extension
+                            {% else %}
                             {{ vehicle.make if vehicle else 'Vehicle' }} {{ vehicle.model if vehicle else '' }}
                             {% if vehicle and vehicle.plate_number %}({{ vehicle.plate_number }}){% endif %}
+                            {% endif %}
                         </span><br>
+                        {% if not is_extension_invoice %}
                         <span style="font-size: 8pt; color: #57534E;">
                             From {{ tenant_profile.address if tenant_profile else 'Nairobi' }}<br>
                             to {{ booking.destination if booking else 'Destination' }} & Back
@@ -243,9 +248,10 @@
                         {% if booking and booking.parking_fees and booking.parking_fees > 0 %}
                         <div class="sub-item"><span>+ Parking Fees</span></div>
                         {% endif %}
+                        {% endif %}
                     </td>
-                    <td class="text-right">{{ rental_days }} Days</td>
-                    <td class="text-right">{{ '%.2f'|format(daily_rate) }}</td>
+                    <td class="text-right">{{ '—' if is_extension_invoice else rental_days ~ ' Days' }}</td>
+                    <td class="text-right">{{ '—' if is_extension_invoice else '%.2f'|format(daily_rate) }}</td>
                     <td class="text-right">0.00</td>
                     <td class="text-right font-bold">{{ '%.2f'|format(rental_subtotal) }}</td>
                 </tr>
@@ -277,21 +283,21 @@
                 <table class="totals-table">
                     <tbody>
                         <!-- ✅ DYNAMIC FEE ROWS (Fallback to nothing) -->
-                        {% if booking and booking.delivery_fee and booking.delivery_fee > 0 %}
+                        {% if not is_extension_invoice and booking and booking.delivery_fee and booking.delivery_fee > 0 %}
                         <tr class="fee-row">
                             <td>Delivery Fee</td>
                             <td class="text-right">{{ '%.2f'|format(booking.delivery_fee) }}</td>
                         </tr>
                         {% endif %}
 
-                        {% if booking and booking.toll_fees and booking.toll_fees > 0 %}
+                        {% if not is_extension_invoice and booking and booking.toll_fees and booking.toll_fees > 0 %}
                         <tr class="fee-row">
                             <td>Toll Fees</td>
                             <td class="text-right">{{ '%.2f'|format(booking.toll_fees) }}</td>
                         </tr>
                         {% endif %}
 
-                        {% if booking and booking.parking_fees and booking.parking_fees > 0 %}
+                        {% if not is_extension_invoice and booking and booking.parking_fees and booking.parking_fees > 0 %}
                         <tr class="fee-row">
                             <td>Parking Fees</td>
                             <td class="text-right">{{ '%.2f'|format(booking.parking_fees) }}</td>

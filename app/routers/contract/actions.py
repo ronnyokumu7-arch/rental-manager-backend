@@ -29,8 +29,11 @@ from app.models.contracts import Contract, ContractStatus
 from app.models.users import User
 from app.models.vehicles import Vehicle
 from app.schemas.contract import ContractOut
-from app.services.cache import invalidate_contract_cache
-from app.services.contracts import create_contract_for_booking, render_and_store_contract_pdf
+from app.services.cache import invalidate_booking_cache, invalidate_contract_cache
+from app.services.contracts import (
+    regenerate_contract_for_booking,
+    render_and_store_contract_pdf,
+)
 from app.services.email import send_contract_to_client
 from app.services.activity_logs.contract import ContractActivityLogger
 from ._helpers import get_authorized_contract_async
@@ -70,6 +73,7 @@ async def void_contract(
     result = await db.execute(stmt)
     contract = result.scalars().unique().first()
     
+    await invalidate_booking_cache(current_user.tenant_id)
     await invalidate_contract_cache(current_user.tenant_id)
     return contract
 
@@ -83,34 +87,11 @@ async def regenerate_contract(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_active_subscription),
 ):
-    # ✅ Verify booking belongs to tenant
-    booking_stmt = select(Booking).where(
-        Booking.id == booking_id,
-        Booking.tenant_id == current_user.tenant_id
+    new_contract = await regenerate_contract_for_booking(
+        booking_id,
+        current_user.tenant_id,
+        db,
     )
-    booking_result = await db.execute(booking_stmt)
-    booking = booking_result.scalars().first()
-    
-    if not booking:
-        raise NotFoundError(
-            title="Booking Not Found",
-            message="We couldn't find this booking, or you may not have access to it.",
-        )
-        
-    # ✅ Verify existing contract belongs to tenant before deleting
-    existing_stmt = select(Contract).where(
-        Contract.booking_id == booking_id,
-        Contract.tenant_id == current_user.tenant_id
-    )
-    existing_result = await db.execute(existing_stmt)
-    existing = existing_result.scalars().first()
-    
-    if existing:
-        await db.delete(existing)
-        await db.commit()
-        
-    # ✅ FAST: creates + commits the row only — returns in milliseconds
-    new_contract = await create_contract_for_booking(booking, db)
 
     # ✅ FIXED: Re-fetch with eager loading so ContractOut serialization can't crash
     stmt = select(Contract).options(
@@ -119,6 +100,7 @@ async def regenerate_contract(
     result = await db.execute(stmt)
     new_contract = result.scalars().unique().first()
 
+    await invalidate_booking_cache(current_user.tenant_id)
     await invalidate_contract_cache(current_user.tenant_id)
 
     # ✅ SLOW: Chromium PDF render happens AFTER the response is sent

@@ -47,6 +47,9 @@ class Invoice(Base, AuditMixin):
         String(20), nullable=False,
         default="invoice", server_default="invoice", index=True,
     )
+    invoice_kind = Column(
+        String(20), nullable=False, default="booking", server_default="booking",
+    )
 
     # Financial Details
     amount_due = Column(Numeric(12, 2), default=0, nullable=False)

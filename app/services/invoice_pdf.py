@@ -65,6 +65,7 @@ async def generate_invoice_pdf(invoice: Invoice, db: AsyncSession) -> bytes:
     )
     gross_total = amount_due_decimal + discount_amount
     discount_percent_display = f"{discount_percent:.6f}".rstrip("0").rstrip(".")
+    is_extension_invoice = invoice.invoice_kind == "extension"
 
     # ✅ PHASE 1: Read snapshot fields directly from the booking (source of truth).
     # No re-pricing, no config table lookup, no day-math duplication.
@@ -101,7 +102,12 @@ async def generate_invoice_pdf(invoice: Invoice, db: AsyncSession) -> bytes:
                 Decimal(str(pricing_total)) - vehicle_subtotal - additional_fees,
             )
 
-    rental_subtotal = gross_total - additional_fees
+    if is_extension_invoice:
+        daily_rate = 0.0
+        driver_total = Decimal("0.00")
+        additional_fees = Decimal("0.00")
+
+    rental_subtotal = gross_total if is_extension_invoice else gross_total - additional_fees
 
     # ✅ PHASE 1 driver fee breakdown — self-drive has no overtime/accommodation
     driver_fees_breakdown = {
@@ -130,6 +136,7 @@ async def generate_invoice_pdf(invoice: Invoice, db: AsyncSession) -> bytes:
         "discount_percent": float(discount_percent),
         "discount_percent_display": discount_percent_display,
         "discount_amount_display": float(discount_amount),
+        "is_extension_invoice": is_extension_invoice,
         "has_discount": has_discount,
         "driver_fees": driver_fees_breakdown,  # ✅ MILESTONE 2
     }
