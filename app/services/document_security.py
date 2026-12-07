@@ -38,7 +38,8 @@ def assert_allowed_content_type(content_type: Optional[str], *, allow_pdf: bool)
     """Typed guard for upload endpoints (mirrors documents.py _assert_image)."""
     allowed = IMAGE_TYPES | ({"application/pdf"} if allow_pdf else set())
     if not content_type or content_type not in allowed:
-        hint = "JPG, PNG, WEBP or PDF" if allow_pdf else "JPG, PNG or WEBP"
+        image_types = "JPG, PNG, WEBP, HEIC, HEIF, AVIF, BMP or TIFF"
+        hint = f"{image_types} or PDF" if allow_pdf else image_types
         raise ValidationFailedError(
             title="Invalid File Type",
             message=f"Only {hint} files are accepted for this document.",

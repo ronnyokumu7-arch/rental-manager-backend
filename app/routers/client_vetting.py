@@ -26,7 +26,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.schemas.standard_response import success
-from app.core.errors import BadRequestError, ConflictError, GoneError, NotFoundError, ServerError, ValidationFailedError, navigate_action
+from app.core.errors import (
+    AppException,
+    BadRequestError,
+    ConflictError,
+    GoneError,
+    NotFoundError,
+    ServerError,
+    ValidationFailedError,
+    navigate_action,
+)
 from app.core.limiter import limiter
 from app.db.database import get_db, set_public_rls_context, set_rls_context
 from app.dependencies.auth import get_current_user
@@ -352,7 +361,7 @@ async def upload_vetting_document(
     if slot in {"driver_id_front", "driver_dl_front"} and arrangement != "own_driver":
         raise ValidationFailedError(title="Document Not Needed", message="Personal-driver documents are only needed for My Driver.")
 
-    assert_allowed_content_type(file.content_type, allow_pdf=False)
+    assert_allowed_content_type(file.content_type, allow_pdf=True)
     raw_bytes = await file.read()
     tenant_name = await _get_tenant_name(db, target.tenant_id)
     stamped_bytes, file_hash = await secure_prepare(
@@ -368,8 +377,10 @@ async def upload_vetting_document(
     )
     try:
         file_ref = await upload_file(file=stamped_file, tenant_id=target.tenant_id, category="compliance")
-    except Exception as exc:
-        print(f"Document upload failed: {type(exc).__name__}: {exc}")
+    except AppException:
+        raise
+    except Exception:
+        logger.exception("Vetting document upload failed for client %s, slot %s", target.id, slot)
         raise ServerError(title="Upload Failed", message="Could not store this document.")
 
     await register_document(
@@ -426,8 +437,10 @@ async def upload_vetting_selfie(
     
     try:
         file_ref = await upload_file(file=stamped_file, tenant_id=target.tenant_id, category="vetting")
-    except Exception as e:
-        print(f"❌ CRITICAL SELFIE UPLOAD ERROR: {type(e).__name__}: {e}")
+    except AppException:
+        raise
+    except Exception:
+        logger.exception("Vetting selfie upload failed for %s %s", person_type, target.id)
         raise ServerError(title="Upload Failed", message="Could not store selfie.")
     
     # Register

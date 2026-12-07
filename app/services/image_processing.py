@@ -22,6 +22,7 @@ from app.core.errors import BadRequestError
 # Optional imports — only loaded if image processing is actually invoked
 try:
     from PIL import Image, ImageOps, UnidentifiedImageError
+    import pillow_avif  # noqa: F401 — registers AVIF support with Pillow
     from pillow_heif import register_heif_opener
     PIL_AVAILABLE = True
     # Register HEIC/HEIF opener so Pillow can decode iPhone photos

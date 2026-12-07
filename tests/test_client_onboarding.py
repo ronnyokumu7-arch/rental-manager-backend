@@ -1,15 +1,20 @@
+import io
 from datetime import date, timedelta
 from types import SimpleNamespace
 
 import pytest
+from fastapi import UploadFile
+from PIL import Image
 from pydantic import ValidationError
 
 from app.schemas.client import ClientCreate
 from app.schemas.client_invite import ClientIntakeCreate
 from app.schemas.vetting import VettingDrivingDetails
 from app.routers.client_vetting import _save_client_driving_details
+from app.core.errors import ValidationFailedError
 from app.services.client_verification import missing_client_verification_requirements
 from app.services.document_security import assert_allowed_content_type
+from app.services.image_processing import process_upload
 
 
 def basic_client_payload(**values):
@@ -176,6 +181,46 @@ def test_verification_does_not_require_my_driver_issue_date():
 )
 def test_vetting_accepts_supported_mobile_image_types(content_type):
     assert_allowed_content_type(content_type, allow_pdf=False)
+
+
+def test_vetting_accepts_pdf_document():
+    assert_allowed_content_type("application/pdf", allow_pdf=True)
+
+
+def test_vetting_rejects_pdf_selfie():
+    with pytest.raises(ValidationFailedError):
+        assert_allowed_content_type("application/pdf", allow_pdf=False)
+
+
+@pytest.mark.asyncio
+async def test_vetting_image_pipeline_processes_avif_upload():
+    source = io.BytesIO()
+    Image.new("RGB", (32, 32), color="blue").save(source, format="AVIF")
+    upload = UploadFile(
+        filename="identity.avif",
+        file=io.BytesIO(source.getvalue()),
+        headers={"content-type": "image/avif"},
+    )
+
+    processed, extension = await process_upload(upload, "compliance")
+
+    assert processed
+    assert extension == "jpg"
+
+
+@pytest.mark.asyncio
+async def test_vetting_image_pipeline_preserves_pdf_documents():
+    pdf_bytes = b"%PDF-1.4\nverification document"
+    upload = UploadFile(
+        filename="identity.pdf",
+        file=io.BytesIO(pdf_bytes),
+        headers={"content-type": "application/pdf"},
+    )
+
+    processed, extension = await process_upload(upload, "compliance")
+
+    assert processed == pdf_bytes
+    assert extension == "pdf"
 
 
 def test_verification_still_requires_my_driver_licence_expiry():
