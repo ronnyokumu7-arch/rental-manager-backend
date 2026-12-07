@@ -91,6 +91,7 @@ class PublicContractView(BaseModel):
     tenant_email: Optional[str] = None
     
     client_name: str
+    client_phone: Optional[str] = None
     id_number: Optional[str] = None
     vehicle_make: str
     vehicle_model: str

@@ -229,6 +229,7 @@ async def view_contract_public(request: Request, token: str, db=Depends(get_db))
         tenant_phone=tenant_profile.phone if tenant_profile else None,
         tenant_email=tenant_profile.email if tenant_profile else None,
         client_name=booking.client.full_name if booking.client else "Unknown",
+        client_phone=booking.client.phone if booking.client else None,
         id_number=booking.client.id_number if booking.client else None,
         vehicle_make=booking.vehicle.make if booking.vehicle else "Unknown",
         vehicle_model=booking.vehicle.model if booking.vehicle else "Unknown",
