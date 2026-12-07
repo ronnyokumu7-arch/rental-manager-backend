@@ -13,10 +13,11 @@ import base64
 import binascii
 import io
 import logging
-from datetime import datetime, timezone
+import uuid
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, Request, Response, UploadFile
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -40,6 +41,7 @@ from app.schemas.contract import ContractSignPayload, ContractHandoverPayload, P
 from app.services.notification_triggers import NotificationTriggers
 from app.services.cache import (
     invalidate_booking_cache, invalidate_vehicle_cache, invalidate_contract_cache,
+    invalidate_invoice_cache,
 )
 from app.services.contract_pdf import generate_contract_pdf
 from app.services.activity_logs.contract import ContractActivityLogger
@@ -57,6 +59,33 @@ _PUBLIC_HOME = navigate_action("Go Home", "/")
 
 # ✅ Signature safety: ~1MB decoded is generous for a signature PNG
 MAX_SIGNATURE_BYTES = 1_000_000
+INVOICE_SHARE_LINK_DAYS = 30
+
+
+def _ensure_public_invoice_payment_link(
+    invoice: Invoice,
+    now: datetime,
+) -> tuple[str | None, bool]:
+    """Return a current payment token for an invoice with an outstanding balance."""
+    if (
+        invoice.status in (InvoiceStatus.paid, InvoiceStatus.void)
+        or invoice.amount_due <= (invoice.amount_paid or 0)
+    ):
+        return None, False
+
+    token_is_current = bool(invoice.share_token) and (
+        invoice.share_token_expires_at is None
+        or invoice.share_token_expires_at >= now
+    )
+    changed = False
+    if not token_is_current:
+        invoice.share_token = str(uuid.uuid4())
+        invoice.share_token_expires_at = now + timedelta(days=INVOICE_SHARE_LINK_DAYS)
+        changed = True
+    if invoice.status == InvoiceStatus.draft:
+        invoice.status = InvoiceStatus.sent
+        changed = True
+    return invoice.share_token, changed
 
 
 async def _load_contract_by_token(db, token: str) -> Contract:
@@ -152,17 +181,21 @@ async def view_contract_public(request: Request, token: str, db=Depends(get_db))
             Invoice.tenant_id == contract.tenant_id,
             Invoice.doc_type == "invoice",
             Invoice.status != InvoiceStatus.void,
+            Invoice.status != InvoiceStatus.paid,
+            Invoice.amount_due > func.coalesce(Invoice.amount_paid, 0),
         )
         .order_by(Invoice.created_at.desc())
+        .with_for_update()
     )).scalars().first() if booking else None
     invoice_token = None
-    if invoice and invoice.share_token:
-        token_is_current = (
-            invoice.share_token_expires_at is None
-            or invoice.share_token_expires_at >= datetime.now(timezone.utc)
+    if invoice:
+        invoice_token, invoice_changed = _ensure_public_invoice_payment_link(
+            invoice,
+            datetime.now(timezone.utc),
         )
-        if token_is_current:
-            invoice_token = invoice.share_token
+        if invoice_changed:
+            await db.commit()
+            await invalidate_invoice_cache(contract.tenant_id)
 
     tenant_profile = None
     if booking.tenant_id:

@@ -341,6 +341,7 @@ async def ensure_invoice_for_booking(
         due_date=booking.end_date,
         notes=notes,
     )
+    _ensure_share_token(invoice, days=30)
     db.add(invoice)
     await db.flush()
     return invoice
