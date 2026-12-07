@@ -54,10 +54,10 @@ async def get_booking_contract(db: AsyncSession, booking_id: int) -> Optional[Co
 
 async def ensure_contract_for_booking(booking: Booking, db: AsyncSession) -> Contract:
     """
-    ✅ AUTO-CALLED on confirm. Creates the contract if none exists (idempotent).
+    Creates the contract if none exists (idempotent), called when a booking is
+    created or materialized from an accepted quotation.
 
-    - FLUSH only — the caller (confirm flow) commits atomically with the
-      booking status change.
+    - FLUSH only — the caller commits the contract atomically with the booking.
     - Returns the existing contract if one already exists (no duplicates).
     """
     existing = await get_booking_contract(db, booking.id)

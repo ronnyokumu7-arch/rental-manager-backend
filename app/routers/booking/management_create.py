@@ -91,8 +91,9 @@ async def create_booking(
 ):
     """
     Direct bookings start pending for operator review and confirmation and
-    receive an invoice and contract. Standalone quotations use /quotations and
-    create their booking only after acceptance and client verification.
+    receive draft invoice and contract records in the same creation flow.
+    Confirmation only advances the booking status. Standalone quotations use
+    /quotations and create their booking after acceptance and client verification.
     """
     created_booking = await booking_factory.create_booking(db, booking, current_user)
     if created_booking.contract:
