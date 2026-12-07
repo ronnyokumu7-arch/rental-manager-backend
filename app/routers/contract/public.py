@@ -301,6 +301,11 @@ async def sign_contract_public(
             title="Already Signed",
             message="This contract has already been signed. You can view or download it on this page.",
         )
+    if contract.handover_items and not contract.handover_signed_at:
+        raise BadRequestError(
+            title="Handover Checklist Required",
+            message="Please inspect and sign the vehicle handover checklist before signing the contract.",
+        )
 
     now = datetime.now(timezone.utc)
     booking = await _load_booking_locked(db, contract.booking_id)
@@ -376,7 +381,7 @@ async def sign_contract_public(
 
 
 # =============================================================================
-# ✅ NEW: HANDOVER CHECKLIST (Step 2 of signing)
+# HANDOVER CHECKLIST (completed before the contract signature when required)
 # =============================================================================
 @router.post("/public/{token}/handover", response_model=dict)
 @limiter.limit("10/minute")
@@ -384,9 +389,8 @@ async def submit_handover_public(
     request: Request, token: str, payload: ContractHandoverPayload, db=Depends(get_db),
 ):
     """
-    ✅ Client submits the handover checklist (ticked features) + a second
-    signature acknowledging the vehicle's condition and equipment.
-    Independent of the terms signature — can happen at pickup.
+    Client submits the handover checklist and a separate signature acknowledging
+    the vehicle's condition and equipment at pickup.
     """
     contract = await _load_contract_by_token(db, token)
 
@@ -395,13 +399,6 @@ async def submit_handover_public(
             title="Contract Voided",
             message="This contract was cancelled by the agency. Contact them for help.",
             action=_PUBLIC_HOME,
-        )
-
-    # ✅ GUARD: handover is the FINAL signature step. Terms must be signed first.
-    if not contract.signed_by_client:
-        raise BadRequestError(
-            title="Sign the Contract First",
-            message="Please review and sign the terms and conditions before confirming the vehicle handover.",
         )
 
     # ✅ GUARD: only allow handover when the vehicle actually has a checklist.
