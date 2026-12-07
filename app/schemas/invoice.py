@@ -186,6 +186,8 @@ class PublicInvoiceView(BaseModel):
     booking_status: Optional[str] = None
     booking_start_date: Optional[str] = None
     booking_end_date: Optional[str] = None
+    contract_token: Optional[str] = None
+    contract_signed: Optional[bool] = None
 
     # ✅ Header Identity (from TenantProfile)
     tenant_logo_url: Optional[str] = None

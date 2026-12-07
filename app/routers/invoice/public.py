@@ -11,7 +11,8 @@
    failure can never poison the payment transaction.
 """
 import logging
-from datetime import datetime, timezone
+import uuid
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Optional
 
@@ -39,6 +40,7 @@ from app.db.database import (
     set_system_rls_context,
 )
 from app.models.bookings import Booking, BookingStatus, CancellationReason
+from app.models.contracts import ContractStatus
 from app.models.drivers import Driver
 from app.models.invoices import Invoice, InvoiceStatus
 from app.models.payments import Payment, PaymentStatus
@@ -66,6 +68,7 @@ logger = logging.getLogger(__name__)
 _PUBLIC_HOME = navigate_action("Go Home", "/")
 
 MAX_SIGNATURE_BYTES = 1_000_000  # (kept for parity with contract flow; unused here)
+CONTRACT_SHARE_LINK_DAYS = 30
 
 
 class ReschedulePayload(BaseModel):
@@ -171,6 +174,7 @@ async def _build_public_view(
         selectinload(Invoice.booking).selectinload(Booking.client),
         selectinload(Invoice.booking).selectinload(Booking.vehicle),
         selectinload(Invoice.booking).selectinload(Booking.driver),
+        selectinload(Invoice.booking).selectinload(Booking.contract),
         selectinload(Invoice.tenant).selectinload(Tenant.profile)
     ).where(Invoice.id == invoice_id)
 
@@ -193,6 +197,23 @@ async def _build_public_view(
     driver = booking.driver if booking else None
     tenant = invoice.tenant
     profile = tenant.profile if tenant else None
+    contract_token = None
+    contract_signed = None
+    contract = booking.contract if booking else None
+    if invoice.doc_type == "invoice" and contract and contract.status != ContractStatus.void:
+        contract_signed = bool(contract.signed_by_client)
+        if not contract_signed:
+            now = datetime.now(timezone.utc)
+            token_is_current = bool(contract.share_token) and (
+                contract.share_token_expires_at is None
+                or contract.share_token_expires_at >= now
+            )
+            if not token_is_current:
+                contract.share_token = str(uuid.uuid4())
+                contract.share_token_expires_at = now + timedelta(days=CONTRACT_SHARE_LINK_DAYS)
+                await db.commit()
+                await invalidate_contract_cache(contract.tenant_id)
+            contract_token = contract.share_token
 
     payment_details = None
     mpesa_config = (await db.execute(select(MpesaConfig).where(
@@ -250,6 +271,8 @@ async def _build_public_view(
         booking_status=booking.status.value if booking else None,
         booking_start_date=str(booking.start_date) if booking else None,
         booking_end_date=str(booking.end_date) if booking else None,
+        contract_token=contract_token,
+        contract_signed=contract_signed,
         driver_name=driver.full_name if driver else None,
         driver_phone=driver.phone if driver else None,
         driver_dl_number=driver.dl_number if driver else None,
