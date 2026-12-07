@@ -60,6 +60,14 @@ _PUBLIC_HOME = navigate_action("Go Home", "/")
 # ✅ Signature safety: ~1MB decoded is generous for a signature PNG
 MAX_SIGNATURE_BYTES = 1_000_000
 INVOICE_SHARE_LINK_DAYS = 30
+DEFAULT_HANDOVER_ITEMS = [
+    "Spare tyre",
+    "Jack and wheel spanner",
+    "Warning triangle",
+    "First-aid kit",
+    "Radio / Bluetooth",
+    "Catalytic converter",
+]
 
 
 def _ensure_public_invoice_payment_link(
@@ -253,7 +261,7 @@ async def view_contract_public(request: Request, token: str, db=Depends(get_db))
         contract_footer=tenant_profile.contract_footer if tenant_profile else None,
         effective_policies=effective_policies,
         # ✅ NEW: Handover checklist data for the public signing page
-        handover_items=contract.handover_items or [],
+        handover_items=contract.handover_items or DEFAULT_HANDOVER_ITEMS,
         handover_checklist=contract.handover_checklist,
         handover_signed_at=contract.handover_signed_at,
     )
@@ -301,7 +309,7 @@ async def sign_contract_public(
             title="Already Signed",
             message="This contract has already been signed. You can view or download it on this page.",
         )
-    if contract.handover_items and not contract.handover_signed_at:
+    if not contract.handover_signed_at:
         raise BadRequestError(
             title="Handover Checklist Required",
             message="Please inspect and sign the vehicle handover checklist before signing the contract.",
@@ -401,17 +409,18 @@ async def submit_handover_public(
             action=_PUBLIC_HOME,
         )
 
-    # ✅ GUARD: only allow handover when the vehicle actually has a checklist.
-    if not contract.handover_items:
-        raise BadRequestError(
-            title="No Handover Required",
-            message="This vehicle has no handover checklist, so there is nothing to sign here.",
-        )
-
     if contract.handover_signed_at:
         raise BadRequestError(
             title="Handover Already Signed",
             message="The handover checklist for this contract has already been signed and recorded.",
+        )
+
+    handover_items = list(contract.handover_items or DEFAULT_HANDOVER_ITEMS)
+    if set(payload.checklist) != set(handover_items):
+        raise ValidationFailedError(
+            title="Checklist Changed",
+            message="The handover checklist changed. Reload the page and review it again.",
+            field_errors={"checklist": "The submitted items do not match this contract's checklist."},
         )
 
     now = datetime.now(timezone.utc)
@@ -435,6 +444,7 @@ async def submit_handover_public(
         )
 
     # ✅ Persist the checklist + second signature + timestamp
+    contract.handover_items = handover_items
     contract.handover_checklist = payload.checklist
     contract.handover_signature_image_path = signature_url
     contract.handover_signed_at = now
