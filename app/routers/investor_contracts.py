@@ -7,10 +7,13 @@ Investor Contracts — generation, signing (auth + public), and PDF serving.
   - Base64 signature decoding is validated to prevent raw 500s on bad input.
   - File I/O is wrapped in try/except to prevent raw 500s on disk/permission errors.
 """
+import asyncio
 import base64
 import binascii
 import calendar
 import logging
+import urllib.error
+import urllib.request
 import uuid
 from datetime import datetime, timezone, timedelta
 from io import BytesIO
@@ -18,7 +21,7 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query, Request, UploadFile
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import FileResponse, Response
 from starlette.datastructures import Headers
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -30,6 +33,7 @@ from app.core.errors import (
     BadRequestError,
     GoneError,
     NotFoundError,
+    ServerError,
     ValidationFailedError,
 )
 from app.core.limiter import limiter
@@ -52,7 +56,7 @@ from app.services.cache import (
     invalidate_investor_contract_cache,
     set_cached_investor_contract_list,
 )
-from app.services.storage import delete_file, get_backend, upload_file
+from app.services.storage import MAX_FILE_SIZES, delete_file, get_backend, upload_file
 
 router = APIRouter(prefix="/investor-contracts", tags=["Investor Contracts"])
 settings = get_settings()
@@ -125,7 +129,12 @@ async def _get_contract_pdf_response(contract: InvestorContract):
 
         signed_url = get_backend().signed_url(relative_path, ttl_seconds=600)
         if signed_url:
-            return RedirectResponse(url=signed_url, status_code=302)
+            pdf_bytes = await asyncio.to_thread(_download_signed_pdf, signed_url)
+            return Response(
+                content=pdf_bytes,
+                media_type="application/pdf",
+                headers={"Content-Disposition": f'attachment; filename="Contract_{contract.contract_number}.pdf"'},
+            )
 
         upload_dir = Path(settings.uploads_dir).resolve()
         file_path = (upload_dir / relative_path).resolve()
@@ -143,6 +152,27 @@ async def _get_contract_pdf_response(contract: InvestorContract):
         media_type="application/pdf",
         filename=f"Contract_{contract.contract_number}.pdf",
     )
+
+
+def _download_signed_pdf(url: str) -> bytes:
+    max_size = MAX_FILE_SIZES["contract"]
+    try:
+        with urllib.request.urlopen(url, timeout=30) as response:
+            pdf_bytes = response.read(max_size + 1)
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            raise NotFoundError(title="PDF Not Found", message="The contract PDF is not available in storage.")
+        logger.warning("Cloud storage returned HTTP %s while fetching an investor contract PDF.", error.code)
+        raise ServerError(title="PDF Unavailable", message="The contract PDF could not be retrieved from storage.")
+    except (urllib.error.URLError, TimeoutError, OSError):
+        logger.exception("Could not retrieve investor contract PDF from cloud storage.")
+        raise ServerError(title="PDF Unavailable", message="The contract PDF could not be retrieved from storage.")
+
+    if len(pdf_bytes) > max_size:
+        raise ServerError(title="PDF Unavailable", message="The stored contract PDF exceeds the supported size.")
+    if not pdf_bytes.startswith(b"%PDF-"):
+        raise ServerError(title="PDF Unavailable", message="Storage did not return a valid contract PDF.")
+    return pdf_bytes
 
 
 async def _reload_contract_for_pdf(contract_id: int) -> Optional[InvestorContract]:
