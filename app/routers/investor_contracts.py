@@ -10,14 +10,16 @@ Investor Contracts — generation, signing (auth + public), and PDF serving.
 import base64
 import binascii
 import calendar
-import os
+import logging
 import uuid
 from datetime import datetime, timezone, timedelta
+from io import BytesIO
 from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Query, Request
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Depends, Query, Request, UploadFile
+from fastapi.responses import FileResponse, RedirectResponse
+from starlette.datastructures import Headers
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -28,11 +30,10 @@ from app.core.errors import (
     BadRequestError,
     GoneError,
     NotFoundError,
-    ServerError,
     ValidationFailedError,
 )
 from app.core.limiter import limiter
-from app.db.database import get_db
+from app.db.database import get_db, set_system_rls_context
 from app.dependencies.auth import get_current_user
 from app.models.bookings import Booking
 from app.models.investor_contracts import InvestorContract, InvestorContractStatus
@@ -48,9 +49,11 @@ from app.services.cache import (
     invalidate_investor_contract_cache,
     set_cached_investor_contract_list,
 )
+from app.services.storage import delete_file, get_backend, upload_file
 
 router = APIRouter(prefix="/investor-contracts", tags=["Investor Contracts"])
 settings = get_settings()
+logger = logging.getLogger(__name__)
 
 
 # Helper to add months safely (handling month-end dates)
@@ -77,22 +80,76 @@ def _decode_signature(signature_data: str) -> bytes:
         )
 
 
-def _save_signature(contract_id: int, signer_role: str, signature_bytes: bytes) -> str:
-    """✅ Phase B: safely save signature to disk, preventing raw 500s on I/O errors."""
+async def _save_signature(
+    contract_id: int,
+    tenant_id: int,
+    signer_role: str,
+    signature_bytes: bytes,
+) -> str:
+    extension = "png" if signature_bytes.startswith(b"\x89PNG") else "jpg"
+    signature_file = UploadFile(
+        filename=f"investor_contract_{contract_id}_{signer_role}_{uuid.uuid4().hex}.{extension}",
+        file=BytesIO(signature_bytes),
+        headers=Headers({"content-type": "image/png" if extension == "png" else "image/jpeg"}),
+    )
+    return await upload_file(signature_file, tenant_id, "contract")
+
+
+def _delete_previous_pdf(path: Optional[str], tenant_id: int) -> None:
+    if not path:
+        return
     try:
-        upload_dir = Path("uploads/signatures")
-        upload_dir.mkdir(parents=True, exist_ok=True)
-        filename = f"sig_{contract_id}_{signer_role}_{uuid.uuid4().hex}.png"
-        file_path = upload_dir / filename
-        with open(file_path, "wb") as f:
-            f.write(signature_bytes)
-        return str(file_path)
-    except OSError as e:
-        print(f"⚠️ Signature save failed for contract {contract_id}: {e}")
-        raise ServerError(
-            title="Signature Save Failed",
-            message="We couldn't save your signature. Please try again or contact support.",
-        )
+        delete_file(path, tenant_id)
+    except OSError:
+        logger.warning("Could not remove replaced investor contract PDF: %s", path, exc_info=True)
+
+
+async def _get_contract_pdf_response(contract: InvestorContract):
+    from app.services.investor_contract import render_and_store_investor_contract_pdf
+
+    await render_and_store_investor_contract_pdf(contract.id)
+    contract = await _reload_contract_for_pdf(contract.id)
+    if not contract or not contract.pdf_path:
+        raise NotFoundError(title="PDF Not Found", message="PDF generation did not produce a file.")
+
+    marker = "/api/v1/files/"
+    marker_index = contract.pdf_path.find(marker)
+    if marker_index >= 0:
+        relative_path = contract.pdf_path[marker_index + len(marker):].lstrip("/")
+        expected_prefix = f"tenant_{contract.tenant_id}/contract/"
+        if not relative_path.startswith(expected_prefix) or len(relative_path.split("/")) != 3:
+            raise NotFoundError(title="PDF Not Found", message="The stored contract PDF reference is invalid.")
+
+        signed_url = get_backend().signed_url(relative_path, ttl_seconds=600)
+        if signed_url:
+            return RedirectResponse(url=signed_url, status_code=302)
+
+        upload_dir = Path(settings.uploads_dir).resolve()
+        file_path = (upload_dir / relative_path).resolve()
+        try:
+            file_path.relative_to(upload_dir)
+        except ValueError:
+            raise NotFoundError(title="PDF Not Found", message="The stored contract PDF reference is invalid.")
+    else:
+        file_path = Path(contract.pdf_path).resolve()
+
+    if not file_path.exists() or not file_path.is_file():
+        raise NotFoundError(title="PDF Not Found", message="The contract PDF is not available in storage.")
+    return FileResponse(
+        path=str(file_path),
+        media_type="application/pdf",
+        filename=f"Contract_{contract.contract_number}.pdf",
+    )
+
+
+async def _reload_contract_for_pdf(contract_id: int) -> Optional[InvestorContract]:
+    from app.db.database import AsyncSessionLocal, set_system_rls_context
+
+    async with AsyncSessionLocal() as db:
+        await set_system_rls_context(db)
+        return (
+            await db.execute(select(InvestorContract).where(InvestorContract.id == contract_id))
+        ).scalars().first()
 
 
 @router.post("/", response_model=InvestorContractOut, status_code=201)
@@ -104,6 +161,12 @@ async def generate_investor_contract(
     current_user: User = Depends(get_current_user),
 ):
     """Generate a new lease contract for an investor vehicle."""
+    if current_user.role != UserRole.tenant_admin or current_user.tenant_id is None:
+        raise AuthorizationError(
+            title="Permission Denied",
+            message="Only tenant admins can generate investor contracts.",
+        )
+
     # 1. Verify Vehicle Ownership & Tenant
     stmt = select(Vehicle).where(
         Vehicle.id == payload.vehicle_id, 
@@ -211,17 +274,19 @@ async def list_investor_contracts(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """List all investor contracts for the current tenant (with caching)."""
+    """List agency contracts or only the current investor's own contracts."""
+    if current_user.role not in (UserRole.tenant_admin, UserRole.investor):
+        raise AuthorizationError(title="Permission Denied", message="Access denied.")
     status_str = contract_status.value if contract_status else None
-    cached = await get_cached_investor_contract_list(
-        current_user.tenant_id, 
-        vehicle_id=vehicle_id, 
-        contract_status=status_str
-    )
-    if cached is not None:
-        return cached
+    if current_user.role == UserRole.tenant_admin:
+        cached = await get_cached_investor_contract_list(
+            current_user.tenant_id,
+            vehicle_id=vehicle_id,
+            contract_status=status_str,
+        )
+        if cached is not None:
+            return cached
 
-    # ✅ PRODUCTION FIX: Eager load relationships for Pydantic serialization
     stmt = (
         select(InvestorContract)
         .where(InvestorContract.tenant_id == current_user.tenant_id)
@@ -231,6 +296,10 @@ async def list_investor_contracts(
             selectinload(InvestorContract.booking)
         )
     )
+    if current_user.role == UserRole.investor:
+        stmt = stmt.join(Vehicle, Vehicle.id == InvestorContract.vehicle_id).where(
+            Vehicle.owner_id == current_user.id
+        )
     
     if vehicle_id is not None:
         stmt = stmt.where(InvestorContract.vehicle_id == vehicle_id)
@@ -241,12 +310,13 @@ async def list_investor_contracts(
     result = await db.execute(stmt)
     contracts = result.scalars().all()
     
-    await set_cached_investor_contract_list(
-        current_user.tenant_id,
-        vehicle_id=vehicle_id,
-        contract_status=status_str,
-        contracts=contracts
-    )
+    if current_user.role == UserRole.tenant_admin:
+        await set_cached_investor_contract_list(
+            current_user.tenant_id,
+            vehicle_id=vehicle_id,
+            contract_status=status_str,
+            contracts=contracts,
+        )
     
     return contracts
 
@@ -279,18 +349,29 @@ async def sign_investor_contract(
             message="Contract is already fully signed.",
         )
 
+    if payload.signer_role == "agency" and current_user.role != UserRole.tenant_admin:
+        raise AuthorizationError(title="Permission Denied", message="Only tenant admins can sign for the agency.")
+    if payload.signer_role == "investor":
+        if current_user.role != UserRole.investor:
+            raise AuthorizationError(title="Permission Denied", message="Only the investor can sign as investor.")
+        vehicle = (
+            await db.execute(select(Vehicle).where(Vehicle.id == contract.vehicle_id))
+        ).scalars().first()
+        if not vehicle or vehicle.owner_id != current_user.id:
+            raise AuthorizationError(title="Permission Denied", message="You do not own this contract.")
+    if payload.signer_role == "agency" and contract.signed_by_agency:
+        raise BadRequestError(title="Already Signed", message="The agency has already signed this contract.")
+    if payload.signer_role == "investor" and contract.signed_by_investor:
+        raise BadRequestError(title="Already Signed", message="The investor has already signed this contract.")
+
     now = datetime.now(timezone.utc)
-    
-    # ✅ Phase B: Safe decode + safe save
     signature_bytes = _decode_signature(payload.signature)
-    file_path = _save_signature(contract_id, payload.signer_role, signature_bytes)
+    if current_user.tenant_id is None:
+        raise AuthorizationError(title="Tenant Context Required", message="User is not linked to an agency.")
+    file_path = await _save_signature(contract_id, current_user.tenant_id, payload.signer_role, signature_bytes)
+    previous_pdf_path = contract.pdf_path
 
     if payload.signer_role == 'agency':
-        if current_user.role != UserRole.tenant_admin:
-            raise AuthorizationError(
-                title="Permission Denied",
-                message="Only Tenant Admins can sign for the agency.",
-            )
         contract.signed_by_agency = True
         contract.agency_signed_at = now
         contract.agency_signature_path = file_path
@@ -307,8 +388,10 @@ async def sign_investor_contract(
 
     if contract.signed_by_agency and contract.signed_by_investor:
         contract.status = InvestorContractStatus.signed
+    contract.pdf_path = None
 
     await db.commit()
+    _delete_previous_pdf(previous_pdf_path, contract.tenant_id)
     await invalidate_investor_contract_cache(current_user.tenant_id)
     
     # ✅ PRODUCTION FIX: Re-fetch with eager loading before returning
@@ -349,6 +432,7 @@ async def public_view_investor_contract(
             title="Link Expired",
             message="Contract link has expired.",
         )
+    await set_system_rls_context(db)
         
     stmt = select(Vehicle).where(Vehicle.id == contract.vehicle_id)
     result = await db.execute(stmt)
@@ -424,26 +508,32 @@ async def public_sign_investor_contract(
             title="Link Expired",
             message="Contract link has expired.",
         )
-    if contract.status == InvestorContractStatus.signed:
+    if contract.status == InvestorContractStatus.signed or contract.signed_by_investor:
         raise BadRequestError(
             title="Already Signed",
-            message="Contract is already fully signed.",
+            message="The investor has already signed this contract.",
         )
 
+    await set_system_rls_context(db)
     now = datetime.now(timezone.utc)
     
     # ✅ Phase B: Safe decode + safe save
     signature_bytes = _decode_signature(payload.signature)
-    file_path = _save_signature(contract.id, 'investor', signature_bytes)
+    file_path = await _save_signature(
+        contract.id, contract.tenant_id, "investor", signature_bytes
+    )
+    previous_pdf_path = contract.pdf_path
 
     contract.signed_by_investor = True
     contract.investor_signed_at = now
     contract.investor_signature_path = file_path
+    contract.pdf_path = None
 
     if contract.signed_by_agency and contract.signed_by_investor:
         contract.status = InvestorContractStatus.signed
 
     await db.commit()
+    _delete_previous_pdf(previous_pdf_path, contract.tenant_id)
     await invalidate_investor_contract_cache(contract.tenant_id)
     
     # Re-fetch with eager loading
@@ -456,41 +546,47 @@ async def public_sign_investor_contract(
     return result.scalars().first()
 
 
+@router.get("/public/{token}/pdf")
+@limiter.limit("60/minute")
+async def get_public_investor_contract_pdf(
+    request: Request,
+    token: str,
+    db: AsyncSession = Depends(get_db),
+):
+    contract = (
+        await db.execute(select(InvestorContract).where(InvestorContract.share_token == token))
+    ).scalars().first()
+    if not contract:
+        raise NotFoundError(title="Invalid Link", message="Invalid contract link.")
+    if contract.share_token_expires_at and contract.share_token_expires_at < datetime.now(timezone.utc):
+        raise GoneError(title="Link Expired", message="Contract link has expired.")
+    return await _get_contract_pdf_response(contract)
+
+
 @router.get("/{contract_id}/pdf")
 @limiter.limit("60/minute")
 async def get_investor_contract_pdf(
     request: Request,
     contract_id: int,
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
-    """Serve the generated PDF contract. Triggers generation if missing."""
-    from app.services.investor_contract import render_and_store_investor_contract_pdf
-    
-    stmt = select(InvestorContract).where(InvestorContract.id == contract_id)
-    result = await db.execute(stmt)
-    contract = result.scalars().first()
-    
+    contract = (
+        await db.execute(select(InvestorContract).where(InvestorContract.id == contract_id))
+    ).scalars().first()
     if not contract:
-        raise NotFoundError(
-            title="Contract Not Found",
-            message="Contract not found.",
-        )
-    
-    # ✅ TRIGGER GENERATION: If PDF path is missing or file doesn't exist on disk, generate it now.
-    if not contract.pdf_path or not Path(contract.pdf_path).exists():
-        await render_and_store_investor_contract_pdf(contract_id)
-        # Re-fetch to get the newly saved path
-        result = await db.execute(stmt)
-        contract = result.scalars().first()
+        raise NotFoundError(title="Contract Not Found", message="Contract not found.")
 
-    if not contract.pdf_path or not Path(contract.pdf_path).exists():
-        raise NotFoundError(
-            title="PDF Not Found",
-            message="PDF file missing on server and generation failed.",
-        )
-        
-    return FileResponse(
-        path=contract.pdf_path,
-        media_type="application/pdf",
-        filename=f"Contract_{contract.contract_number}.pdf"
-    )
+    if current_user.role == UserRole.tenant_admin:
+        if current_user.tenant_id != contract.tenant_id:
+            raise AuthorizationError(title="Access Denied", message="Contract not found.")
+    elif current_user.role == UserRole.investor:
+        vehicle = (
+            await db.execute(select(Vehicle).where(Vehicle.id == contract.vehicle_id))
+        ).scalars().first()
+        if not vehicle or vehicle.owner_id != current_user.id:
+            raise AuthorizationError(title="Access Denied", message="Contract not found.")
+    else:
+        raise AuthorizationError(title="Permission Denied", message="Access denied.")
+
+    return await _get_contract_pdf_response(contract)

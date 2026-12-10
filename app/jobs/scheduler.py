@@ -124,6 +124,17 @@ def start_scheduler():
     except Exception as e:
         logger.error(f"❌ Could not import daily_commission: {e}", exc_info=True)
 
+    try:
+        from app.services.investor_ledger import run_investor_earnings_accrual
+        jobs_to_register.append((
+            run_investor_earnings_accrual,
+            CronTrigger(hour=21, minute=10),  # 00:10H EAT; accrues completed rental days
+            "investor_earnings_accrual",
+            "Daily investor earnings accrual (00:10H EAT)",
+        ))
+    except Exception as e:
+        logger.error(f"❌ Could not import investor earnings accrual: {e}", exc_info=True)
+
     # ✅ FREQUENT AUTOSTART: runs every 5 minutes to start signed trips at pickup time
     try:
         from app.services.daily_scheduler import DailySchedulerService

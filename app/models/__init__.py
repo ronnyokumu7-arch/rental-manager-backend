@@ -31,6 +31,11 @@ from app.models.investor_leases import InvestorLease, LeaseType, LeaseStatus
 
 # ✅ CRITICAL FIX: Import InvestorContract so SQLAlchemy can resolve the string "InvestorContract" in Booking/Vehicle/Tenant
 from app.models.investor_contracts import InvestorContract
+from app.models.investor_ledger import (
+    InvestorLedgerEntry,
+    InvestorLedgerStatus,
+    InvestorLedgerType,
+)
 
 __all__ = [
     "Driver",
@@ -71,6 +76,9 @@ __all__ = [
     "LeaseStatus",
     # ✅ CRITICAL FIX: Export InvestorContract
     "InvestorContract",
+    "InvestorLedgerEntry",
+    "InvestorLedgerStatus",
+    "InvestorLedgerType",
     "Quotation",
     "QuotationStatus",
 ]

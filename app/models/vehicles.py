@@ -40,6 +40,7 @@ class Vehicle(Base, AuditMixin):
     daily_rate = Column(Numeric(10, 2), nullable=False, default=0, server_default="0")
     
     # ✅ NEW: Investor Lease Agreement Fields
+    expected_lease_rate = Column(Numeric(10, 2), nullable=True)
     investor_lease_rate = Column(Numeric(10, 2), nullable=True)
     lease_rate_type = Column(String(20), nullable=True, default="daily")
     lease_rate_locked = Column(Boolean, nullable=False, default=False, server_default="false")

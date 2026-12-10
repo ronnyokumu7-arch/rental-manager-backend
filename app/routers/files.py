@@ -20,6 +20,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import FileResponse, RedirectResponse, JSONResponse
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AuthorizationError, BadRequestError, NotFoundError
@@ -28,6 +29,7 @@ from app.core.limiter import limiter
 from app.db.database import get_db
 from app.dependencies.auth import get_current_user
 from app.models.users import User, UserRole
+from app.models.vehicles import Vehicle
 from app.services.storage import get_backend
 
 router = APIRouter(prefix="/files", tags=["files"])
@@ -47,7 +49,13 @@ def _get_upload_dir() -> Path:
     return upload_dir
 
 
-def _enforce_access(current_user: User, tenant_id: int, category: str, filename: str) -> None:
+async def _enforce_access(
+    current_user: User,
+    tenant_id: int,
+    category: str,
+    filename: str,
+    db: AsyncSession,
+) -> None:
     """
     ✅ Shared safety checks for both routes:
     - Multi-tenancy enforcement (super admin bypasses)
@@ -60,6 +68,31 @@ def _enforce_access(current_user: User, tenant_id: int, category: str, filename:
                 title="Access Denied",
                 message="You do not have access to files from this tenant.",
             )
+        if current_user.role == UserRole.investor:
+            if category != "compliance":
+                raise AuthorizationError(
+                    title="Access Denied",
+                    message="Investors can only access documents for their own vehicles.",
+                )
+            suffix = f"/api/v1/files/tenant_{tenant_id}/{category}/{filename}"
+            owns_document = (
+                await db.execute(
+                    select(Vehicle.id).where(
+                        Vehicle.tenant_id == tenant_id,
+                        Vehicle.owner_id == current_user.id,
+                        or_(
+                            Vehicle.insurance_doc.endswith(suffix),
+                            Vehicle.registration_doc.endswith(suffix),
+                            Vehicle.inspection_doc.endswith(suffix),
+                        ),
+                    ).limit(1)
+                )
+            ).scalar_one_or_none()
+            if owns_document is None:
+                raise AuthorizationError(
+                    title="Access Denied",
+                    message="You do not have access to this vehicle document.",
+                )
 
     if category not in VALID_CATEGORIES:
         raise BadRequestError(
@@ -92,7 +125,7 @@ async def serve_secure_file(
     - Tenant users: can ONLY access their own tenant's files
     - Unauthenticated: blocked (enforced by get_current_user dependency)
     """
-    _enforce_access(current_user, tenant_id, category, filename)
+    await _enforce_access(current_user, tenant_id, category, filename, db)
 
     # ✅ CLOUDINARY PATH: redirect to a short-lived signed URL.
     # The tenant check above already ran, so the redirect inherits it.
@@ -161,7 +194,7 @@ async def get_signed_file_url(
 
     Same tenant-isolation checks as the serving endpoint.
     """
-    _enforce_access(current_user, tenant_id, category, filename)
+    await _enforce_access(current_user, tenant_id, category, filename, db)
 
     signed = get_backend().signed_url(
         f"tenant_{tenant_id}/{category}/{filename}",

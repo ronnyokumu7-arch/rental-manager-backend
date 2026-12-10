@@ -5,22 +5,24 @@ Investor contract creation and management.
   - generate_investor_contract → creates contract for monthly or daily leases
   - render_and_store_investor_contract_pdf → background PDF renderer
 """
-import os
+import logging
+from io import BytesIO
 from typing import Optional
 
+from fastapi import UploadFile
+from pathlib import Path
+from starlette.datastructures import Headers
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.config import get_settings
 from app.models.investor_contracts import InvestorContract, InvestorContractStatus
 from app.models.vehicles import Vehicle
 from app.models.users import User
+from app.services.storage import delete_file, upload_file
 
-CONTRACTS_DIR = "storage/contracts/investor"
-
-
-def _ensure_dir():
-    os.makedirs(CONTRACTS_DIR, exist_ok=True)
+logger = logging.getLogger(__name__)
 
 
 async def get_investor_contract_by_token(db: AsyncSession, token: str) -> Optional[InvestorContract]:
@@ -60,23 +62,35 @@ async def render_and_store_investor_contract_pdf(contract_id: int) -> None:
         if not contract:
             return
 
-        # Skip if already rendered
-        if contract.pdf_path and os.path.exists(contract.pdf_path):
-            return
+        if contract.pdf_path:
+            marker = "/api/v1/files/"
+            marker_index = contract.pdf_path.find(marker)
+            if marker_index >= 0:
+                relative_path = contract.pdf_path[marker_index + len(marker):].lstrip("/")
+                backend = get_backend()
+                if backend.signed_url(relative_path, ttl_seconds=300):
+                    return
+                local_path = Path(get_settings().uploads_dir).resolve() / relative_path
+                if local_path.exists() and local_path.is_file():
+                    return
+            elif Path(contract.pdf_path).exists():
+                return
+            contract.pdf_path = None
 
         try:
-            _ensure_dir()
             pdf_bytes = await generate_investor_contract_pdf(contract, db)
-            filepath = os.path.join(CONTRACTS_DIR, f"{contract.contract_number}.pdf")
-            with open(filepath, "wb") as f:
-                f.write(pdf_bytes)
-
-            contract.pdf_path = filepath
+            pdf_file = UploadFile(
+                filename=f"{contract.contract_number}.pdf",
+                file=BytesIO(pdf_bytes),
+                headers=Headers({"content-type": "application/pdf"}),
+            )
+            contract.pdf_path = await upload_file(pdf_file, contract.tenant_id, "contract")
             await db.commit()
-            print(f"✅ Investor contract PDF generated (background): {filepath}")
-        except Exception as e:
+            logger.info("Generated investor contract PDF for contract %s", contract.contract_number)
+        except Exception:
             await db.rollback()
-            print(f"❌ Investor contract PDF generation failed: {e}")
+            logger.exception("Investor contract PDF generation failed for contract %s", contract_id)
+            raise
 
 
 async def regenerate_investor_contract(
@@ -90,11 +104,8 @@ async def regenerate_investor_contract(
     if not contract:
         raise ValueError(f"Investor contract {contract_id} not found")
 
-    if contract.pdf_path and os.path.exists(contract.pdf_path):
-        try:
-            os.remove(contract.pdf_path)
-        except OSError:
-            pass
+    if contract.pdf_path:
+        delete_file(contract.pdf_path, tenant_id)
     
     contract.pdf_path = None
     await db.commit()

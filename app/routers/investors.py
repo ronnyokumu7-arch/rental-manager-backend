@@ -6,9 +6,7 @@ Investor Management & Vehicle Onboarding Bridge.
 ✅ AUDIT (Phase B): Local file upload failures are now caught and return a 
    typed ServerError instead of crashing with a raw 500.
 """
-import os
 import secrets
-import uuid
 from datetime import datetime, timezone, timedelta
 from decimal import Decimal
 from typing import Optional, List
@@ -23,7 +21,6 @@ from app.core.errors import (
     BadRequestError,
     ConflictError,
     NotFoundError,
-    ServerError,
 )
 from app.db.database import get_db, set_rls_context
 from app.core.limiter import limiter
@@ -36,6 +33,7 @@ from app.schemas.user import UserOut, UserUpdate
 from app.schemas.vehicle import VehicleOut, InvestorVehicleCreate, InvestorVehicleAgencyUpdate
 from app.services.email import send_investor_invite_email
 from app.services.cache import invalidate_user_cache, invalidate_vehicle_cache
+from app.services.storage import upload_file
 
 router = APIRouter(prefix="/investors", tags=["Investors"])
 
@@ -326,6 +324,7 @@ async def create_investor_vehicle(
         year=payload.year,
         vin=payload.vin.upper() if payload.vin else None,
         daily_rate=Decimal('0.00'), # ✅ Default to 0 until Agency sets the client rate
+        expected_lease_rate=payload.expected_lease_rate,
         current_mileage=payload.current_mileage,
         next_service_km=payload.next_service_km,
         insurance_number=payload.insurance_number,
@@ -462,30 +461,17 @@ async def upload_investor_vehicle_document(
             message="Vehicle not found or you do not own it.",
         )
         
-    # 4. Handle file upload (Local filesystem for now)
-    # ✅ Phase B: Wrap in try/except to prevent raw 500 on disk full / permission errors
-    try:
-        ext = file.filename.split(".")[-1] if "." in file.filename else "bin"
-        filename = f"{vehicle_id}_{doc_type}_{uuid.uuid4().hex}.{ext}"
-        
-        upload_dir = "uploads/vehicles"
-        os.makedirs(upload_dir, exist_ok=True)
-        file_path = os.path.join(upload_dir, filename)
-        
-        with open(file_path, "wb") as buffer:
-            buffer.write(await file.read())
-    except Exception as e:
-        print(f"⚠️ File upload failed for vehicle {vehicle_id}: {e}")
-        raise ServerError(
-            title="Upload Failed",
-            message="We couldn't save this document. Please try again or contact support.",
+    if not current_user.tenant_id:
+        raise AuthorizationError(
+            title="Tenant Context Required",
+            message="Investor is not linked to an agency.",
         )
+
+    file_url = await upload_file(file, current_user.tenant_id, "compliance")
         
     # 5. Update database with the new document URL
     # Map 'service_tag' to the existing 'registration_doc' column to avoid DB migration
     db_column_name = "registration_doc" if doc_type == "service_tag" else f"{doc_type}_doc"
-    
-    file_url = f"/uploads/vehicles/{filename}" 
     
     setattr(vehicle, db_column_name, file_url)
     

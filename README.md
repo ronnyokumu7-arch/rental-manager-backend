@@ -404,7 +404,9 @@ Scheduled jobs are managed by APScheduler:
 - Overdue vehicle alerts
 - Return notifications
 
-Jobs start automatically when the application starts and stop gracefully on shutdown.
+The scheduler starts only when `ENABLE_SCHEDULER=true`; otherwise scheduled jobs remain disabled. In a multi-instance deployment, enable it on exactly one instance to avoid duplicate job execution.
+
+The investor earnings ledger accrues eligible rental earnings daily at 00:10 Nairobi time. Enable the scheduler on one instance for accrual to run. For uploaded investor contracts and vehicle documents to survive deployments, configure Cloudinary (`STORAGE_BACKEND=cloudinary`) or persistent disk storage; local uploads are not durable on ephemeral hosts.
 
 ## 🤝 Contributing
 

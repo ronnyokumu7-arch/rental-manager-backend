@@ -42,6 +42,7 @@ from app.routers import (
     invoices,
     quotations,
     investor_contracts,
+    investor_ledger,
     investors,
     notifications,  # ✅ ADDED: Notifications router
     payment_verifications,
@@ -179,6 +180,7 @@ routers = [
     financials,
     investors,
     investor_contracts,
+    investor_ledger,
     admin,
     reports,
     activity_logs,

@@ -72,6 +72,7 @@ class InvestorVehicleCreate(BaseModel):
     
     current_mileage: int = Field(default=0, ge=0)
     next_service_km: Optional[int] = Field(default=None, ge=0)
+    expected_lease_rate: Optional[Decimal] = Field(default=None, ge=0, decimal_places=2)
     
     # ✅ Optional: Shouldn't block onboarding
     insurance_number: Optional[str] = Field(default=None, max_length=100)
@@ -185,6 +186,7 @@ class VehicleOut(VehicleBase):
 
     # ✅ NEW: Investor Lease Agreement Fields (for frontend display)
     investor_lease_rate: Optional[Decimal] = None
+    expected_lease_rate: Optional[Decimal] = None
     lease_rate_type: Optional[str] = None
     lease_rate_locked: bool = False
 
