@@ -277,11 +277,14 @@ class CloudinaryBackend(StorageBackend):
         tenant_folder, category, filename = parts
         uuid_part = filename.rsplit(".", 1)[0]
         public_id = f"{self._BUCKET}/{tenant_folder}/{category}/{uuid_part}"
+        resource_type = self._resource_type_for(filename)
+        if resource_type == "raw":
+            public_id = f"{public_id}.{filename.rsplit('.', 1)[-1]}"
 
         try:
             url, _ = cloudinary.utils.cloudinary_url(
                 public_id,
-                resource_type=self._resource_type_for(filename),
+                resource_type=resource_type,
                 type="authenticated",
                 sign_url=True,
                 expires=int(time.time()) + ttl_seconds,
