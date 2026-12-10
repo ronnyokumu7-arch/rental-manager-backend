@@ -394,14 +394,71 @@ async def update_investor_vehicle(
     # Apply restricted updates
     update_data = updates.model_dump(exclude_unset=True)
     
-    # ✅ CRITICAL FIX: Force lock the lease rate if a new rate is provided
-    if 'investor_lease_rate' in update_data and update_data['investor_lease_rate'] is not None:
+    if "daily_rate" in update_data and update_data["daily_rate"] is None:
+        raise BadRequestError(
+            title="Invalid Client Rate",
+            message="A client daily rate cannot be cleared.",
+        )
+    if "daily_rate" in update_data:
+        if update_data["daily_rate"] <= 0 and vehicle.status != VehicleStatus.pending_activation:
+            raise BadRequestError(
+                title="Invalid Client Rate",
+                message="A bookable investor vehicle must have a positive client daily rate.",
+            )
+
+    if "investor_lease_rate" in update_data:
+        if update_data["investor_lease_rate"] is None or update_data["investor_lease_rate"] <= 0:
+            raise BadRequestError(
+                title="Invalid Investor Rate",
+                message="The investor lease rate must be greater than zero.",
+            )
         update_data['lease_rate_locked'] = True
+
+    if update_data.get("lease_rate_locked") is False:
+        raise BadRequestError(
+            title="Lease Rate Locked",
+            message="Investor lease rates must remain locked while the vehicle is managed by the agency.",
+        )
+
+    next_daily_rate = update_data.get("daily_rate", vehicle.daily_rate)
+    next_investor_rate = update_data.get("investor_lease_rate", vehicle.investor_lease_rate)
+    next_rate_type = update_data.get("lease_rate_type", vehicle.lease_rate_type)
+    if "lease_rate_type" in update_data and next_rate_type not in {"daily", "monthly"}:
+        raise BadRequestError(
+            title="Invalid Investor Rate Type",
+            message="Choose whether the investor lease rate is daily or monthly.",
+            field_errors={"lease_rate_type": "Choose daily or monthly."},
+        )
+    pricing_fields = {"daily_rate", "investor_lease_rate", "lease_rate_type"}
+    if vehicle.status != VehicleStatus.pending_activation and pricing_fields.intersection(update_data):
+        if (
+            next_daily_rate is None
+            or next_daily_rate <= 0
+            or next_investor_rate is None
+            or next_investor_rate <= 0
+            or next_rate_type not in {"daily", "monthly"}
+        ):
+            raise BadRequestError(
+                title="Lease Rates Required",
+                message="Bookable investor vehicles must retain positive client and investor rates.",
+            )
+        update_data["lease_rate_locked"] = True
+    if vehicle.status == VehicleStatus.pending_activation and "daily_rate" in update_data:
+        if next_daily_rate <= 0 or next_investor_rate is None or next_investor_rate <= 0:
+            raise BadRequestError(
+                title="Lease Rates Required",
+                message="Set positive client and investor rates before activating this vehicle.",
+                field_errors={
+                    "daily_rate": "A positive client daily rate is required.",
+                    "investor_lease_rate": "A positive investor lease rate is required.",
+                },
+            )
+        update_data["lease_rate_locked"] = True
         
     for field, value in update_data.items():
         setattr(vehicle, field, value)
 
-    # ✅ Auto-activate if daily_rate is set and status is still pending
+    # Investor payout terms are recorded separately and never gate client bookings.
     if 'daily_rate' in update_data and vehicle.status == VehicleStatus.pending_activation:
         vehicle.status = VehicleStatus.available
 

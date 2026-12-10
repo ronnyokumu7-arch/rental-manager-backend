@@ -425,6 +425,8 @@ async def create_booking(db: AsyncSession, intent: BookingCreate, user: User) ->
         toll_fees=intent.toll_fees, parking_fees=intent.parking_fees,
         delivery_fee=intent.delivery_fee,  # ✅ NEW: Persist delivery fee
         daily_rate=price["daily_rate"], billable_days=price["billable_days"],
+        investor_lease_rate=vehicle.investor_lease_rate if vehicle.owner_id else None,
+        investor_lease_rate_type=vehicle.lease_rate_type if vehicle.owner_id else None,
         computed_total=price["computed_total"], total_amount=price["computed_total"],
         manually_adjusted=False, price_note=None,
         currency_code=intent.currency_code or "KES",

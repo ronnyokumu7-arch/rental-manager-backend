@@ -38,6 +38,56 @@ router = APIRouter()
 # ✅ Logger for proper production error tracking (replaces bare print())
 logger = logging.getLogger(__name__)
 
+INVESTOR_AGENCY_UPDATE_FIELDS = {
+    "daily_rate",
+    "current_mileage",
+    "next_service_km",
+    "notes",
+    "supports_airport_transfer",
+    "airport_transfer_base_rate",
+    "supports_wedding_service",
+    "wedding_base_rate",
+    "features",
+}
+INVESTOR_OWNER_UPDATE_FIELDS = {
+    "make",
+    "model",
+    "year",
+    "plate_number",
+    "vin",
+    "current_mileage",
+    "next_service_km",
+    "insurance_number",
+    "insurance_expiry",
+    "notes",
+    "features",
+}
+
+
+def _validate_investor_vehicle_update_fields(
+    current_user: User,
+    update_data: dict,
+) -> None:
+    allowed_fields = (
+        INVESTOR_OWNER_UPDATE_FIELDS
+        if current_user.role == UserRole.investor
+        else INVESTOR_AGENCY_UPDATE_FIELDS
+    )
+    forbidden_fields = update_data.keys() - allowed_fields
+    if forbidden_fields:
+        raise BadRequestError(
+            title="Restricted Vehicle Update",
+            message=(
+                "Investor-owned vehicle identity and compliance details can only be "
+                "updated by the investor. Use the investor vehicle pricing workflow "
+                "to update agency rental pricing."
+                if current_user.role != UserRole.investor
+                else "Only the agency can update client pricing and rental service settings."
+            ),
+            field_errors={field: "This field cannot be changed here." for field in forbidden_fields},
+        )
+
+
 # ✅ LIVE STATUSES that block archive/delete (pending counts — quotation in flight)
 ACTIVE_BLOCKING_STATUSES = [
     BookingStatus.pending,
@@ -249,6 +299,20 @@ async def update_vehicle(
     vehicle = await get_authorized_vehicle_async(vehicle_id, current_user, db)
 
     update_data = updates.model_dump(exclude_unset=True)
+
+    if vehicle.owner_id is not None:
+        _validate_investor_vehicle_update_fields(current_user, update_data)
+        if (
+            current_user.role != UserRole.investor
+            and "daily_rate" in update_data
+            and update_data["daily_rate"] is not None
+            and update_data["daily_rate"] <= 0
+            and vehicle.status != VehicleStatus.pending_activation
+        ):
+            raise BadRequestError(
+                title="Invalid Client Rate",
+                message="A bookable investor vehicle must have a positive client daily rate.",
+            )
     
     # ✅ SIMPLIFIED: Only validate that insurance is not expired
     if "insurance_expiry" in update_data:

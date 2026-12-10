@@ -16,13 +16,21 @@ from app.core.errors import BadRequestError
 from app.db.database import get_db
 from app.core.limiter import limiter
 from app.dependencies.subscription import require_active_subscription
-from app.models.users import User
+from app.models.users import User, UserRole
 from app.models.vehicles import Vehicle, VehicleStatus
 from app.schemas.vehicle import VehicleOut, MileageUpdatePayload
 from app.services.cache import invalidate_vehicle_cache  # ✅ NEW: Cache invalidation
 from ._helpers import get_authorized_vehicle_async
 
 router = APIRouter()
+
+
+def _require_agency_controls_investor_vehicle(vehicle: Vehicle, current_user: User) -> None:
+    if vehicle.owner_id is not None and current_user.role == UserRole.investor:
+        raise BadRequestError(
+            title="Agency Approval Required",
+            message="Contact the agency to change the operational status of this vehicle.",
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -38,12 +46,30 @@ async def activate_vehicle(
     current_user: User = Depends(require_active_subscription),
 ):
     vehicle = await get_authorized_vehicle_async(vehicle_id, current_user, db)
+    _require_agency_controls_investor_vehicle(vehicle, current_user)
     
     if vehicle.status != VehicleStatus.pending_activation:
         raise BadRequestError(
             title="Not Awaiting Activation",
             message="Only vehicles awaiting activation can be activated.",
         )
+
+    if vehicle.owner_id is not None:
+        if current_user.role != UserRole.tenant_admin:
+            raise BadRequestError(
+                title="Agency Approval Required",
+                message="Only the agency can activate an investor-owned vehicle.",
+            )
+        if (
+            vehicle.daily_rate <= 0
+            or vehicle.investor_lease_rate is None
+            or vehicle.investor_lease_rate <= 0
+            or not vehicle.lease_rate_locked
+        ):
+            raise BadRequestError(
+                title="Lease Rates Required",
+                message="Set and lock positive client and investor rates before activating this vehicle.",
+            )
 
     # ✅ KYC-style gate: field-level errors for the insurance form
     missing_insurance: dict[str, str] = {}
@@ -83,6 +109,7 @@ async def send_to_maintenance(
     current_user: User = Depends(require_active_subscription),
 ):
     vehicle = await get_authorized_vehicle_async(vehicle_id, current_user, db)
+    _require_agency_controls_investor_vehicle(vehicle, current_user)
     
     if vehicle.status == VehicleStatus.retired:
         raise BadRequestError(
@@ -119,6 +146,7 @@ async def reactivate_vehicle(
     current_user: User = Depends(require_active_subscription),
 ):
     vehicle = await get_authorized_vehicle_async(vehicle_id, current_user, db)
+    _require_agency_controls_investor_vehicle(vehicle, current_user)
     
     if vehicle.status == VehicleStatus.retired:
         raise BadRequestError(
@@ -158,9 +186,11 @@ async def reactivate_vehicle(
 async def retire_vehicle(
     request: Request,
     vehicle_id: int,
-    db: AsyncSession = Depends(require_active_subscription),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_active_subscription),
 ):
     vehicle = await get_authorized_vehicle_async(vehicle_id, current_user, db)
+    _require_agency_controls_investor_vehicle(vehicle, current_user)
     
     if vehicle.status == VehicleStatus.rented:
         raise BadRequestError(

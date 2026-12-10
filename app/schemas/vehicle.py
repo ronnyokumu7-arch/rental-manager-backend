@@ -165,6 +165,15 @@ class InvestorVehicleAgencyUpdate(BaseModel):
     # ✅ ALLOWED: Agency can update features on investor cars too
     features: Optional[List[str]] = None
 
+    @field_validator("lease_rate_type")
+    @classmethod
+    def validate_lease_rate_type(cls, value: Optional[str]) -> Optional[str]:
+        if value is not None and value not in {"daily", "monthly"}:
+            raise ValueError("Lease rate type must be daily or monthly.")
+        return value
+
+    model_config = ConfigDict(extra="forbid")
+
 
 class VehicleOut(VehicleBase):
     """

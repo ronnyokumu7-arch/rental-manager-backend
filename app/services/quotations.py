@@ -83,6 +83,8 @@ async def materialize_verified_quotation(
             service_type=quotation.service_type,
             service_details=quotation.service_details,
             daily_rate=quotation.daily_rate,
+            investor_lease_rate=vehicle.investor_lease_rate if vehicle.owner_id else None,
+            investor_lease_rate_type=vehicle.lease_rate_type if vehicle.owner_id else None,
             computed_total=quotation.amount_due,
             total_amount=quotation.amount_due,
             manually_adjusted=bool(quotation.discount_amount),

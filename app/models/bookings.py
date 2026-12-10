@@ -63,6 +63,8 @@ class Booking(Base, AuditMixin):
     pricing_overtime_hourly_rate = Column(Numeric(10, 2), nullable=True)
 
     daily_rate = Column(Numeric(10, 2), nullable=True)
+    investor_lease_rate = Column(Numeric(10, 2), nullable=True)
+    investor_lease_rate_type = Column(String(20), nullable=True)
     total_amount = Column(Numeric(10, 2), nullable=False)
     currency_code = Column(String(3), default="KES", nullable=False)
     

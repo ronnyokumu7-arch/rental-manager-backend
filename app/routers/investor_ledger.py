@@ -12,6 +12,7 @@ from app.core.errors import AuthorizationError, BadRequestError, NotFoundError
 from app.core.limiter import limiter
 from app.db.database import get_db
 from app.dependencies.auth import get_current_user
+from app.models.investor_contracts import InvestorContract, InvestorContractStatus
 from app.models.investor_ledger import (
     InvestorLedgerEntry,
     InvestorLedgerStatus,
@@ -24,6 +25,10 @@ from app.schemas.investor_ledger import (
     InvestorLedgerResponse,
     InvestorLedgerSummary,
     InvestorLedgerTransactionCreate,
+)
+from app.services.investor_ledger import (
+    monthly_contract_anchor_date,
+    next_monthly_earning_date,
 )
 
 router = APIRouter(prefix="/investor-ledger", tags=["Investor Ledger"])
@@ -69,7 +74,8 @@ async def get_investor_ledger(
     current_user: User = Depends(get_current_user),
 ):
     investor = await _resolve_investor(db, current_user, investor_id)
-    current_month_start = datetime.now(PLATFORM_TZ).date().replace(day=1)
+    today = datetime.now(PLATFORM_TZ).date()
+    current_month_start = today.replace(day=1)
     base = select(InvestorLedgerEntry).where(
         InvestorLedgerEntry.tenant_id == investor.tenant_id,
         InvestorLedgerEntry.investor_id == investor.id,
@@ -156,6 +162,36 @@ async def get_investor_ledger(
         )
     ).one()
     earnings, deductions, paid, this_month = (Decimal(value) for value in totals)
+    monthly_contracts = (
+        await db.execute(
+            select(
+                InvestorContract.start_date,
+                InvestorContract.duration_months,
+                InvestorContract.investor_signed_at,
+                InvestorContract.agency_signed_at,
+            )
+            .join(Vehicle, Vehicle.id == InvestorContract.vehicle_id)
+            .where(
+                InvestorContract.tenant_id == investor.tenant_id,
+                InvestorContract.status == InvestorContractStatus.signed,
+                InvestorContract.lease_rate_type == "monthly",
+                InvestorContract.duration_months.is_not(None),
+                Vehicle.owner_id == investor.id,
+            )
+        )
+    ).all()
+    next_earnings_dates = []
+    for contract_start, duration_months, investor_signed_at, agency_signed_at in monthly_contracts:
+        anchor_date = monthly_contract_anchor_date(
+            contract_start,
+            investor_signed_at,
+            agency_signed_at,
+        )
+        next_date = next_monthly_earning_date(anchor_date, duration_months, today)
+        if next_date is not None:
+            next_earnings_dates.append(next_date)
+    next_earnings_date = min(next_earnings_dates, default=None)
+
     last_payout = (
         await db.execute(
             select(InvestorLedgerEntry)
@@ -191,6 +227,7 @@ async def get_investor_ledger(
         summary=InvestorLedgerSummary(
             total_earnings=earnings,
             this_month=this_month,
+            next_earnings_date=next_earnings_date,
             total_deductions=deductions,
             total_paid=paid,
             pending_payout=max(Decimal("0"), earnings - deductions - paid),

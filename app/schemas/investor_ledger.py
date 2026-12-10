@@ -36,6 +36,7 @@ class InvestorLedgerEntryOut(BaseModel):
 class InvestorLedgerSummary(BaseModel):
     total_earnings: Decimal
     this_month: Decimal
+    next_earnings_date: Optional[date] = None
     total_deductions: Decimal
     total_paid: Decimal
     pending_payout: Decimal

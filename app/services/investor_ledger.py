@@ -29,6 +29,19 @@ def add_months(source: date, months: int) -> date:
     return date(year, month, min(source.day, calendar.monthrange(year, month)[1]))
 
 
+def monthly_contract_anchor_date(
+    start_at: datetime,
+    investor_signed_at: Optional[datetime],
+    agency_signed_at: Optional[datetime],
+) -> date:
+    signed_at = max(
+        (value for value in (investor_signed_at, agency_signed_at) if value is not None),
+        default=None,
+    )
+    effective_at = signed_at or start_at
+    return effective_at.astimezone(PLATFORM_TZ).date()
+
+
 def daily_periods(
     start_at: datetime,
     scheduled_end_at: datetime,
@@ -69,31 +82,100 @@ def daily_periods(
 
 
 def monthly_periods(
-    start_date: date,
-    end_date: date,
+    anchor_date: date,
     duration_months: Optional[int],
-    signed_at: Optional[datetime],
     through: date,
 ) -> list[date]:
     if not duration_months:
         return []
-    signed_date = signed_at.astimezone(PLATFORM_TZ).date() if signed_at else start_date
     periods: list[date] = []
     for month_index in range(duration_months):
-        period_start = add_months(start_date, month_index)
-        period_end = add_months(start_date, month_index + 1)
+        period_start = add_months(anchor_date, month_index)
+        period_end = add_months(anchor_date, month_index + 1)
         if period_end > through:
             break
-        if period_end <= end_date and period_end >= signed_date:
-            periods.append(period_start)
+        periods.append(period_start)
     return periods
+
+
+def next_monthly_earning_date(
+    anchor_date: date,
+    duration_months: Optional[int],
+    through: date,
+) -> Optional[date]:
+    if not duration_months:
+        return None
+    return next(
+        (
+            add_months(anchor_date, month_index)
+            for month_index in range(1, duration_months + 1)
+            if add_months(anchor_date, month_index) >= through
+        ),
+        None,
+    )
+
+
+def daily_booking_rate(booking: Booking) -> Optional[Decimal]:
+    vehicle = booking.vehicle
+    if not vehicle or vehicle.owner_id is None:
+        return None
+
+    if (
+        booking.investor_lease_rate_type != "daily"
+        or booking.investor_lease_rate is None
+    ):
+        return None
+    return Decimal(booking.investor_lease_rate)
 
 
 async def accrue_investor_earnings(
     db: AsyncSession, through: Optional[date] = None
 ) -> int:
-    """Create missing daily and monthly earning rows; unique keys make retries safe."""
+    """Create missing daily booking and signed monthly-contract earning rows."""
     through = through or (datetime.now(PLATFORM_TZ).date() - timedelta(days=1))
+    bookings_result = await db.execute(
+        select(Booking)
+        .join(Booking.vehicle)
+        .options(selectinload(Booking.vehicle))
+        .where(Booking.status.in_((BookingStatus.active, BookingStatus.completed)))
+        .order_by(Booking.created_at.asc())
+    )
+    bookings = bookings_result.scalars().all()
+    created = 0
+
+    for booking in bookings:
+        vehicle = booking.vehicle
+        rate = daily_booking_rate(booking)
+        if rate is None:
+            continue
+
+        periods = daily_periods(
+            booking.start_date,
+            booking.end_date,
+            booking.billable_days,
+            booking.actual_return_at,
+            booking.status,
+            through,
+        )
+        for period_start in periods:
+            result = await db.execute(
+                insert(InvestorLedgerEntry)
+                .values(
+                    tenant_id=booking.tenant_id,
+                    investor_id=vehicle.owner_id,
+                    vehicle_id=vehicle.id,
+                    booking_id=booking.id,
+                    transaction_type=InvestorLedgerType.revenue_share,
+                    amount=rate,
+                    currency_code="KES",
+                    status=InvestorLedgerStatus.cleared,
+                    description=f"Daily investor earnings for booking {booking.booking_number}",
+                    period_start=period_start,
+                )
+                .on_conflict_do_nothing()
+            )
+            created += result.rowcount or 0
+
     contracts_result = await db.execute(
         select(InvestorContract)
         .options(selectinload(InvestorContract.vehicle), selectinload(InvestorContract.booking))
@@ -101,36 +183,16 @@ async def accrue_investor_earnings(
         .order_by(InvestorContract.created_at.desc())
     )
     contracts = contracts_result.scalars().all()
-    created = 0
-
     for contract in contracts:
-        if contract.lease_rate_type == "daily":
-            booking = contract.booking
-            if not booking:
-                continue
-            periods = daily_periods(
-                booking.start_date,
-                booking.end_date,
-                booking.billable_days,
-                booking.actual_return_at,
-                booking.status,
-                through,
-            )
-            description = f"Daily investor earnings for booking {booking.booking_number}"
-        elif contract.lease_rate_type == "monthly":
-            signed_at = max(
-                (
-                    value
-                    for value in (contract.investor_signed_at, contract.agency_signed_at)
-                    if value is not None
-                ),
-                default=None,
+        if contract.lease_rate_type == "monthly":
+            anchor_date = monthly_contract_anchor_date(
+                contract.start_date,
+                contract.investor_signed_at,
+                contract.agency_signed_at,
             )
             periods = monthly_periods(
-                contract.start_date.astimezone(PLATFORM_TZ).date(),
-                contract.end_date.astimezone(PLATFORM_TZ).date(),
+                anchor_date,
                 contract.duration_months,
-                signed_at,
                 through,
             )
             description = f"Monthly investor earnings for contract {contract.contract_number}"
@@ -148,7 +210,7 @@ async def accrue_investor_earnings(
                     tenant_id=contract.tenant_id,
                     investor_id=investor_id,
                     vehicle_id=contract.vehicle_id,
-                    booking_id=contract.booking_id if contract.lease_rate_type == "daily" else None,
+                    booking_id=None,
                     contract_id=contract.id,
                     transaction_type=InvestorLedgerType.revenue_share,
                     amount=contract.lease_rate,
