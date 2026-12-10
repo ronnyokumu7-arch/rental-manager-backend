@@ -22,6 +22,7 @@ class InvestorContractOut(BaseModel):
     start_date: datetime
     end_date: datetime
     status: InvestorContractStatus
+    archived_at: Optional[datetime] = None
     
     # Document & Sharing
     pdf_path: Optional[str] = None
@@ -76,6 +77,10 @@ class InvestorContractCreate(BaseModel):
         if not self.booking_id and not self.duration_months:
             raise ValueError("Must provide either booking_id (for daily) or duration_months (for monthly).")
         return self
+
+
+class InvestorContractDurationUpdate(BaseModel):
+    duration_months: int = Field(..., ge=1, le=36)
 
 
 class InvestorContractSignPayload(BaseModel):

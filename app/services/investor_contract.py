@@ -20,7 +20,7 @@ from app.core.config import get_settings
 from app.models.investor_contracts import InvestorContract, InvestorContractStatus
 from app.models.vehicles import Vehicle
 from app.models.users import User
-from app.services.storage import delete_file, upload_file
+from app.services.storage import delete_file, get_backend, upload_file
 
 logger = logging.getLogger(__name__)
 

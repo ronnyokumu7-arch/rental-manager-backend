@@ -39,6 +39,7 @@ class InvestorContract(Base, AuditMixin):
         default=InvestorContractStatus.draft,
         server_default=InvestorContractStatus.draft.value,
     )
+    archived_at = Column(DateTime(timezone=True), nullable=True)
     
     # Document Storage
     pdf_path = Column(String(500), nullable=True)
@@ -67,6 +68,7 @@ class InvestorContract(Base, AuditMixin):
         UniqueConstraint("tenant_id", "contract_number", name="uq_tenant_investor_contract_number"),
         Index("ix_investor_contracts_tenant_created", "tenant_id", "created_at"),
         Index("ix_investor_contracts_tenant_status", "tenant_id", "status"),
+        Index("ix_investor_contracts_tenant_archived", "tenant_id", "archived_at"),
         Index("ix_investor_contracts_vehicle_id", "vehicle_id"),
         Index("ix_investor_contracts_booking_id", "booking_id"),
         Index("ix_investor_contracts_token_expires", "share_token", "share_token_expires_at"),

@@ -13,7 +13,8 @@ CACHE_TTL = 300
 async def get_cached_investor_contract_list(
     tenant_id: int,
     vehicle_id: Optional[int] = None,
-    contract_status: Optional[str] = None
+    contract_status: Optional[str] = None,
+    include_archived: bool = False,
 ) -> Optional[List[dict]]:
     """Fetch investor contracts from Redis cache."""
     redis = await get_redis()
@@ -21,7 +22,7 @@ async def get_cached_investor_contract_list(
         return None
 
     try:
-        key = f"investor_contracts:tenant_{tenant_id}:vehicle_{vehicle_id or 'all'}:status_{contract_status or 'all'}"
+        key = f"investor_contracts:tenant_{tenant_id}:vehicle_{vehicle_id or 'all'}:status_{contract_status or 'all'}:archived_{include_archived}"
         cached = await redis.get(key)
         return deserialize_cache_list(cached) if cached else None
     except Exception as e:
@@ -33,6 +34,7 @@ async def set_cached_investor_contract_list(
     tenant_id: int,
     vehicle_id: Optional[int] = None,
     contract_status: Optional[str] = None,
+    include_archived: bool = False,
     contracts: Optional[List[Any]] = None
 ) -> None:
     """Store investor contracts in Redis cache."""
@@ -41,7 +43,7 @@ async def set_cached_investor_contract_list(
         return
 
     try:
-        key = f"investor_contracts:tenant_{tenant_id}:vehicle_{vehicle_id or 'all'}:status_{contract_status or 'all'}"
+        key = f"investor_contracts:tenant_{tenant_id}:vehicle_{vehicle_id or 'all'}:status_{contract_status or 'all'}:archived_{include_archived}"
         data = [serialize_cache_item(c) for c in contracts] if contracts else []
         await redis.setex(key, CACHE_TTL, json.dumps(data))
     except Exception as e:

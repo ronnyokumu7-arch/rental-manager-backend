@@ -37,10 +37,13 @@ from app.db.database import get_db, set_system_rls_context
 from app.dependencies.auth import get_current_user
 from app.models.bookings import Booking
 from app.models.investor_contracts import InvestorContract, InvestorContractStatus
+from app.models.tenant_profile import TenantProfile
+from app.models.tenants import Tenant
 from app.models.users import User, UserRole
 from app.models.vehicles import Vehicle
 from app.schemas.investor_contract import (
     InvestorContractCreate,
+    InvestorContractDurationUpdate,
     InvestorContractOut,
     InvestorContractSignPayload,
 )
@@ -271,18 +274,22 @@ async def list_investor_contracts(
     request: Request,
     vehicle_id: Optional[int] = Query(None, description="Filter by specific vehicle"),
     contract_status: Optional[InvestorContractStatus] = Query(None, description="Filter by status"),
+    include_archived: bool = Query(False),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """List agency contracts or only the current investor's own contracts."""
     if current_user.role not in (UserRole.tenant_admin, UserRole.investor):
         raise AuthorizationError(title="Permission Denied", message="Access denied.")
+    if include_archived and current_user.role != UserRole.tenant_admin:
+        raise AuthorizationError(title="Permission Denied", message="Only agency admins can view archived contracts.")
     status_str = contract_status.value if contract_status else None
     if current_user.role == UserRole.tenant_admin:
         cached = await get_cached_investor_contract_list(
             current_user.tenant_id,
             vehicle_id=vehicle_id,
             contract_status=status_str,
+            include_archived=include_archived,
         )
         if cached is not None:
             return cached
@@ -305,6 +312,8 @@ async def list_investor_contracts(
         stmt = stmt.where(InvestorContract.vehicle_id == vehicle_id)
     if contract_status is not None:
         stmt = stmt.where(InvestorContract.status == contract_status)
+    if not include_archived:
+        stmt = stmt.where(InvestorContract.archived_at.is_(None))
         
     stmt = stmt.order_by(InvestorContract.created_at.desc())
     result = await db.execute(stmt)
@@ -315,10 +324,189 @@ async def list_investor_contracts(
             current_user.tenant_id,
             vehicle_id=vehicle_id,
             contract_status=status_str,
+            include_archived=include_archived,
             contracts=contracts,
         )
     
     return contracts
+
+
+@router.patch("/{contract_id}/duration", response_model=InvestorContractOut)
+@limiter.limit("20/minute")
+async def update_investor_contract_duration(
+    request: Request,
+    contract_id: int,
+    payload: InvestorContractDurationUpdate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    if current_user.role != UserRole.tenant_admin or current_user.tenant_id is None:
+        raise AuthorizationError(title="Permission Denied", message="Only agency admins can update contract duration.")
+
+    contract = (
+        await db.execute(
+            select(InvestorContract).where(
+                InvestorContract.id == contract_id,
+                InvestorContract.tenant_id == current_user.tenant_id,
+            ).with_for_update()
+        )
+    ).scalars().first()
+    if not contract:
+        raise NotFoundError(title="Contract Not Found", message="Contract not found.")
+    if contract.archived_at is not None:
+        raise BadRequestError(title="Archived Contract", message="Restore the contract before editing it.")
+    if contract.lease_rate_type != "monthly":
+        raise BadRequestError(title="Duration Not Editable", message="Daily contract duration follows its linked booking.")
+    if (
+        contract.status not in (InvestorContractStatus.draft, InvestorContractStatus.pending_signature)
+        or contract.signed_by_agency
+        or contract.signed_by_investor
+        or contract.agency_signed_at
+        or contract.investor_signed_at
+        or contract.agency_signature_path
+        or contract.investor_signature_path
+    ):
+        raise BadRequestError(
+            title="Contract Already Signed",
+            message="Duration can only be changed before either party signs. Create a new agreement for signed contracts.",
+        )
+
+    previous_pdf_path = contract.pdf_path
+    contract.duration_months = payload.duration_months
+    contract.end_date = add_months(contract.start_date, payload.duration_months)
+    contract.pdf_path = None
+    await db.commit()
+    _delete_previous_pdf(previous_pdf_path, contract.tenant_id)
+    await invalidate_investor_contract_cache(contract.tenant_id)
+
+    return (
+        await db.execute(
+            select(InvestorContract)
+            .where(InvestorContract.id == contract_id)
+            .options(
+                selectinload(InvestorContract.tenant),
+                selectinload(InvestorContract.vehicle).selectinload(Vehicle.owner),
+                selectinload(InvestorContract.booking),
+            )
+        )
+    ).scalars().first()
+
+
+@router.post("/{contract_id}/archive", response_model=InvestorContractOut)
+@limiter.limit("20/minute")
+async def archive_investor_contract(
+    request: Request,
+    contract_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    if current_user.role != UserRole.tenant_admin or current_user.tenant_id is None:
+        raise AuthorizationError(title="Permission Denied", message="Only agency admins can archive contracts.")
+    contract = (
+        await db.execute(
+            select(InvestorContract).where(
+                InvestorContract.id == contract_id,
+                InvestorContract.tenant_id == current_user.tenant_id,
+            ).with_for_update()
+        )
+    ).scalars().first()
+    if not contract:
+        raise NotFoundError(title="Contract Not Found", message="Contract not found.")
+
+    contract.archived_at = contract.archived_at or datetime.now(timezone.utc)
+    await db.commit()
+    await invalidate_investor_contract_cache(contract.tenant_id)
+    return (
+        await db.execute(
+            select(InvestorContract)
+            .where(InvestorContract.id == contract_id)
+            .options(
+                selectinload(InvestorContract.tenant),
+                selectinload(InvestorContract.vehicle).selectinload(Vehicle.owner),
+                selectinload(InvestorContract.booking),
+            )
+        )
+    ).scalars().first()
+
+
+@router.post("/{contract_id}/restore", response_model=InvestorContractOut)
+@limiter.limit("20/minute")
+async def restore_investor_contract(
+    request: Request,
+    contract_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    if current_user.role != UserRole.tenant_admin or current_user.tenant_id is None:
+        raise AuthorizationError(title="Permission Denied", message="Only agency admins can restore contracts.")
+    contract = (
+        await db.execute(
+            select(InvestorContract).where(
+                InvestorContract.id == contract_id,
+                InvestorContract.tenant_id == current_user.tenant_id,
+            ).with_for_update()
+        )
+    ).scalars().first()
+    if not contract:
+        raise NotFoundError(title="Contract Not Found", message="Contract not found.")
+
+    contract.archived_at = None
+    await db.commit()
+    await invalidate_investor_contract_cache(contract.tenant_id)
+    return (
+        await db.execute(
+            select(InvestorContract)
+            .where(InvestorContract.id == contract_id)
+            .options(
+                selectinload(InvestorContract.tenant),
+                selectinload(InvestorContract.vehicle).selectinload(Vehicle.owner),
+                selectinload(InvestorContract.booking),
+            )
+        )
+    ).scalars().first()
+
+
+@router.delete("/{contract_id}", status_code=204)
+@limiter.limit("20/minute")
+async def delete_investor_contract(
+    request: Request,
+    contract_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    if current_user.role != UserRole.tenant_admin or current_user.tenant_id is None:
+        raise AuthorizationError(title="Permission Denied", message="Only agency admins can delete contracts.")
+    contract = (
+        await db.execute(
+            select(InvestorContract).where(
+                InvestorContract.id == contract_id,
+                InvestorContract.tenant_id == current_user.tenant_id,
+            ).with_for_update()
+        )
+    ).scalars().first()
+    if not contract:
+        raise NotFoundError(title="Contract Not Found", message="Contract not found.")
+    if (
+        contract.status == InvestorContractStatus.signed
+        or contract.signed_by_agency
+        or contract.signed_by_investor
+        or contract.agency_signed_at
+        or contract.investor_signed_at
+        or contract.agency_signature_path
+        or contract.investor_signature_path
+    ):
+        raise BadRequestError(
+            title="Contract Has Signatures",
+            message="Contracts with any signature must be archived, not permanently deleted.",
+        )
+
+    pdf_path = contract.pdf_path
+    tenant_id = contract.tenant_id
+    if pdf_path:
+        delete_file(pdf_path, tenant_id)
+    await db.delete(contract)
+    await db.commit()
+    await invalidate_investor_contract_cache(tenant_id)
 
 
 @router.post("/{contract_id}/sign", response_model=InvestorContractOut)
@@ -334,7 +522,7 @@ async def sign_investor_contract(
     stmt = select(InvestorContract).where(
         InvestorContract.id == contract_id,
         InvestorContract.tenant_id == current_user.tenant_id
-    )
+    ).with_for_update()
     result = await db.execute(stmt)
     contract = result.scalars().first()
     
@@ -343,6 +531,8 @@ async def sign_investor_contract(
             title="Contract Not Found",
             message="Contract not found.",
         )
+    if contract.archived_at is not None:
+        raise GoneError(title="Archived Contract", message="This contract has been archived and can no longer be signed.")
     if contract.status == InvestorContractStatus.signed:
         raise BadRequestError(
             title="Already Signed",
@@ -433,6 +623,15 @@ async def public_view_investor_contract(
             message="Contract link has expired.",
         )
     await set_system_rls_context(db)
+
+    tenant = (
+        await db.execute(select(Tenant).where(Tenant.id == contract.tenant_id))
+    ).scalars().first()
+    tenant_profile = (
+        await db.execute(
+            select(TenantProfile).where(TenantProfile.tenant_id == contract.tenant_id)
+        )
+    ).scalars().first()
         
     stmt = select(Vehicle).where(Vehicle.id == contract.vehicle_id)
     result = await db.execute(stmt)
@@ -465,6 +664,15 @@ async def public_view_investor_contract(
 
     return {
         "contract_number": contract.contract_number,
+        "tenant_name": (
+            tenant_profile.company_name
+            if tenant_profile and tenant_profile.company_name
+            else tenant.name if tenant else "Rental Agency"
+        ),
+        "tenant_logo_url": tenant_profile.logo_url if tenant_profile else None,
+        "tenant_phone": tenant_profile.phone if tenant_profile else None,
+        "tenant_email": tenant_profile.email if tenant_profile else None,
+        "tenant_address": tenant_profile.address if tenant_profile else None,
         "investor_name": investor_name,
         "vehicle_details": f"{vehicle.year} {vehicle.make} {vehicle.model} ({vehicle.plate_number})",
         "lease_rate": float(contract.lease_rate),
@@ -474,6 +682,7 @@ async def public_view_investor_contract(
         "end_date": contract.end_date.isoformat() if contract.end_date else None,
         "booking_info": booking_info,
         "status": contract.status.value,
+        "is_archived": contract.archived_at is not None,
         "signed_by_agency": contract.signed_by_agency,
         "signed_by_investor": contract.signed_by_investor,
     }
@@ -494,7 +703,7 @@ async def public_sign_investor_contract(
             message="Only investors can sign via public link.",
         )
 
-    stmt = select(InvestorContract).where(InvestorContract.share_token == token)
+    stmt = select(InvestorContract).where(InvestorContract.share_token == token).with_for_update()
     result = await db.execute(stmt)
     contract = result.scalars().first()
     
@@ -508,6 +717,8 @@ async def public_sign_investor_contract(
             title="Link Expired",
             message="Contract link has expired.",
         )
+    if contract.archived_at is not None:
+        raise GoneError(title="Archived Contract", message="This contract has been archived and can no longer be signed.")
     if contract.status == InvestorContractStatus.signed or contract.signed_by_investor:
         raise BadRequestError(
             title="Already Signed",
