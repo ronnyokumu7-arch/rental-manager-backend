@@ -27,6 +27,7 @@ from app.schemas.investor_ledger import (
     InvestorLedgerTransactionCreate,
 )
 from app.services.investor_ledger import (
+    accrue_investor_earnings,
     monthly_contract_anchor_date,
     next_monthly_earning_date,
 )
@@ -76,6 +77,18 @@ async def get_investor_ledger(
     investor = await _resolve_investor(db, current_user, investor_id)
     today = datetime.now(PLATFORM_TZ).date()
     current_month_start = today.replace(day=1)
+
+    # Keep the ledger read-after-write consistent even when the optional
+    # scheduler is disabled. The daily accrual job intentionally runs for the
+    # prior day, but a dashboard read should include an active rental's current
+    # period so a newly started investor vehicle does not appear to earn zero.
+    await accrue_investor_earnings(
+        db,
+        through=today,
+        tenant_id=investor.tenant_id,
+        investor_id=investor.id,
+    )
+
     base = select(InvestorLedgerEntry).where(
         InvestorLedgerEntry.tenant_id == investor.tenant_id,
         InvestorLedgerEntry.investor_id == investor.id,

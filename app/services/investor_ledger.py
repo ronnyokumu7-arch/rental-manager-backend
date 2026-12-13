@@ -129,15 +129,26 @@ def daily_booking_rate(booking: Booking) -> Optional[Decimal]:
 
 
 async def accrue_investor_earnings(
-    db: AsyncSession, through: Optional[date] = None
+    db: AsyncSession,
+    through: Optional[date] = None,
+    tenant_id: Optional[int] = None,
+    investor_id: Optional[int] = None,
 ) -> int:
     """Create missing daily booking and signed monthly-contract earning rows."""
     through = through or (datetime.now(PLATFORM_TZ).date() - timedelta(days=1))
+    booking_filters = [
+        Booking.status.in_((BookingStatus.active, BookingStatus.completed)),
+    ]
+    if tenant_id is not None:
+        booking_filters.append(Booking.tenant_id == tenant_id)
+    if investor_id is not None:
+        booking_filters.append(Booking.vehicle.has(owner_id=investor_id))
+
     bookings_result = await db.execute(
         select(Booking)
         .join(Booking.vehicle)
         .options(selectinload(Booking.vehicle))
-        .where(Booking.status.in_((BookingStatus.active, BookingStatus.completed)))
+        .where(*booking_filters)
         .order_by(Booking.created_at.asc())
     )
     bookings = bookings_result.scalars().all()
@@ -176,10 +187,16 @@ async def accrue_investor_earnings(
             )
             created += result.rowcount or 0
 
+    contract_filters = [InvestorContract.status == InvestorContractStatus.signed]
+    if tenant_id is not None:
+        contract_filters.append(InvestorContract.tenant_id == tenant_id)
+    if investor_id is not None:
+        contract_filters.append(InvestorContract.vehicle.has(owner_id=investor_id))
+
     contracts_result = await db.execute(
         select(InvestorContract)
         .options(selectinload(InvestorContract.vehicle), selectinload(InvestorContract.booking))
-        .where(InvestorContract.status == InvestorContractStatus.signed)
+        .where(*contract_filters)
         .order_by(InvestorContract.created_at.desc())
     )
     contracts = contracts_result.scalars().all()
