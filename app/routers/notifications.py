@@ -62,6 +62,18 @@ async def mark_notification_as_read(
     return await NotificationService.mark_as_read(db, current_user.id, notification_id)
 
 
+@router.patch("/{notification_id}/archive", response_model=NotificationOut)
+@limiter.limit("30/minute")
+async def archive_notification(
+    request: Request,
+    notification_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Soft-archive one notification from the active feed."""
+    return await NotificationService.archive(db, current_user.id, notification_id)
+
+
 @router.patch("/read-all", status_code=status.HTTP_204_NO_CONTENT)
 @limiter.limit("10/minute")
 async def mark_all_notifications_as_read(

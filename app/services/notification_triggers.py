@@ -49,7 +49,9 @@ class NotificationTriggers:
             priority=NotificationPriority.high,
             title="Payment Confirmed",
             message=message,
-            action_url=f"/dashboard/financials/payments/{payment_id}",
+            # Payments are displayed in the financials tab; there is no
+            # standalone frontend payment-detail route.
+            action_url="/dashboard/financials?tab=payments",
             payload={
                 "payment_id": payment_id,
                 "amount": amount,
@@ -301,7 +303,7 @@ class NotificationTriggers:
             priority=NotificationPriority.low,
             title="Commission Accrued",
             message=f"Commission of {amount} accrued for booking {booking_number}.",
-            action_url="/dashboard/financials/commission",
+            action_url="/commission/pay",
             payload={
                 "amount": amount,
                 "booking_number": booking_number,
@@ -333,7 +335,7 @@ class NotificationTriggers:
                 priority=NotificationPriority.normal,
                 title="Commission Payment Submitted",
                 message=f"A commission payment of {amount} (Ref: {reference}) is awaiting verification.",
-                action_url=f"/super-admin/commission/payments?status=pending",
+                action_url="/super-admin",
                 payload={
                     "payment_id": payment_id,
                     "amount": amount,
@@ -360,7 +362,7 @@ class NotificationTriggers:
             priority=NotificationPriority.high,
             title="Commission Payment Verified",
             message=f"Your commission payment of {amount} (Ref: {reference}) has been verified. Your account is now in good standing.",
-            action_url="/dashboard/commission",
+            action_url="/commission/pay",
             payload={
                 "payment_id": payment_id,
                 "amount": amount,

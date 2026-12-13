@@ -1,7 +1,7 @@
 import enum
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Boolean, Column, Enum, ForeignKey, Integer, String, Text, Index, text
+from sqlalchemy import Boolean, Column, DateTime, Enum, ForeignKey, Integer, String, Text, Index, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import relationship
 
@@ -73,6 +73,8 @@ class Notification(Base, AuditMixin):
     # Deep link for the frontend router (e.g., /dashboard/bookings/123)
     action_url = Column(String(500), nullable=True)
     is_read = Column(Boolean, nullable=False, default=False, server_default="false")
+    is_archived = Column(Boolean, nullable=False, default=False, server_default="false", index=True)
+    archived_at = Column(DateTime(timezone=True), nullable=True)
 
     # ========================================================================
     # RELATIONSHIPS
@@ -90,4 +92,5 @@ class Notification(Base, AuditMixin):
         # extremely fast (Index Only Scan) without scanning the whole table.
         Index("ix_notifications_user_unread", "user_id", "is_read", "created_at"),
         Index("ix_notifications_tenant_type", "tenant_id", "type", "created_at"),
+        Index("ix_notifications_user_archived_created", "user_id", "is_archived", "created_at"),
     )

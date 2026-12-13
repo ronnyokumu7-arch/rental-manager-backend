@@ -114,6 +114,17 @@ def start_scheduler():
         logger.error(f"❌ Could not import booking_jobs: {e}", exc_info=True)
 
     try:
+        from app.jobs.notification_jobs import run_notification_retention_cleanup
+        jobs_to_register.append((
+            run_notification_retention_cleanup,
+            CronTrigger(hour=2, minute=30),
+            "notification_retention_cleanup",
+            "Notification retention cleanup",
+        ))
+    except Exception as e:
+        logger.error(f"❌ Could not import notification_jobs: {e}", exc_info=True)
+
+    try:
         from app.jobs.daily_commission import run_daily_commission_routine
         jobs_to_register.append((
             run_daily_commission_routine,

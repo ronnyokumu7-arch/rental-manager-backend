@@ -2,7 +2,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import List, Union
 
-from sqlalchemy import select, func, update, desc, delete
+from sqlalchemy import select, func, update, desc, delete, and_, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import NotFoundError
@@ -40,6 +40,24 @@ class NotificationService:
         except Exception as e:
             # ✅ FIX: Use logger.exception instead of print/logger.warning
             logger.exception(f"Failed to invalidate notification cache for user {user_id}")
+
+    @staticmethod
+    async def _invalidate_all_cache() -> None:
+        """Invalidate all notification cache entries after system cleanup."""
+        try:
+            from app.core.redis_client import get_redis
+            redis = await get_redis()
+            if not redis:
+                return
+            cursor = 0
+            while True:
+                cursor, keys = await redis.scan(cursor=cursor, match="notifications:*", count=100)
+                if keys:
+                    await redis.delete(*keys)
+                if cursor == 0:
+                    break
+        except Exception:
+            logger.exception("Failed to invalidate notification caches")
 
     # ─── CREATION ──────────────────────────────────────────────────────────
     @classmethod
@@ -97,8 +115,8 @@ class NotificationService:
         filter: str = "all",  # ✅ UPDATED: Replaced unread_only with filter ("all", "unread", "read")
     ) -> dict:
         """Fetches paginated notifications for a user with filtering."""
-        stmt = select(Notification).where(Notification.user_id == user_id)
-        count_stmt = select(func.count(Notification.id)).where(Notification.user_id == user_id)
+        stmt = select(Notification).where(Notification.user_id == user_id, Notification.is_archived == False)
+        count_stmt = select(func.count(Notification.id)).where(Notification.user_id == user_id, Notification.is_archived == False)
 
         if filter == "unread":
             stmt = stmt.where(Notification.is_read == False)
@@ -132,10 +150,12 @@ class NotificationService:
         """Gets unread and total counts."""
         unread_stmt = select(func.count(Notification.id)).where(
             Notification.user_id == user_id,
+            Notification.is_archived == False,
             Notification.is_read == False
         )
         total_stmt = select(func.count(Notification.id)).where(
-            Notification.user_id == user_id
+            Notification.user_id == user_id,
+            Notification.is_archived == False,
         )
 
         unread_count = (await db.execute(unread_stmt)).scalar() or 0
@@ -152,7 +172,7 @@ class NotificationService:
         """Marks a specific notification as read."""
         stmt = (
             select(Notification)
-            .where(Notification.id == notification_id, Notification.user_id == user_id)
+            .where(Notification.id == notification_id, Notification.user_id == user_id, Notification.is_archived == False)
             .with_for_update()
         )
         result = await db.execute(stmt)
@@ -175,7 +195,7 @@ class NotificationService:
         """Marks all unread notifications for a user as read."""
         stmt = (
             update(Notification)
-            .where(Notification.user_id == user_id, Notification.is_read == False)
+            .where(Notification.user_id == user_id, Notification.is_archived == False, Notification.is_read == False)
             .values(is_read=True)
         )
         result = await db.execute(stmt)
@@ -199,6 +219,7 @@ class NotificationService:
             .where(
                 Notification.user_id == user_id, 
                 Notification.id.in_(notification_ids),
+                Notification.is_archived == False,
                 Notification.is_read == False
             )
             .values(is_read=True)
@@ -214,14 +235,15 @@ class NotificationService:
 
     @classmethod
     async def delete_multiple(cls, db: AsyncSession, user_id: int, notification_ids: List[int]) -> int:
-        """Hard deletes specific notifications for the current user (used for 'Archive')."""
+        """Legacy bulk-delete path retained as a soft-archive operation."""
         if not notification_ids:
             return 0
 
-        stmt = delete(Notification).where(
+        stmt = update(Notification).where(
             Notification.user_id == user_id,
-            Notification.id.in_(notification_ids)
-        )
+            Notification.id.in_(notification_ids),
+            Notification.is_archived == False,
+        ).values(is_archived=True, archived_at=datetime.now(timezone.utc))
         result = await db.execute(stmt)
         await db.flush()
         await db.commit()  # ✅ FIX: Added commit to persist the change
@@ -233,12 +255,32 @@ class NotificationService:
 
     # ─── CLEANUP & ARCHIVING ───────────────────────────────────────────────
     @classmethod
-    async def clear_read_notifications(cls, db: AsyncSession, user_id: int) -> int:
-        """Manually clears all read notifications for a specific user."""
-        stmt = delete(Notification).where(
+    async def archive(cls, db: AsyncSession, user_id: int, notification_id: int) -> Notification:
+        """Soft-archives a notification so it leaves the active feed."""
+        stmt = select(Notification).where(
+            Notification.id == notification_id,
             Notification.user_id == user_id,
+            Notification.is_archived == False,
+        ).with_for_update()
+        notification = (await db.execute(stmt)).scalars().first()
+        if not notification:
+            raise NotFoundError(message="Notification not found.")
+
+        notification.is_archived = True
+        notification.archived_at = datetime.now(timezone.utc)
+        await db.commit()
+        await db.refresh(notification)
+        await cls._invalidate_user_cache(user_id)
+        return notification
+
+    @classmethod
+    async def clear_read_notifications(cls, db: AsyncSession, user_id: int) -> int:
+        """Legacy clear-read path now archives read notifications."""
+        stmt = update(Notification).where(
+            Notification.user_id == user_id,
+            Notification.is_archived == False,
             Notification.is_read == True
-        )
+        ).values(is_archived=True, archived_at=datetime.now(timezone.utc))
         result = await db.execute(stmt)
         await db.flush()
         await db.commit()  # ✅ FIX: Reverted to commit() to ensure deletion persists
@@ -249,16 +291,19 @@ class NotificationService:
         return result.rowcount
 
     @classmethod
-    async def archive_old_read_notifications(cls, db: AsyncSession, days_to_keep: int = 30) -> int:
-        """Background job helper: Hard deletes read notifications older than X days."""
-        cutoff_date = datetime.now(timezone.utc) - timedelta(days=days_to_keep)
+    async def archive_old_read_notifications(cls, db: AsyncSession, days_to_keep: int = 30, archived_days_to_keep: int = 90) -> int:
+        """Permanently removes stale read and long-archived notifications."""
+        now = datetime.now(timezone.utc)
+        read_cutoff = now - timedelta(days=days_to_keep)
+        archived_cutoff = now - timedelta(days=archived_days_to_keep)
         
-        stmt = delete(Notification).where(
-            Notification.is_read == True,
-            Notification.created_at < cutoff_date
-        )
+        stmt = delete(Notification).where(or_(
+            and_(Notification.is_archived == False, Notification.is_read == True, Notification.created_at < read_cutoff),
+            and_(Notification.is_archived == True, Notification.archived_at < archived_cutoff),
+        ))
         result = await db.execute(stmt)
         await db.flush()
         await db.commit()  # ✅ FIX: Reverted to commit() to ensure deletion persists
-        
+        if result.rowcount > 0:
+            await cls._invalidate_all_cache()
         return result.rowcount

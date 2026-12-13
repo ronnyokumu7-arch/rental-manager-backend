@@ -19,6 +19,8 @@ class NotificationBase(BaseModel):
     payload: Optional[Dict[str, Any]] = None  # ✅ FIXED: Renamed from 'metadata'
     action_url: Optional[str] = None
     is_read: bool = False
+    is_archived: bool = False
+    archived_at: Optional[datetime] = None
 
 
 class NotificationCreate(NotificationBase):
@@ -39,6 +41,8 @@ class NotificationOut(NotificationBase):
     Standard API response model for a single notification.
     """
     id: int
+    tenant_id: int
+    user_id: int
     created_at: datetime
     updated_at: Optional[datetime] = None
 
