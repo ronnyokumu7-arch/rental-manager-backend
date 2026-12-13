@@ -250,8 +250,8 @@
             <div class="header-top">
                 <div class="logo-section">
                     <div class="logo-box">
-                        {% if tenant_profile and tenant_profile.logo_url %}
-                            <img src="{{ tenant_profile.logo_url }}" alt="Logo" />
+                        {% if agency_logo_uri %}
+                            <img src="{{ agency_logo_uri }}" alt="Logo" />
                         {% else %}
                             <div class="logo-fallback">
                                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 4pt;">
@@ -262,7 +262,7 @@
                         {% endif %}
                     </div>
                     <div class="agency-info">
-                        <h1>{{ tenant.name if tenant else 'Rental Agency' }}</h1>
+                        <h1>{{ agency_name }}</h1>
                         <p>{{ tenant_profile.address if tenant_profile else '—' }}</p>
                         <p>Tel: {{ tenant_profile.phone if tenant_profile and tenant_profile.phone else '—' }}</p>
                         <p>Email: {{ tenant_profile.email if tenant_profile and tenant_profile.email else '—' }}</p>
@@ -322,7 +322,7 @@
         <section class="contract-section">
             <h2 class="section-title">2. Agency (Lessee) Profile</h2>
             <div class="info-grid">
-                <div class="col-span-2"><span class="info-label">Agency Name:</span> <span class="info-value">{{ tenant.name if tenant else '—' }}</span></div>
+                <div class="col-span-2"><span class="info-label">Agency Name:</span> <span class="info-value">{{ agency_name }}</span></div>
                 <div><span class="info-label">Phone Number:</span> <span class="info-value">{{ tenant_profile.phone if tenant_profile and tenant_profile.phone else '—' }}</span></div>
                 <div><span class="info-label">Email Address:</span> <span class="info-value">{{ tenant_profile.email if tenant_profile and tenant_profile.email else '—' }}</span></div>
                 <div class="col-span-2"><span class="info-label">Business Address:</span> <span class="info-value">{{ tenant_profile.address if tenant_profile else '—' }}</span></div>
@@ -422,7 +422,7 @@
                             <span class="execution-sig-empty">Signature pending</span>
                         {% endif %}
                     </div>
-                    <p class="execution-detail">Name: {{ tenant.name if tenant else 'Agency Operations' }}</p>
+                    <p class="execution-detail">Name: {{ agency_name }}</p>
                     <p class="execution-detail">Date: {{ contract.agency_signed_at.strftime('%d, %b, %Y') if contract.agency_signed_at else '—' }}</p>
                 </div>
             </div>

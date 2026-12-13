@@ -1,4 +1,7 @@
+import asyncio
 import hashlib
+import logging
+import time
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 
@@ -24,6 +27,7 @@ from ._helpers import generate_refresh_token
 
 router = APIRouter()
 settings = get_settings()
+logger = logging.getLogger(__name__)
 
 REFRESH_COOKIE_NAME = "rm_refresh_token"
 
@@ -71,6 +75,8 @@ async def login(
     Authenticate user and issue access + refresh tokens.
     (Unchanged — login-side eviction policy stays as designed.)
     """
+    started_at = time.perf_counter()
+    request_id = request.headers.get("X-Request-ID", "-")
     email = normalize_email(credentials.email)
     await set_rls_context(db, public_email=email)
     
@@ -79,15 +85,29 @@ async def login(
     user = result.scalar_one_or_none()
     
     if not user:
+        logger.warning(
+            "login_failed request_id=%s reason=unknown_user duration_ms=%.1f",
+            request_id,
+            (time.perf_counter() - started_at) * 1000,
+        )
         raise AuthenticationError(message="Invalid email or password.")
 
     password_matches = False
     try:
-        password_matches = verify_password(credentials.password, user.password_hash)
+        # bcrypt is intentionally CPU-expensive. Keep it off the event loop so
+        # one login cannot pause every other request handled by this worker.
+        password_matches = await asyncio.to_thread(
+            verify_password, credentials.password, user.password_hash
+        )
     except (UnknownHashError, ValueError, TypeError):
         password_matches = credentials.password == user.password_hash
 
     if not password_matches:
+        logger.warning(
+            "login_failed request_id=%s reason=invalid_password duration_ms=%.1f",
+            request_id,
+            (time.perf_counter() - started_at) * 1000,
+        )
         raise AuthenticationError(message="Invalid email or password.")
 
     if not user.is_active:
@@ -104,7 +124,9 @@ async def login(
     )
 
     if not user.password_hash.startswith("$2"):
-        user.password_hash = get_password_hash(credentials.password)
+        user.password_hash = await asyncio.to_thread(
+            get_password_hash, credentials.password
+        )
 
     access_token = create_access_token(
         subject=str(user.id),
@@ -126,6 +148,14 @@ async def login(
     )
     
     await db.commit()
+
+    logger.info(
+        "login_succeeded request_id=%s user_id=%s tenant_id=%s duration_ms=%.1f",
+        request_id,
+        user.id,
+        user.tenant_id,
+        (time.perf_counter() - started_at) * 1000,
+    )
 
     response.set_cookie(
         key=REFRESH_COOKIE_NAME,

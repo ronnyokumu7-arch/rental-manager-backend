@@ -146,6 +146,7 @@ async def generate_invoice_pdf(invoice: Invoice, db: AsyncSession) -> bytes:
     html_content = template.render(**context)
 
     # 5. GENERATE PDF WITH BROWSER POOL (Puppeteer)
+    page = None
     try:
         browser = await browser_pool.get_browser()
         page = await browser.newPage()
@@ -158,7 +159,6 @@ async def generate_invoice_pdf(invoice: Invoice, db: AsyncSession) -> bytes:
             margin={'top': '0mm', 'right': '0mm', 'bottom': '0mm', 'left': '0mm'}
         )
 
-        await page.close()
         return pdf_bytes
 
     except Exception as e:
@@ -166,3 +166,9 @@ async def generate_invoice_pdf(invoice: Invoice, db: AsyncSession) -> bytes:
         import traceback
         traceback.print_exc()
         raise
+    finally:
+        if page is not None:
+            try:
+                await page.close()
+            except Exception:
+                pass

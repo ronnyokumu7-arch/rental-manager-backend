@@ -48,7 +48,15 @@ async def resolve_signature_data_uri(obj: Any, attr_name: str = "signature_image
             return None
 
     def _to_data_uri(data: bytes) -> str:
-        return "data:image/png;base64," + base64.b64encode(data).decode("utf-8")
+        if data.startswith(b"\x89PNG"):
+            media_type = "image/png"
+        elif data.startswith(b"\xff\xd8\xff"):
+            media_type = "image/jpeg"
+        elif data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+            media_type = "image/webp"
+        else:
+            media_type = "image/png"
+        return f"data:{media_type};base64," + base64.b64encode(data).decode("utf-8")
 
     # 1. ✅ Authenticated API URL produced by upload_file()
     api_base = get_settings().public_url_base.rstrip("/")
@@ -126,11 +134,16 @@ async def generate_investor_contract_pdf(contract: InvestorContract, db: AsyncSe
     # 2. ✅ SIGNATURES: resolve via storage service
     investor_signature_uri = None
     agency_signature_uri = None
+    agency_logo_uri = None
 
     if getattr(loaded_contract, "signed_by_investor", False):
         investor_signature_uri = await resolve_signature_data_uri(loaded_contract, "investor_signature_path")
     if getattr(loaded_contract, "signed_by_agency", False):
         agency_signature_uri = await resolve_signature_data_uri(loaded_contract, "agency_signature_path")
+    if tenant_profile and tenant_profile.logo_url:
+        # Chromium cannot attach the investor's Authorization header when it
+        # loads a private API file URL. Embed the logo before rendering.
+        agency_logo_uri = await resolve_signature_data_uri(tenant_profile, "logo_url")
 
     # 3. PREPARE CONTEXT FOR JINJA2 TEMPLATE
     context = {
@@ -141,6 +154,12 @@ async def generate_investor_contract_pdf(contract: InvestorContract, db: AsyncSe
         "tenant_profile": tenant_profile,
         "investor_signature_uri": investor_signature_uri,
         "agency_signature_uri": agency_signature_uri,
+        "agency_logo_uri": agency_logo_uri,
+        "agency_name": (
+            tenant_profile.company_name
+            if tenant_profile and tenant_profile.company_name
+            else tenant.name if tenant else "Rental Agency"
+        ),
         "total_value": (Decimal(str(loaded_contract.lease_rate)) * Decimal(loaded_contract.duration_months)) 
                        if loaded_contract.duration_months and loaded_contract.lease_rate_type == 'monthly' else None,
     }

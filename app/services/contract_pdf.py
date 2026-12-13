@@ -208,6 +208,7 @@ async def generate_contract_pdf(contract: Contract, db: AsyncSession) -> bytes:
     #    ✅ setContent() in pyppeteer takes ONLY the html string (no options dict).
     #    The 0.3s settle is kept (proven-correct); the real speed wins are the
     #    single eager-load query, the 3s signature timeout, and preferCSSPageSize.
+    page = None
     try:
         browser = await browser_pool.get_browser()
         page = await browser.newPage()
@@ -221,7 +222,6 @@ async def generate_contract_pdf(contract: Contract, db: AsyncSession) -> bytes:
             margin={'top': '0mm', 'right': '0mm', 'bottom': '0mm', 'left': '0mm'}
         )
 
-        await page.close()
         return pdf_bytes
 
     except Exception as e:
@@ -229,28 +229,40 @@ async def generate_contract_pdf(contract: Contract, db: AsyncSession) -> bytes:
         # ✅ AUTO-RETRY: If the browser died mid-request, force a restart and try once more.
         if "Connection is closed" in error_msg or "Connection closed" in error_msg:
             print("⚠️ Browser died mid-render. Forcing restart and retrying...")
+            retry_page = None
             try:
                 browser = await browser_pool.get_browser(force_restart=True)
-                page = await browser.newPage()
-                await page.setContent(html_content)
+                retry_page = await browser.newPage()
+                await retry_page.setContent(html_content)
                 await asyncio.sleep(0.3)
 
-                pdf_bytes = await page.pdf(
+                pdf_bytes = await retry_page.pdf(
                     format='A4',
                     printBackground=True,
                     preferCSSPageSize=True,
                     margin={'top': '0mm', 'right': '0mm', 'bottom': '0mm', 'left': '0mm'}
                 )
-                await page.close()
                 return pdf_bytes
             except Exception as retry_err:
                 print(f"❌ PDF retry failed: {retry_err}")
                 import traceback
                 traceback.print_exc()
                 raise retry_err
+            finally:
+                if retry_page is not None:
+                    try:
+                        await retry_page.close()
+                    except Exception:
+                        pass
         
         # If it's not a connection error, log and raise normally
         print(f"❌ PUPPETEER ERROR: {e}")
         import traceback
         traceback.print_exc()
         raise
+    finally:
+        if page is not None:
+            try:
+                await page.close()
+            except Exception:
+                pass
