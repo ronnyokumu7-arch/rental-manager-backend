@@ -7,28 +7,24 @@ Investor Contracts — generation, signing (auth + public), and PDF serving.
   - Base64 signature decoding is validated to prevent raw 500s on bad input.
   - File I/O is wrapped in try/except to prevent raw 500s on disk/permission errors.
 """
-import asyncio
 import base64
 import binascii
 import calendar
 import logging
-import urllib.error
-import urllib.request
 import uuid
 from datetime import datetime, timezone, timedelta
 from io import BytesIO
-from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query, Request, UploadFile
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import Response
 from starlette.datastructures import Headers
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.core.config import get_settings
 from app.core.errors import (
+    AppException,
     AuthorizationError,
     BadRequestError,
     GoneError,
@@ -56,10 +52,9 @@ from app.services.cache import (
     invalidate_investor_contract_cache,
     set_cached_investor_contract_list,
 )
-from app.services.storage import MAX_FILE_SIZES, delete_file, get_backend, upload_file
+from app.services.storage import delete_file, upload_file
 
 router = APIRouter(prefix="/investor-contracts", tags=["Investor Contracts"])
-settings = get_settings()
 logger = logging.getLogger(__name__)
 
 
@@ -111,78 +106,31 @@ def _delete_previous_pdf(path: Optional[str], tenant_id: int) -> None:
         logger.warning("Could not remove replaced investor contract PDF: %s", path, exc_info=True)
 
 
-async def _get_contract_pdf_response(contract: InvestorContract):
-    from app.services.investor_contract import render_and_store_investor_contract_pdf
+async def _get_contract_pdf_response(contract: InvestorContract, db: AsyncSession):
+    """Generate and return PDF bytes, like the client-contract endpoint.
 
-    await render_and_store_investor_contract_pdf(contract.id)
-    contract = await _reload_contract_for_pdf(contract.id)
-    if not contract or not contract.pdf_path:
-        raise NotFoundError(title="PDF Not Found", message="PDF generation did not produce a file.")
+    ``pdf_path`` remains a persisted artifact, but it is not required for a
+    download. This avoids making PDF delivery depend on a potentially stale
+    Cloudinary object or signed URL.
+    """
+    from app.services.investor_contract_pdf import generate_investor_contract_pdf
 
-    marker = "/api/v1/files/"
-    marker_index = contract.pdf_path.find(marker)
-    if marker_index >= 0:
-        relative_path = contract.pdf_path[marker_index + len(marker):].lstrip("/")
-        expected_prefix = f"tenant_{contract.tenant_id}/contract/"
-        if not relative_path.startswith(expected_prefix) or len(relative_path.split("/")) != 3:
-            raise NotFoundError(title="PDF Not Found", message="The stored contract PDF reference is invalid.")
-
-        signed_url = get_backend().signed_url(relative_path, ttl_seconds=600)
-        if signed_url:
-            pdf_bytes = await asyncio.to_thread(_download_signed_pdf, signed_url)
-            return Response(
-                content=pdf_bytes,
-                media_type="application/pdf",
-                headers={"Content-Disposition": f'attachment; filename="Contract_{contract.contract_number}.pdf"'},
-            )
-
-        upload_dir = Path(settings.uploads_dir).resolve()
-        file_path = (upload_dir / relative_path).resolve()
-        try:
-            file_path.relative_to(upload_dir)
-        except ValueError:
-            raise NotFoundError(title="PDF Not Found", message="The stored contract PDF reference is invalid.")
-    else:
-        file_path = Path(contract.pdf_path).resolve()
-
-    if not file_path.exists() or not file_path.is_file():
-        raise NotFoundError(title="PDF Not Found", message="The contract PDF is not available in storage.")
-    return FileResponse(
-        path=str(file_path),
-        media_type="application/pdf",
-        filename=f"Contract_{contract.contract_number}.pdf",
-    )
-
-
-def _download_signed_pdf(url: str) -> bytes:
-    max_size = MAX_FILE_SIZES["contract"]
     try:
-        with urllib.request.urlopen(url, timeout=30) as response:
-            pdf_bytes = response.read(max_size + 1)
-    except urllib.error.HTTPError as error:
-        if error.code == 404:
-            raise NotFoundError(title="PDF Not Found", message="The contract PDF is not available in storage.")
-        logger.warning("Cloud storage returned HTTP %s while fetching an investor contract PDF.", error.code)
-        raise ServerError(title="PDF Unavailable", message="The contract PDF could not be retrieved from storage.")
-    except (urllib.error.URLError, TimeoutError, OSError):
-        logger.exception("Could not retrieve investor contract PDF from cloud storage.")
-        raise ServerError(title="PDF Unavailable", message="The contract PDF could not be retrieved from storage.")
+        pdf_bytes = await generate_investor_contract_pdf(contract, db)
+    except AppException:
+        raise
+    except Exception:
+        logger.exception("Investor contract PDF generation failed for contract %s", contract.id)
+        raise ServerError(
+            title="PDF Not Available Yet",
+            message="We couldn't generate the contract PDF just now. Please try again in a moment.",
+        )
 
-    if len(pdf_bytes) > max_size:
-        raise ServerError(title="PDF Unavailable", message="The stored contract PDF exceeds the supported size.")
-    if not pdf_bytes.startswith(b"%PDF-"):
-        raise ServerError(title="PDF Unavailable", message="Storage did not return a valid contract PDF.")
-    return pdf_bytes
-
-
-async def _reload_contract_for_pdf(contract_id: int) -> Optional[InvestorContract]:
-    from app.db.database import AsyncSessionLocal, set_system_rls_context
-
-    async with AsyncSessionLocal() as db:
-        await set_system_rls_context(db)
-        return (
-            await db.execute(select(InvestorContract).where(InvestorContract.id == contract_id))
-        ).scalars().first()
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="Contract_{contract.contract_number}.pdf"'},
+    )
 
 
 @router.post("/", response_model=InvestorContractOut, status_code=201)
@@ -801,7 +749,10 @@ async def get_public_investor_contract_pdf(
         raise NotFoundError(title="Invalid Link", message="Invalid contract link.")
     if contract.share_token_expires_at and contract.share_token_expires_at < datetime.now(timezone.utc):
         raise GoneError(title="Link Expired", message="Contract link has expired.")
-    return await _get_contract_pdf_response(contract)
+    # PDF rendering performs a second contract/vehicle/tenant query. Give that
+    # query the same system context used by the existing public detail route.
+    await set_system_rls_context(db)
+    return await _get_contract_pdf_response(contract, db)
 
 
 @router.get("/{contract_id}/pdf")
@@ -830,4 +781,4 @@ async def get_investor_contract_pdf(
     else:
         raise AuthorizationError(title="Permission Denied", message="Access denied.")
 
-    return await _get_contract_pdf_response(contract)
+    return await _get_contract_pdf_response(contract, db)
