@@ -28,6 +28,7 @@ from app.core.limiter import limiter
 from app.db.database import get_db
 from app.dependencies.auth import get_current_user
 from app.models.bookings import Booking, BookingStatus
+from app.models.clients import Client
 from app.models.drivers import Driver
 from app.models.users import User
 from app.models.vehicles import Vehicle
@@ -73,6 +74,22 @@ async def update_booking(
     booking = await get_authorized_booking_async(booking_id, current_user, db)
     update_data = booking_update.model_dump(exclude_unset=True)
 
+    target_vehicle_id = update_data.get("vehicle_id", booking.vehicle_id)
+
+    if "client_id" in update_data:
+        client_result = await db.execute(
+            select(Client).where(
+                Client.id == update_data["client_id"],
+                Client.tenant_id == current_user.tenant_id,
+            )
+        )
+        target_client = client_result.scalars().first()
+        if not target_client or target_client.is_archived:
+            raise NotFoundError(
+                title="Customer Not Available",
+                message="That customer is not available. Choose another customer and try again.",
+            )
+
     # ✅ PHASE 1: driver optional for self-drive (old 422 guard removed)
     target_driver_id = update_data.get("driver_id", booking.driver_id)
 
@@ -81,6 +98,20 @@ async def update_booking(
         await validate_driver_assignment(
             db, current_user.tenant_id, update_data["driver_id"]
         )
+
+    if "vehicle_id" in update_data:
+        vehicle_result = await db.execute(
+            select(Vehicle).where(
+                Vehicle.id == target_vehicle_id,
+                Vehicle.tenant_id == current_user.tenant_id,
+            )
+        )
+        target_vehicle = vehicle_result.scalars().first()
+        if not target_vehicle or target_vehicle.is_archived:
+            raise NotFoundError(
+                title="Vehicle Not Available",
+                message="That vehicle is not available. Choose another vehicle and try again.",
+            )
 
     # ✅ MILESTONE 1: effective post-update schedule (times → dates fallback)
     target_pickup = (
@@ -99,11 +130,11 @@ async def update_booking(
     # ✅ DOUBLE BOOKING PREVENTION (time-exact, excludes self, coalesce-safe)
     schedule_changed = any(
         k in update_data
-        for k in ("start_date", "end_date", "pickup_at", "scheduled_return_at", "service_type")
+        for k in ("vehicle_id", "start_date", "end_date", "pickup_at", "scheduled_return_at", "service_type")
     )
     if schedule_changed:
         overlap_stmt = select(Booking).where(
-            Booking.vehicle_id == booking.vehicle_id,
+            Booking.vehicle_id == target_vehicle_id,
             Booking.tenant_id == current_user.tenant_id,
             Booking.is_archived == False,
             Booking.status.in_([BookingStatus.pending, BookingStatus.confirmed, BookingStatus.active]),
@@ -130,7 +161,7 @@ async def update_booking(
     )
     
     if reprice_needed:
-        vehicle_stmt = select(Vehicle).where(Vehicle.id == booking.vehicle_id)
+        vehicle_stmt = select(Vehicle).where(Vehicle.id == target_vehicle_id)
         vehicle = (await db.execute(vehicle_stmt)).scalars().first()
 
         # Determine which service type we are pricing for (fallback to existing)
@@ -320,12 +351,6 @@ async def update_booking(
         update_data["price_note"] = (
             f"Manually adjusted via booking update by user {current_user.id}"
         )
-
-    # ✅ SAFETY: Remove legacy transfer-specific add-ons from Booking update payload.
-    # These belong to the AirportTransfer extension model, not the core Booking model.
-    # Note: 'service_details' is a valid JSON column on Booking, so we DO NOT pop it.
-    update_data.pop("toll_fees", None)
-    update_data.pop("parking_fees", None)
 
     for field, value in update_data.items():
         setattr(booking, field, value)

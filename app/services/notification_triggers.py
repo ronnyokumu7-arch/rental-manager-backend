@@ -188,20 +188,28 @@ class NotificationTriggers:
         booking_number: str,
         client_name: str,
         booking_id: int,
+        automated: bool = False,
     ) -> None:
         """Triggered when a trip is completed and mileage is due."""
+        title = "Trip Auto-Completed & Mileage Due" if automated else "Trip Completed & Mileage Due"
+        message = (
+            f"Trip for {client_name} on booking {booking_number} was automatically completed after the return grace period — mileage update now due."
+            if automated
+            else f"Trip for {client_name} on booking {booking_number} completed — mileage update now due."
+        )
         await NotificationService.create(
             db=db,
             tenant_id=tenant_id,
             user_ids=target_user_id,
             type=NotificationType.vehicle,
             priority=NotificationPriority.normal,
-            title="Trip Completed & Mileage Due",
-            message=f"Trip for {client_name} on booking {booking_number} completed — mileage update now due.",
+            title=title,
+            message=message,
             action_url=f"/dashboard/bookings/{booking_id}",
             payload={
                 "booking_id": booking_id,
                 "client_name": client_name,
+                "automated_completion": automated,
                 "action_label": "Update mileage",
             },
         )

@@ -34,13 +34,14 @@ from app.models.contracts import Contract
 from app.models.invoices import Invoice
 from app.models.platform_settings import PlatformSettings
 from app.models.tenants import Tenant
-from app.models.users import User
+from app.models.users import User, UserRole
 from app.models.vehicles import Vehicle, VehicleStatus
 from app.services.cache import invalidate_booking_cache, invalidate_vehicle_cache
 
 # ✅ NEW: Activity Loggers
 from app.services.activity_logs.booking import BookingActivityLogger
 from app.services.activity_logs.vehicle import VehicleActivityLogger
+from app.services.notification_triggers import NotificationTriggers
 
 
 def _client_name(booking: Optional[Booking]) -> Optional[str]:
@@ -107,6 +108,34 @@ class BookingLifecycleService:
     async def _invalidate(db: AsyncSession, tenant_id: int) -> None:
         await invalidate_booking_cache(tenant_id)
         await invalidate_vehicle_cache(tenant_id)
+
+    @staticmethod
+    async def _notify_auto_completed(db: AsyncSession, booking: Booking) -> None:
+        """Notify active agency users after a system-triggered completion."""
+        recipients = (
+            await db.execute(
+                select(User.id).where(
+                    User.tenant_id == booking.tenant_id,
+                    User.is_active == True,
+                    User.is_suspended == False,
+                    User.role.in_([UserRole.tenant_admin, UserRole.tenant_staff]),
+                )
+            )
+        ).scalars().all()
+
+        for user_id in recipients:
+            try:
+                await NotificationTriggers.on_booking_completed(
+                    db=db,
+                    tenant_id=booking.tenant_id,
+                    target_user_id=user_id,
+                    booking_number=booking.booking_number,
+                    client_name=_client_name(booking) or "Client",
+                    booking_id=booking.id,
+                    automated=True,
+                )
+            except Exception as exc:
+                print(f"⚠️ Warning: Failed to notify auto-completed booking {booking.id}: {exc}")
 
     # ─── TRIP-START GATE (signed contract + signed handover + money in) ────
     @classmethod
@@ -634,6 +663,8 @@ class BookingLifecycleService:
             )
         except Exception as e:
             print(f"⚠️ Warning: Failed to log auto booking completion: {e}")
+
+        await cls._notify_auto_completed(db, booking)
 
         await db.flush()
         return booking

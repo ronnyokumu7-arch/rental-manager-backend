@@ -269,7 +269,6 @@ class NotificationService:
         notification.is_archived = True
         notification.archived_at = datetime.now(timezone.utc)
         await db.commit()
-        await db.refresh(notification)
         await cls._invalidate_user_cache(user_id)
         return notification
 

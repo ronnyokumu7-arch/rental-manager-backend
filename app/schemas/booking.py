@@ -68,10 +68,14 @@ class BookingCreate(BookingBase):
 class BookingUpdate(BaseModel):
     """
     ✅ SECURITY: no status field.
-    ✅ CONTRACT v2: ALL datetime and money fields removed. Schedule or price
-    changes go through the booking factory change endpoints only
-    (POST /bookings/{id}/changes[/quote]).
+    Schedule and vehicle changes are allowed here. The server recalculates the
+    booking price when dates, vehicle, service type, or service details change.
     """
+    vehicle_id: Optional[int] = None
+    client_id: Optional[int] = None
+    service_type: Optional[str] = None
+    pickup_at: Optional[datetime] = None
+    scheduled_return_at: Optional[datetime] = None
     destination: Optional[str] = Field(default=None, max_length=255)
     pickup_location: Optional[str] = Field(default=None, max_length=255)
     return_location: Optional[str] = Field(default=None, max_length=255)

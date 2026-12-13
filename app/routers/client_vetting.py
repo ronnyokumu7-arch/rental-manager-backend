@@ -58,6 +58,7 @@ from app.services.client_verification import missing_client_verification_require
 from app.services.document_security import secure_prepare, register_document, assert_allowed_content_type
 from app.services.storage import upload_file
 from app.services.quotations import materialize_verified_quotation
+from app.services.cache import invalidate_client_cache
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -213,6 +214,7 @@ async def start_client_verification(
     
     await db.commit()
     await db.refresh(client)
+    await invalidate_client_cache(client.tenant_id)
     
     # ✅ FIX: Use the frontend URL, not the backend's request.base_url
     link = f"{FRONTEND_URL}/vetting/{token}"
@@ -500,6 +502,8 @@ async def submit_vetting(request: Request, token: str, payload: VettingSubmitPay
     target.verification_expires_at = None
     
     await db.commit()
+    if person_type == "client":
+        await invalidate_client_cache(target.tenant_id)
     return success(title="Submission Received", message="Your documents are now under review.")
 
 
@@ -568,6 +572,7 @@ async def review_client(
         except Exception as exc:
             await db.rollback()
             logger.exception("Verified client, but accepted quotation conversion needs retry: %s", exc)
+    await invalidate_client_cache(client.tenant_id)
     return success(title="Client Verification Updated", message=f"Client {payload.decision}d successfully.")
 
 
