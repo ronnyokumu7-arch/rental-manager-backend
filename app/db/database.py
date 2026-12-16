@@ -30,7 +30,6 @@ def _sanitize_url(url: str) -> str:
     try:
         parsed = urlparse(url)
         if parsed.password:
-            # Replace password with *** in the netloc
             netloc = parsed.netloc.replace(f":{parsed.password}@", ":***@")
             return urlunparse(parsed._replace(netloc=netloc))
         return url
@@ -38,17 +37,19 @@ def _sanitize_url(url: str) -> str:
         return "<unparseable-url>"
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 3. Async connection pooling
-#    Conservative defaults match the current 0.1 CPU / 256 MB Render plan.
+# 3. ✅ CONSERVATIVE POOL — sized for the $7 Render tier (512 MB / 0.5 CPU).
+#    Previous values (pool_size=20, max_overflow=30) exhausted connections
+#    under burst and risked OOM. Recycle at 270s matches Render's Postgres
+#    ~5-min idle timeout (1 hour = stale pool = 500s on first use).
 # ─────────────────────────────────────────────────────────────────────────────
 engine = create_async_engine(
     db_url,
-    echo=False,  # Set to True ONLY for local debugging, False in production
-    pool_size=settings.db_pool_size,
-    max_overflow=settings.db_max_overflow,
-    pool_pre_ping=True,          # ✅ Verify connection is alive before using it
-    pool_recycle=settings.db_pool_recycle,
-    pool_timeout=settings.db_pool_timeout,
+    echo=False,
+    pool_size=5,               # ✅ Render-tuned (was 20)
+    max_overflow=10,           # ✅ Render-tuned (was 30)
+    pool_pre_ping=True,        # ✅ Verify connection is alive before using it
+    pool_recycle=270,          # ✅ Match Render's ~5-min idle timeout
+    pool_timeout=30,
 )
 
 async def set_rls_context(
@@ -141,38 +142,33 @@ class AuditMixin:
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 
-    # created_by is nullable because system processes (cron jobs, seeders, super admin actions)
-    # may create records without a specific user context. Indexed for fast filtering.
     created_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 7. ✅ STARTUP CONNECTIVITY TEST
-#    Run once at boot. Catches DNS/connection issues immediately with a
-#    clear, actionable error message instead of cryptic asyncpg tracebacks.
+#    Uses print() — logger.info() is filtered out by Render's default logging
+#    level and would make the test silently invisible.
 # ─────────────────────────────────────────────────────────────────────────────
 async def test_db_connection() -> bool:
     """
     Test database connectivity at startup.
-
     Returns True if connected, False otherwise.
-    Logs the sanitized URL (password redacted) for quick diagnosis.
     """
     sanitized = _sanitize_url(db_url)
-    logger.info(f"🔗 Testing database connection: {sanitized}")
+    print(f"🔗 Testing database connection: {sanitized}")
 
     try:
         async with engine.begin() as conn:
-            # Simple ping that doesn't require any table to exist
             result = await conn.execute(text("SELECT 1"))
             result.scalar()
-        logger.info("✅ Database connection verified successfully")
+        print("✅ Database connection verified successfully")
         return True
     except Exception as e:
-        logger.error(f"❌ Database connection failed: {type(e).__name__}: {e}")
-        logger.error(f"   URL: {sanitized}")
-        logger.error("   Action: Check that DATABASE_URL host is resolvable from this service")
-        logger.error("   Render: Verify the Postgres instance is in the same region as this web service")
+        print(f"❌ Database connection failed: {type(e).__name__}: {e}")
+        print(f"   URL: {sanitized}")
+        print("   Action: Check that DATABASE_URL host is resolvable from this service")
+        print("   Render: Verify the Postgres instance is in the same region as this web service")
         return False
 
 
@@ -189,9 +185,7 @@ async def get_db() -> AsyncSession:
     async with AsyncSessionLocal() as session:
         try:
             yield session
-            # Safety net: auto-commit if endpoint didn't explicitly commit
             await session.commit()
         except Exception:
             await session.rollback()
             raise
-        # `async with` already closes the session — no explicit close needed

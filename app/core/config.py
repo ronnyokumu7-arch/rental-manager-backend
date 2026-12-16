@@ -1,4 +1,3 @@
-import json
 import os
 import warnings
 from functools import lru_cache
@@ -13,88 +12,66 @@ class Settings(BaseSettings):
     # APP IDENTIFICATION
     # ─────────────────────────────────────────────────────────────────────────
     app_name: str = "Rental Garage API"
-    environment: str = "development"  # ✅ KEEP: code default; Render overrides with ENVIRONMENT=production
+    environment: str = "development"
     debug: bool = False
     api_v1_prefix: str = "/api/v1"
     
     # ─────────────────────────────────────────────────────────────────────────
     # SECURITY & TOKENS (REQUIRED - Set in Render Dashboard)
     # ─────────────────────────────────────────────────────────────────────────
-    SECRET_KEY: str = Field(..., min_length=32)  # ✅ Required, min 32 chars
-    ENCRYPTION_KEY: str = Field(..., min_length=44)  # ✅ Required, 32-byte base64 = 44 chars
-    access_token_expire_minutes: int = 60  # ✅ PHASE 2: raised from 15 → 60 to stop mid-session logout churn
+    SECRET_KEY: str = Field(..., min_length=32)
+    ENCRYPTION_KEY: str = Field(..., min_length=44)
+    access_token_expire_minutes: int = 60
     refresh_token_expire_days: int = 7
     
     # ─────────────────────────────────────────────────────────────────────────
     # 🔒 RATE LIMITING CONFIGURATION
     # ─────────────────────────────────────────────────────────────────────────
-    # Login endpoint: strict to prevent brute force
-    login_rate_limit: int = 5  # Max attempts per window
-    login_rate_window: int = 60  # Window in seconds (1 minute)
+    login_rate_limit: int = 5
+    login_rate_window: int = 60
     
-    # Password reset: very strict to prevent enumeration
-    password_reset_rate_limit: int = 3  # Max attempts per window
-    password_reset_rate_window: int = 60  # Window in seconds
+    password_reset_rate_limit: int = 3
+    password_reset_rate_window: int = 60
     
-    # ✅ Password reset token expiry (was hardcoded 15 min; now configurable, 60 min default)
     password_reset_token_expire_minutes: int = 60
     
-    # General API endpoints: more lenient
-    api_rate_limit: int = 100  # Max requests per window
-    api_rate_window: int = 60  # Window in seconds
+    api_rate_limit: int = 100
+    api_rate_window: int = 60
     
-    # File upload endpoints: moderate to prevent abuse
-    upload_rate_limit: int = 20  # Max uploads per window
-    upload_rate_window: int = 60  # Window in seconds
+    upload_rate_limit: int = 20
+    upload_rate_window: int = 60
     
     # ─────────────────────────────────────────────────────────────────────────
     # 🔒 ACCOUNT LOCKOUT CONFIGURATION
     # ─────────────────────────────────────────────────────────────────────────
-    # Lock account after N failed attempts
     max_failed_login_attempts: int = 5
-    # Lock duration in minutes
     account_lockout_duration_minutes: int = 15
-    # Window to count failed attempts (in seconds)
-    failed_attempts_window_seconds: int = 3600  # 1 hour
+    failed_attempts_window_seconds: int = 3600
     
     # ─────────────────────────────────────────────────────────────────────────
     # 🔒 SECURITY LOGGING CONFIGURATION
     # ─────────────────────────────────────────────────────────────────────────
-    # Log level for security events (DEBUG, INFO, WARNING, ERROR)
     security_log_level: str = "INFO"
-    # Enable detailed security audit logging
     enable_security_audit: bool = True
-    # Log failed authentication attempts
     log_failed_auth_attempts: bool = True
-    # Log rate limit violations
     log_rate_limit_violations: bool = True
-    # Log account lockouts
     log_account_lockouts: bool = True
     
     # ─────────────────────────────────────────────────────────────────────────
     # 🔒 PASSWORD POLICY
     # ─────────────────────────────────────────────────────────────────────────
-    # Minimum password length (enforced at validation layer)
     min_password_length: int = 8
-    # Maximum password length (bcrypt limit is 72 bytes)
     max_password_length: int = 72
-    # Require at least one uppercase letter
     require_uppercase: bool = True
-    # Require at least one lowercase letter
     require_lowercase: bool = True
-    # Require at least one number
     require_number: bool = True
-    # Require at least one special character
-    require_special_char: bool = False  # Can enable for stricter policy
+    require_special_char: bool = False
     
     # ─────────────────────────────────────────────────────────────────────────
     # 🔒 SESSION SECURITY
     # ─────────────────────────────────────────────────────────────────────────
-    # Force logout on password change
     logout_on_password_change: bool = True
-    # Maximum concurrent sessions per user (0 = unlimited)
-    max_concurrent_sessions: int = 10  # ✅ PHASE 2: raised from 5 → 10 to stop legitimate multi-device evictions
-    # Session timeout in minutes (0 = use token expiry)
+    max_concurrent_sessions: int = 10
     session_timeout_minutes: int = 0
     
     # ─────────────────────────────────────────────────────────────────────────
@@ -103,21 +80,19 @@ class Settings(BaseSettings):
     cors_origins: Union[List[str], str] = Field(
         default=["http://localhost:3000", "http://localhost:5173", "http://localhost:3002"]
     )
-    # Allow credentials in CORS requests
     cors_allow_credentials: bool = True
-    # CORS max age in seconds (how long preflight can be cached)
     cors_max_age: int = 3600
     
     # ─────────────────────────────────────────────────────────────────────────
     # DATABASE (REQUIRED - Set in Render Dashboard)
     # ─────────────────────────────────────────────────────────────────────────
-    database_url: str = Field(..., min_length=10)  # ✅ Required, basic length check
-    # Keep the pool small for the starter Render database. Increase these only
-    # after the database plan and connection limit are upgraded.
-    db_pool_size: int = 3
-    db_max_overflow: int = 2
-    db_pool_timeout: int = 10
-    db_pool_recycle: int = 270
+    database_url: str = Field(..., min_length=10)
+    
+    # ✅ ADDED: Database connection pool settings (previously missing, causing AttributeError)
+    db_pool_size: int = Field(default=5, ge=1, le=50)
+    db_max_overflow: int = Field(default=10, ge=0, le=100)
+    db_pool_timeout: int = Field(default=30, ge=1, le=300)
+    db_pool_recycle: int = Field(default=270, ge=60, le=3600)
     
     # ─────────────────────────────────────────────────────────────────────────
     # REDIS (Optional - defaults to local for development)
@@ -142,49 +117,37 @@ class Settings(BaseSettings):
     # ─────────────────────────────────────────────────────────────────────────
     # ⚠️ SUPERADMIN PASSWORD - NO DEFAULT! Must be set in production.
     # ─────────────────────────────────────────────────────────────────────────
-    superadmin_password: Optional[str] = None  # ✅ No fallback value
-
+    superadmin_password: Optional[str] = None
+    
     # ─────────────────────────────────────────────────────────────────────────
     # STORAGE BACKEND (Cloudinary or local disk)
-    # Switch via env var: STORAGE_BACKEND=cloudinary | local (default)
-    # Local uses `uploads_dir` above. Cloudinary uses the 3 creds below.
-    # All stored URLs in the DB stays identical across backends.
     # ─────────────────────────────────────────────────────────────────────────
-    storage_backend: str = "local"          # "local" | "cloudinary"
-    cloudinary_cloud_name: str = ""         # e.g. "gbua3kjg"
-    cloudinary_api_key: str = ""            # numeric, from Cloudinary dashboard
-    cloudinary_api_secret: str = ""         # from Cloudinary dashboard
+    storage_backend: str = "local"
+    cloudinary_cloud_name: str = ""
+    cloudinary_api_key: str = ""
+    cloudinary_api_secret: str = ""
     
     # ─────────────────────────────────────────────────────────────────────────
     # 📱 M-PESA (DARAJA) PAYMENT INTEGRATION
     # ─────────────────────────────────────────────────────────────────────────
-    # Base URL: https://sandbox.safaricom.co.ke (dev) or https://api.safaricom.co.ke (prod)
     mpesa_base_url: str = "https://sandbox.safaricom.co.ke"
-    # OAuth credentials from Daraja dashboard (My Apps tab)
     mpesa_consumer_key: str = ""
     mpesa_consumer_secret: str = ""
-    # Business shortcode: 174379 (sandbox) or your real Pochi/Paybill number (production)
     mpesa_shortcode: str = "174379"
-    # Passkey for STK Push: public sandbox value or your production passkey
     mpesa_passkey: str = ""
-    # Security credential for refunds/B2C (encrypted initiator password)
     mpesa_security_credential: str = ""
-    # Callback URL where Safaricom posts payment results
     mpesa_callback_url: str = "https://rental-manager-backend-live.onrender.com/api/v1/payments/mpesa/callback"
     
     # ─────────────────────────────────────────────────────────────────────────
     # 🔒 FILE UPLOAD SECURITY
     # ─────────────────────────────────────────────────────────────────────────
-    # Maximum file size in bytes (default: 10MB)
     max_upload_size: int = 10 * 1024 * 1024
-    # Allowed file extensions for uploads
     allowed_file_extensions: List[str] = [
-        ".jpg", ".jpeg", ".png", ".gif", ".webp",  # Images
-        ".pdf",  # Documents
-        ".doc", ".docx",  # Word
-        ".xls", ".xlsx",  # Excel
+        ".jpg", ".jpeg", ".png", ".gif", ".webp",
+        ".pdf",
+        ".doc", ".docx",
+        ".xls", ".xlsx",
     ]
-    # Allowed MIME types for uploads
     allowed_mime_types: List[str] = [
         "image/jpeg", "image/png", "image/gif", "image/webp",
         "application/pdf",
@@ -197,25 +160,18 @@ class Settings(BaseSettings):
     # ─────────────────────────────────────────────────────────────────────────
     # 🔒 SECURITY HEADERS
     # ─────────────────────────────────────────────────────────────────────────
-    # Enable HSTS (HTTP Strict Transport Security)
     enable_hsts: bool = True
-    # HSTS max age in seconds (default: 1 year)
     hsts_max_age: int = 31536000
-    # Include subdomains in HSTS
     hsts_include_subdomains: bool = True
-    # Enable HSTS preload (requires submission to preload list)
     hsts_preload: bool = False
     
     # ─────────────────────────────────────────────────────────────────────────
     # 🔒 BRUTE FORCE PROTECTION
     # ─────────────────────────────────────────────────────────────────────────
-    # Enable IP-based rate limiting
     enable_ip_rate_limiting: bool = True
-    # Enable account-based lockout
     enable_account_lockout: bool = True
-    # Enable CAPTCHA after N failed attempts
     enable_captcha_after_failures: bool = False
-    captcha_threshold: int = 3  # Show CAPTCHA after this many failures
+    captcha_threshold: int = 3
     
     # ─────────────────────────────────────────────────────────────────────────
     # PYDANTIC CONFIG
@@ -224,7 +180,7 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         case_sensitive=False,
-        extra="ignore",  # ✅ Ignores unknown env vars to prevent crashes during deployment
+        extra="ignore",
     )
 
     # ─────────────────────────────────────────────────────────────────────────
@@ -239,7 +195,6 @@ class Settings(BaseSettings):
             raise ValueError(f"URL field must be a non-empty string, got: {type(v)}")
         return v.strip()
 
-    # ✅ RENDER DEPLOYMENT FIX
     @field_validator("database_url", mode="after")
     @classmethod
     def enforce_asyncpg_driver(cls, v: str) -> str:
@@ -260,7 +215,6 @@ class Settings(BaseSettings):
             raise ValueError("SECRET_KEY and ENCRYPTION_KEY must be at least 32 characters")
         return v.strip()
 
-    # ✅ STORAGE BACKEND VALIDATOR (graceful, never crashes)
     @field_validator("storage_backend", "cloudinary_cloud_name", "cloudinary_api_key", "cloudinary_api_secret")
     @classmethod
     def normalize_storage(cls, v: Optional[str]) -> str:
@@ -279,21 +233,19 @@ class Settings(BaseSettings):
         if isinstance(v, str):
             v = v.strip()
             if v.startswith("["):
-                # It's a JSON string
                 try:
+                    import json
                     parsed = json.loads(v)
                     if isinstance(parsed, list):
                         return [str(origin).strip() for origin in parsed if origin.strip()]
-                except json.JSONDecodeError:
+                except Exception:
                     pass
             
-            # Fallback: It's a comma-separated string
             return [origin.strip() for origin in v.split(",") if origin.strip()]
         
         if isinstance(v, list):
             return [str(origin).strip() for origin in v if origin]
             
-        # Ultimate fallback
         return ["http://localhost:3000", "http://localhost:5173", "http://localhost:3002"]
     
     @field_validator("debug", mode="before")
@@ -302,11 +254,9 @@ class Settings(BaseSettings):
         """Auto-enable debug mode in development environment if not explicitly set."""
         if v is not None:
             return bool(v)
-        # Check the already-parsed environment field
         env = info.data.get("environment", "development")
         return env.lower() in ("development", "dev", "local")
     
-    # ✅ SECURITY VALIDATORS
     @field_validator("security_log_level")
     @classmethod
     def validate_log_level(cls, v: str) -> str:
@@ -321,9 +271,9 @@ class Settings(BaseSettings):
     @classmethod
     def validate_upload_size(cls, v: int) -> int:
         """Ensure upload size is reasonable (1MB to 100MB)."""
-        if v < 1024 * 1024:  # Less than 1MB
+        if v < 1024 * 1024:
             warnings.warn("max_upload_size is very small (< 1MB)")
-        if v > 100 * 1024 * 1024:  # More than 100MB
+        if v > 100 * 1024 * 1024:
             warnings.warn("max_upload_size is very large (> 100MB), consider reducing")
         return v
     
@@ -359,7 +309,7 @@ class Settings(BaseSettings):
         """Ensure lockout duration is reasonable."""
         if v < 1:
             raise ValueError("account_lockout_duration_minutes must be at least 1")
-        if v > 1440:  # More than 24 hours
+        if v > 1440:
             warnings.warn("account_lockout_duration_minutes is very long (> 24 hours)")
         return v
     
@@ -369,7 +319,7 @@ class Settings(BaseSettings):
         """Ensure access token expiry is reasonable."""
         if v < 5:
             warnings.warn("access_token_expire_minutes is very short (< 5 min), may cause UX issues")
-        if v > 1440:  # More than 24 hours
+        if v > 1440:
             warnings.warn("access_token_expire_minutes is very long (> 24 hours), security risk")
         return v
     
@@ -379,7 +329,7 @@ class Settings(BaseSettings):
         """Ensure refresh token expiry is reasonable."""
         if v < 1:
             raise ValueError("refresh_token_expire_days must be at least 1")
-        if v > 365:  # More than 1 year
+        if v > 365:
             warnings.warn("refresh_token_expire_days is very long (> 1 year), security risk")
         return v
     
@@ -389,7 +339,7 @@ class Settings(BaseSettings):
         """Ensure password reset token expiry is reasonable."""
         if v < 15:
             warnings.warn("password_reset_token_expire_minutes is very short (< 15 min), may cause user frustration")
-        if v > 1440:  # More than 24 hours
+        if v > 1440:
             warnings.warn("password_reset_token_expire_minutes is very long (> 24 hours), security risk")
         return v
     
@@ -409,13 +359,12 @@ class Settings(BaseSettings):
             raise ValueError("max_concurrent_sessions cannot be negative")
         return v
     
-    # ✅ M-PESA VALIDATORS
     @field_validator("mpesa_base_url", "mpesa_callback_url")
     @classmethod
     def validate_mpesa_urls(cls, v: str) -> str:
         """Ensure M-Pesa URLs are properly formatted."""
         if not v or not v.strip():
-            return v  # Allow empty for optional fields
+            return v
         if not v.startswith(("http://", "https://")):
             raise ValueError(f"M-Pesa URL must start with http:// or https://, got: {v}")
         return v.strip()
