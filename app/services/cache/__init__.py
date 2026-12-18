@@ -9,6 +9,7 @@ from .subscription import (
 )
 from .vehicle import get_cached_vehicle_list, set_cached_vehicle_list, invalidate_vehicle_cache
 from .client import get_cached_client_list, set_cached_client_list, invalidate_client_cache
+from .driver import get_cached_driver_list, set_cached_driver_list, invalidate_driver_cache
 from .contract import get_cached_contract_list, set_cached_contract_list, invalidate_contract_cache
 from .investor_contract import (
     get_cached_investor_contract_list, 
@@ -34,6 +35,7 @@ __all__ = [
     "invalidate_subscription_cache",
     "get_cached_vehicle_list", "set_cached_vehicle_list", "invalidate_vehicle_cache",
     "get_cached_client_list", "set_cached_client_list", "invalidate_client_cache",
+    "get_cached_driver_list", "set_cached_driver_list", "invalidate_driver_cache",
     "get_cached_contract_list", "set_cached_contract_list", "invalidate_contract_cache",
     "get_cached_investor_contract_list", "set_cached_investor_contract_list", "invalidate_investor_contract_cache",
     "get_cached_invoice_list", "set_cached_invoice_list", "invalidate_invoice_cache",

@@ -1,0 +1,63 @@
+import json
+import logging
+from typing import Optional, Any, List
+from app.services.cache.serialization import deserialize_cache_list, serialize_cache_item
+
+from app.core.redis_client import get_redis
+
+logger = logging.getLogger(__name__)
+
+CACHE_TTL = 300
+
+
+async def get_cached_driver_list(
+    tenant_id: Optional[int],
+    archived: bool = False
+) -> Optional[List[dict]]:
+    redis = await get_redis()
+    if not redis:
+        return None
+
+    try:
+        cached = await redis.get(f"drivers:tenant_{tenant_id}:archived_{archived}")
+        return deserialize_cache_list(cached) if cached else None
+    except Exception as e:
+        logger.warning(f"⚠️ Failed to read driver cache: {e}")
+        return None
+
+
+async def set_cached_driver_list(
+    tenant_id: Optional[int],
+    archived: bool = False,
+    drivers: Optional[List[Any]] = None
+) -> None:
+    redis = await get_redis()
+    if not redis:
+        return
+
+    try:
+        data = [serialize_cache_item(d) for d in drivers] if drivers else []
+        await redis.setex(
+            f"drivers:tenant_{tenant_id}:archived_{archived}",
+            CACHE_TTL,
+            json.dumps(data)
+        )
+    except Exception as e:
+        logger.warning(f"⚠️ Failed to write driver cache: {e}")
+
+
+async def invalidate_driver_cache(tenant_id: int) -> None:
+    redis = await get_redis()
+    if not redis:
+        return
+
+    try:
+        cursor = 0
+        while True:
+            cursor, keys = await redis.scan(cursor=cursor, match=f"drivers:tenant_{tenant_id}:*", count=100)
+            if keys:
+                await redis.delete(*keys)
+            if cursor == 0:
+                break
+    except Exception as e:
+        logger.warning(f"⚠️ Failed to invalidate driver cache: {e}")

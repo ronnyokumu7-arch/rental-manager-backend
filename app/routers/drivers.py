@@ -1,6 +1,5 @@
-# app/routers/drivers.py
 """
-Staff Drivers CRUD — tenant-scoped (Milestone 2).
+Unified Drivers CRUD — tenant-scoped.
 
 ✅ SECURITY:
   * Strict tenant isolation via current_user.tenant_id on EVERY query.
@@ -9,15 +8,19 @@ Staff Drivers CRUD — tenant-scoped (Milestone 2).
   * Archive is guarded: a driver with active assignments cannot be archived.
   * No hard delete — operational records are preserved (archive only).
 
-✅ UPGRADE:
+✅ UNIFIED MODEL:
+  * Supports in_house, contracted, and client employment types.
+  * Client drivers must be linked to a valid tenant client.
   * Identity engine integration: driver-vs-driver + cross-entity (client) checks.
-  * Uses updated schemas with normalizers (phone/id/dl) and dl_issued_date.
-  * Vetting status exposed in list/detail views.
+
+✅ CACHING:
+  * List endpoint uses Redis cache (5m TTL) for fast reads.
+  * Write operations (create/update/archive/restore) invalidate the cache.
 
 ✅ ERROR SYSTEM: typed AppException subclasses (app.core.errors).
 """
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Optional, List
 
 from fastapi import APIRouter, Depends, Query, Request, status
 from sqlalchemy import select, or_
@@ -28,12 +31,16 @@ from app.core.limiter import limiter
 from app.db.database import get_db
 from app.dependencies.auth import get_current_user
 from app.models.bookings import Booking, BookingStatus
-from app.models.drivers import Driver, DriverStatus
+from app.models.clients import Client
+from app.models.drivers import Driver, DriverStatus, DriverEmploymentType
 from app.models.users import User
 from app.schemas.driver import (
     DriverCreate, DriverListOut, DriverOut, DriverUpdate,
 )
 from app.schemas.pagination import PaginatedResponse, paginate_items
+from app.services.cache import (
+    get_cached_driver_list, set_cached_driver_list, invalidate_driver_cache
+)
 from app.services.client_identity import collect_driver_identity_conflicts
 
 # ✅ PREFIX lives HERE (main.py only adds /api/v1) — matches every other router
@@ -79,6 +86,21 @@ async def _has_active_assignments(db: AsyncSession, driver_id: int) -> bool:
     return (await db.execute(stmt)).scalars().first() is not None
 
 
+async def _validate_client_linkage(db: AsyncSession, tenant_id: int, client_id: Optional[int]) -> None:
+    """Ensure linked client exists and belongs to the current tenant."""
+    if client_id is None:
+        return
+    stmt = select(Client.id).where(
+        Client.id == client_id,
+        Client.tenant_id == tenant_id,
+    )
+    if not (await db.execute(stmt)).scalars().first():
+        raise NotFoundError(
+            title="Client Not Found",
+            message="The linked client does not exist or does not belong to your tenant.",
+        )
+
+
 def _conflict_error(conflicts) -> ConflictError:
     """Identity-engine conflicts → structured 409."""
     messages = [c.message for c in conflicts]
@@ -97,6 +119,8 @@ def _conflict_error(conflicts) -> ConflictError:
 async def list_drivers(
     request: Request,
     status_filter: Optional[DriverStatus] = Query(None, alias="status"),
+    employment_type: Optional[DriverEmploymentType] = Query(None),
+    client_id: Optional[int] = Query(None),
     include_archived: bool = Query(False),
     search: Optional[str] = Query(None, max_length=100),
     page: int = Query(1, ge=1),
@@ -104,14 +128,28 @@ async def list_drivers(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Masked list view — raw PII never leaves this endpoint."""
+    """Masked list view — raw PII never leaves this endpoint. Uses cache for base lists."""
     tenant_id = _require_tenant_id(current_user)
+
+    # ✅ Cache integration: Only use cache for simple list views (no search/complex filters)
+    use_cache = not search and not status_filter and not employment_type and not client_id
+    
+    if use_cache:
+        cached_data = await get_cached_driver_list(tenant_id, include_archived)
+        if cached_data is not None:
+            # Reconstruct Pydantic models from cached dicts
+            items = [DriverListOut(**d) for d in cached_data]
+            return paginate_items(items, total=len(items), page=page, page_size=page_size)
 
     stmt = select(Driver).where(Driver.tenant_id == tenant_id)
     if not include_archived:
         stmt = stmt.where(Driver.is_archived == False)
     if status_filter is not None:
         stmt = stmt.where(Driver.status == status_filter)
+    if employment_type is not None:
+        stmt = stmt.where(Driver.employment_type == employment_type.value)
+    if client_id is not None:
+        stmt = stmt.where(Driver.client_id == client_id)
     if search:
         like = f"%{search}%"
         stmt = stmt.where(
@@ -121,6 +159,13 @@ async def list_drivers(
 
     drivers = (await db.execute(stmt)).scalars().all()
     items = [DriverListOut.from_driver(d) for d in drivers]
+
+    # ✅ Populate cache if it was a simple list request
+    if use_cache:
+        await set_cached_driver_list(
+            tenant_id, include_archived, [d.model_dump() for d in items]
+        )
+
     return paginate_items(items, total=len(items), page=page, page_size=page_size)
 
 
@@ -150,6 +195,16 @@ async def create_driver(
 ):
     tenant_id = _require_tenant_id(current_user)
 
+    # ✅ Business Rule: Client drivers must be linked to a client
+    if payload.employment_type == DriverEmploymentType.client and not payload.client_id:
+        raise BadRequestError(
+            title="Client Required",
+            message="Drivers marked as 'client' must be linked to a specific client account.",
+        )
+
+    # ✅ Validate client linkage if provided
+    await _validate_client_linkage(db, tenant_id, payload.client_id)
+
     # ✅ IDENTITY ENGINE: driver-vs-driver + cross-entity (client) checks
     conflicts = await collect_driver_identity_conflicts(
         db, tenant_id,
@@ -164,6 +219,8 @@ async def create_driver(
     db.add(driver)
     await db.commit()
     await db.refresh(driver)
+
+    await invalidate_driver_cache(tenant_id)
     return driver
 
 
@@ -180,6 +237,20 @@ async def update_driver(
     driver = await _get_driver_or_404(db, driver_id, tenant_id)
 
     update_data = payload.model_dump(exclude_unset=True)
+
+    # ✅ Validate client linkage if being updated
+    if "client_id" in update_data:
+        await _validate_client_linkage(db, tenant_id, update_data["client_id"])
+
+    # ✅ Business Rule: If changing to client type, ensure client_id is present
+    final_employment_type = update_data.get("employment_type", driver.employment_type)
+    final_client_id = update_data.get("client_id", driver.client_id)
+    
+    if final_employment_type == DriverEmploymentType.client and not final_client_id:
+        raise BadRequestError(
+            title="Client Required",
+            message="Drivers marked as 'client' must be linked to a specific client account.",
+        )
 
     # ✅ IDENTITY ENGINE: only run if identity fields are being touched
     identity_keys = {"phone", "id_number", "dl_number"}
@@ -203,6 +274,8 @@ async def update_driver(
 
     await db.commit()
     await db.refresh(driver)
+
+    await invalidate_driver_cache(tenant_id)
     return driver
 
 
@@ -236,6 +309,8 @@ async def archive_driver(
     driver.archived_at = datetime.now(timezone.utc)
     await db.commit()
     await db.refresh(driver)
+
+    await invalidate_driver_cache(tenant_id)
     return driver
 
 
@@ -260,4 +335,6 @@ async def restore_driver(
     driver.archived_at = None
     await db.commit()
     await db.refresh(driver)
+
+    await invalidate_driver_cache(tenant_id)
     return driver

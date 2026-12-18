@@ -14,6 +14,10 @@ Day-only changes are exact: ceil is additive over whole days.
 ✅ BUSINESS RULE: extensions/reductions are by whole days ONLY (return clock
    time must stay the same). Hourly changes are a future bridge.
 
+✅ UNIFIED DRIVER MODEL:
+  - Client drivers (employment_type='client') are validated against the booking's client_id.
+  - Client drivers generate zero driver-payout logic (fees are bypassed).
+
 ✅ ERROR SYSTEM: all failures raise typed AppException subclasses
    (app.core.errors) → backend-owned titles/messages/actions, frontend only displays.
 """
@@ -33,7 +37,7 @@ from app.core.errors import (
 )
 from app.models.bookings import Booking, BookingStatus
 from app.models.clients import Client, ClientStatus
-from app.models.drivers import Driver, DriverStatus
+from app.models.drivers import Driver, DriverStatus, DriverEmploymentType
 from app.models.invoices import Invoice, InvoiceStatus
 from app.models.users import User
 from app.models.vehicles import Vehicle, VehicleStatus
@@ -95,13 +99,20 @@ async def _load_vehicle(
     return vehicle
 
 
-async def load_driver_assignment(db: AsyncSession, tenant_id: int, driver_id: Optional[int]) -> Optional[Driver]:
-    """Tenant-scoped, not archived, not suspended. (Lifted from router.)"""
+async def load_driver_assignment(
+    db: AsyncSession, tenant_id: int, driver_id: Optional[int], client_id: Optional[int] = None
+) -> Optional[Driver]:
+    """
+    Tenant-scoped, not archived, not suspended. 
+    ✅ UNIFIED MODEL: Enforces client-driver linkage for personal drivers.
+    """
     if driver_id is None:
         return None
+        
     driver = (await db.execute(select(Driver).where(
         Driver.id == driver_id, Driver.tenant_id == tenant_id,
     ))).scalars().first()
+    
     if not driver:
         raise NotFoundError(
             title="Driver Not Found",
@@ -117,6 +128,15 @@ async def load_driver_assignment(db: AsyncSession, tenant_id: int, driver_id: Op
             title="Driver Suspended",
             message="This driver is suspended. Choose an active driver instead.",
         )
+        
+    # ✅ UNIFIED MODEL: Enforce client-driver linkage
+    if driver.client_id is not None:
+        if client_id is None or driver.client_id != client_id:
+            raise BadRequestError(
+                title="Driver Not Linked to Client",
+                message="This driver is a personal driver for another client and cannot be assigned to this booking.",
+            )
+            
     return driver
 
 
@@ -158,8 +178,14 @@ def _price(
     Dispatch to the pure engines + append flat fees (toll/parking/delivery).
     ✅ Rates come ONLY from vehicle/driver config — never from client input.
     ✅ Delivery fee is added post-engine as it's a phone-agreed surcharge.
+    ✅ UNIFIED MODEL: Client drivers generate zero driver-payout logic.
     """
     
+    # ✅ UNIFIED MODEL: If it's a client driver, the agency pays them 0.
+    is_client_driver = driver and driver.employment_type == DriverEmploymentType.client
+    effective_daily_fee = None if is_client_driver else (driver.daily_fee if driver else None)
+    effective_ot_fee = None if is_client_driver else (driver.overtime_hourly_fee if driver else None)
+
     # Helper to append delivery fee line if present
     def _append_delivery(lines, total):
         if delivery_fee > 0:
@@ -198,7 +224,7 @@ def _price(
         try:
             quote = quote_wedding(
                 base_rate=Decimal(vehicle.wedding_base_rate),
-                overtime_hourly_rate=Decimal(driver.overtime_hourly_fee if driver and driver.overtime_hourly_fee else 0),
+                overtime_hourly_rate=Decimal(effective_ot_fee) if effective_ot_fee else Decimal("0"),
                 extra_hours=int(details.get("extra_hours", 0)),
                 toll_fees=Decimal(details.get("toll_fees", 0)),
                 decoration_fee=Decimal(details.get("decoration_fee", 0)),
@@ -223,7 +249,7 @@ def _price(
             )
         details = service_details or {}
         base_rate = (Decimal(vehicle.daily_rate) if vehicle.daily_rate else Decimal("0.00")) + \
-                    (Decimal(driver.daily_fee) if driver.daily_fee else Decimal("0.00"))
+                    (Decimal(effective_daily_fee) if effective_daily_fee else Decimal("0.00"))
         if base_rate <= 0:
             raise BadRequestError(
                 title="Rate Not Configured",
@@ -232,7 +258,7 @@ def _price(
         try:
             quote = quote_prodriver(
                 base_rate=base_rate,
-                overtime_hourly_rate=Decimal(driver.overtime_hourly_fee) if driver.overtime_hourly_fee else Decimal("0.00"),
+                overtime_hourly_rate=Decimal(effective_ot_fee) if effective_ot_fee else Decimal("0.00"),
                 extra_hours=int(details.get("extra_hours", 0)),
                 accommodation_fee=Decimal(details.get("accommodation_fee", 0)),
                 toll_fees=Decimal(details.get("toll_fees", 0)),
@@ -258,7 +284,7 @@ def _price(
         quote = quote_selfdrive(
             pickup_at=pickup, return_at=ret,
             daily_rate=Decimal(vehicle.daily_rate),
-            driver_daily_fee=Decimal(driver.daily_fee) if driver and driver.daily_fee else None,
+            driver_daily_fee=Decimal(effective_daily_fee) if effective_daily_fee else None,
         )
     except ValueError as e:
         raise ValidationFailedError(title="Pricing Failed", message=str(e))
@@ -291,6 +317,7 @@ async def quote_new(
     db: AsyncSession, *, tenant_id: int, vehicle_id: int,
     pickup_raw: Optional[Any], return_raw: Optional[Any],
     service_type: str = SELFDRIVE, driver_id: Optional[int] = None,
+    client_id: Optional[int] = None,
     service_details: Optional[Dict[str, Any]] = None,
     toll_fees: Decimal = Decimal("0"), parking_fees: Decimal = Decimal("0"),
     delivery_fee: Decimal = Decimal("0"), is_historical: bool = False,
@@ -298,7 +325,7 @@ async def quote_new(
 ) -> Dict[str, Any]:
     """Dry-run pricing with defaults (pickup=now, return=+1d) and conflict check."""
     vehicle = await _load_vehicle(db, tenant_id, vehicle_id, allow_historical=is_historical)
-    driver = await load_driver_assignment(db, tenant_id, driver_id)
+    driver = await load_driver_assignment(db, tenant_id, driver_id, client_id=client_id)
 
     pickup, ret = timeutils.resolve_schedule(pickup_raw, return_raw)
     try:
@@ -365,7 +392,8 @@ async def create_booking(db: AsyncSession, intent: BookingCreate, user: User) ->
     vehicle = await _load_vehicle(
         db, user.tenant_id, intent.vehicle_id, allow_historical=intent.is_historical,
     )
-    driver = await load_driver_assignment(db, user.tenant_id, intent.driver_id)
+    # ✅ UNIFIED MODEL: Pass client.id to enforce linkage
+    driver = await load_driver_assignment(db, user.tenant_id, intent.driver_id, client_id=client.id)
 
     # 3. ✅ Schedule: exact > legacy > defaults; aware-only validation
     pickup, ret = timeutils.resolve_schedule(
@@ -567,7 +595,14 @@ async def _driver_fee_for(db: AsyncSession, booking: Booking) -> Optional[Decima
     if not booking.driver_id:
         return None
     driver = (await db.execute(select(Driver).where(Driver.id == booking.driver_id))).scalars().first()
-    return Decimal(driver.daily_fee) if driver and driver.daily_fee else None
+    if not driver:
+        return None
+        
+    # ✅ UNIFIED MODEL: Client drivers generate zero driver-payout logic
+    if driver.employment_type == DriverEmploymentType.client:
+        return None
+        
+    return Decimal(driver.daily_fee) if driver.daily_fee else None
 
 
 async def _reprice_change(db: AsyncSession, booking: Booking, new_p: datetime, new_r: datetime):

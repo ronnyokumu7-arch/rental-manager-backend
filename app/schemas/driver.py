@@ -1,12 +1,12 @@
-# app/schemas/driver.py
 """
-Pydantic schemas for staff drivers (Milestone 2).
+Pydantic schemas for unified drivers.
 
 ✅ UPGRADE:
   - Normalizers added (phone/id/dl) to match client schemas and protect new DB uniques.
   - dl_issued_date added for experience tracking.
   - Vetting fields added to DriverOut (read-only).
-  - client_id exposed in DriverOut (links to personal driver arrangement).
+  - client_id exposed in DriverOut and DriverListOut (links to personal driver arrangement).
+  - Client employment type supported.
 """
 from datetime import date, datetime
 from decimal import Decimal
@@ -71,6 +71,9 @@ class DriverCreate(DriverBase):
     employment_type: DriverEmploymentType = DriverEmploymentType.in_house
     status: DriverStatus = DriverStatus.available
     pay_mode: DriverPayMode = DriverPayMode.commission
+    
+    # ✅ NEW: Link to client for client drivers
+    client_id: Optional[int] = None
 
     daily_fee: Optional[Decimal] = Field(default=None, ge=0, decimal_places=2)
     overtime_hourly_fee: Optional[Decimal] = Field(default=None, ge=0, decimal_places=2)
@@ -93,6 +96,10 @@ class DriverUpdate(BaseModel):
     dl_expiry: Optional[date] = None
     dl_issued_date: Optional[date] = Field(default=None, description="Must be a past date")
     employment_type: Optional[DriverEmploymentType] = None
+    
+    # ✅ NEW: Link to client for client drivers
+    client_id: Optional[int] = None
+    
     status: Optional[DriverStatus] = None
     pay_mode: Optional[DriverPayMode] = None
     daily_fee: Optional[Decimal] = Field(default=None, ge=0, decimal_places=2)
@@ -191,7 +198,8 @@ class DriverListOut(BaseModel):
     created_at: datetime
     id_number_masked: Optional[str] = None
     dl_number_masked: Optional[str] = None
-    verification_status: DriverVerificationStatus = DriverVerificationStatus.unverified  # ✅ NEW
+    verification_status: DriverVerificationStatus = DriverVerificationStatus.unverified
+    client_id: Optional[int] = None  # ✅ NEW: Expose client link in list view
 
     @classmethod
     def from_driver(cls, d) -> "DriverListOut":
@@ -210,4 +218,5 @@ class DriverListOut(BaseModel):
             id_number_masked=_mask(d.id_number),
             dl_number_masked=_mask(d.dl_number),
             verification_status=d.verification_status,
+            client_id=d.client_id,  # ✅ NEW: Map client_id
         )

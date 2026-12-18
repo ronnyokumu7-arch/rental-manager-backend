@@ -1,14 +1,15 @@
-# app/models/drivers.py
 """
-Driver entity (tenant-scoped) — STAFF DRIVERS first (Milestone 2).
+Driver entity (tenant-scoped) — Unified Driver Model.
 
 A driver record owns compliance (licence, documents), pay configuration,
-and scheduling identity. Staff drivers may later link to a login via
-user_id (parked).
+and scheduling identity. 
 
-✅ UPGRADE: client_id unparked — personal drivers link to the client who
-brought them (NULL = company/staff driver). Vetting track mirrors clients.
-
+✅ UNIFIED MODEL:
+  - in_house: Agency staff drivers (payroll).
+  - contracted: Freelance/Agency contract drivers (commission/fixed per job).
+  - client: Personal drivers brought by a specific client (self-drive flows).
+  
+Vetting track mirrors clients.
 Pay resolution order (chauffeur services):
     per-driver fee → tenant service config → derived/none
 """
@@ -24,8 +25,9 @@ from app.db.database import Base, AuditMixin
 
 
 class DriverEmploymentType(str, enum.Enum):
-    in_house = "in_house"        # ✅ LIVE: staff driver
-    contracted = "contracted"    # 🅿️ PARKED
+    in_house = "in_house"        # Agency staff driver (payroll)
+    contracted = "contracted"    # Freelance/Agency contract (commission/fixed)
+    client = "client"            # Personal driver linked to a specific client
 
 
 class DriverStatus(str, enum.Enum):
@@ -41,7 +43,6 @@ class DriverPayMode(str, enum.Enum):
     payroll = "payroll"               # 🅿️ PARKED (future payroll engine)
 
 
-# ✅ THIS IS THE MISSING ENUM CAUSING THE IMPORT ERROR
 class DriverVerificationStatus(str, enum.Enum):
     """
     ✅ VETTING TRACK — same contract as ClientVerificationStatus.
@@ -63,8 +64,8 @@ class Driver(Base, AuditMixin):
         nullable=False, index=True,
     )
 
-    # ✅ UNPARKED: personal driver link. NULL = company/staff driver;
-    # set = the client who brought this driver (chauffeur-of-client flows).
+    # ✅ UNPARKED: personal driver link. NULL = company/staff/contract driver;
+    # set = the client who brought this driver (client drivers).
     client_id = Column(
         Integer, ForeignKey("clients.id", ondelete="SET NULL"),
         nullable=True, index=True,
@@ -156,8 +157,9 @@ class Driver(Base, AuditMixin):
             "pay_mode IN ('commission', 'fixed_per_job', 'payroll')",
             name="ck_driver_pay_mode_valid",
         ),
+        # ✅ UPDATED: Added 'client' to the allowed employment types
         CheckConstraint(
-            "employment_type IN ('in_house', 'contracted')",
+            "employment_type IN ('in_house', 'contracted', 'client')",
             name="ck_driver_employment_type_valid",
         ),
         CheckConstraint(
