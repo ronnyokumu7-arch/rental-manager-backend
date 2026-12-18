@@ -1,7 +1,9 @@
 #!/bin/bash
 set -e
 
-export PORT="${PORT:-8000}"
+# Render injects the PORT env var (usually 10000). 
+# Fallback to 10000 for local Docker runs if not set.
+export PORT="${PORT:-10000}"
 echo "🔧 Using PORT: $PORT"
 
 # A migration failure is a failed deployment. Never create tables and stamp
@@ -9,6 +11,6 @@ echo "🔧 Using PORT: $PORT"
 alembic upgrade head
 echo "✅ Migrations applied successfully."
 
-# 2. Start FastAPI server
-echo " Starting application on 0.0.0.0:$PORT with 2 workers..."
+# Start FastAPI server
+echo "Starting application on 0.0.0.0:$PORT with 1 worker..."
 exec uvicorn app.main:app --host 0.0.0.0 --port "$PORT" --workers 1

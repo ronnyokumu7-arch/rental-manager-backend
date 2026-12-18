@@ -1,9 +1,13 @@
 FROM python:3.11-slim
 
+# Prevent Python from writing .pyc files and buffer stdout/stderr for real-time logs
+ENV PYTHONDONTWRITEBYTECODE=1
+ENV PYTHONUNBUFFERED=1
+
 WORKDIR /app
 
-# Install system dependencies required by your stack (psycopg2, cryptography, weasyprint, etc.)
-# ✅ ADDED: chromium + fonts so pyppeteer can launch a real browser on Render.
+# Install system dependencies required by your stack 
+# (psycopg2, cryptography, weasyprint, pyppeteer/chromium, etc.)
 # NOTE: libgdk-pixbuf-xlib-2.0-0 replaces libgdk-pixbuf2.0-0 in Debian Trixie+
 RUN apt-get update && apt-get install -y --no-install-recommends \
     gcc \
@@ -23,7 +27,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY requirements.txt .
 
 # Install Python dependencies
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir --upgrade pip && \
+    pip install --no-cache-dir -r requirements.txt
 
 # Copy application code
 COPY . .
@@ -36,8 +41,10 @@ RUN chmod +x /app/start.sh
 RUN useradd -m appuser && chown -R appuser:appuser /app
 USER appuser
 
-# Render will override this with the $PORT env var
-EXPOSE 8000
+# ❌ REMOVED: EXPOSE 8000
+# Render dynamically assigns the PORT environment variable. 
+# Hardcoding EXPOSE causes Render's external port scanner to fail 
+# if it checks port 8000 while the app binds to the dynamic $PORT.
 
-# Run the startup script
+# Run the startup script (handles migrations and starts uvicorn on 0.0.0.0:$PORT)
 CMD ["/app/start.sh"]
