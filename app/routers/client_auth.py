@@ -47,7 +47,7 @@ async def client_login(
     db: AsyncSession = Depends(get_db),
 ):
     """Authenticate a client and issue a portal JWT strictly scoped to their agency."""
-    
+
     # Try tenant-scoped read first
     await set_rls_context(db, tenant_id=payload.tenant_id)
     stmt = select(Client).where(
@@ -61,20 +61,13 @@ async def client_login(
     result = await db.execute(stmt)
     client = result.scalars().first()
 
-    logger.warning(
-        "LOGIN tenant=%s identifier=%s rls_found=%s",
-        payload.tenant_id, payload.login_identifier, client is not None,
-    )
-
     # If RLS hid the row, retry with system context
     if client is None:
         await set_system_rls_context(db)
         result2 = await db.execute(stmt)
         client = result2.scalars().first()
-        logger.warning(
-            "LOGIN system_retry found=%s",
-            client is not None,
-        )
+
+    logger.info("client_login tenant=%s found=%s", payload.tenant_id, client is not None)
 
     if not client or not client.password_hash:
         raise HTTPException(
@@ -84,8 +77,8 @@ async def client_login(
         )
 
     ok = verify_password(payload.password, client.password_hash)
-    logger.warning("LOGIN password_match=%s", ok)
     if not ok:
+        logger.info("client_login password_mismatch tenant=%s client_id=%s", payload.tenant_id, client.id)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid login credentials",
@@ -107,14 +100,13 @@ async def client_login(
         },
     )
     client.last_login_at = datetime.now(timezone.utc)
+
+    # ✅ Serialize BEFORE commit: after commit the ORM instance is expired and
+    # touching its attributes in an async session raises MissingGreenlet.
+    client_out = ClientOut.model_validate(client)
     await db.commit()
 
-    # FastAPI will strictly serialize 'client' using the fixed ClientOut schema
-    return {
-        "access_token": access_token,
-        "token_type": "bearer",
-        "client": client,
-    }
+    return ClientLoginResponse(access_token=access_token, client=client_out)
 
 
 @router.post("/setup-portal", response_model=ClientLoginResponse)
@@ -125,7 +117,7 @@ async def setup_portal_account(
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Validates an invite token, verifies client identity, sets password, 
+    Validates an invite token, verifies client identity, sets password,
     and issues a JWT to auto-login the client.
     """
     await set_rls_context(db, tenant_id=payload.tenant_id)
@@ -161,7 +153,6 @@ async def setup_portal_account(
     client.verification_token = None
     client.verification_expires_at = None
     client.last_login_at = datetime.now(timezone.utc)
-    await db.commit()
 
     access_token = create_access_token(
         subject=str(client.id),
@@ -171,10 +162,9 @@ async def setup_portal_account(
             "sub_type": "client",
         },
     )
-    
-    # FastAPI will strictly serialize 'client' using the fixed ClientOut schema
-    return {
-        "access_token": access_token,
-        "token_type": "bearer",
-        "client": client,
-    }
+
+    # ✅ Serialize BEFORE commit (see login).
+    client_out = ClientOut.model_validate(client)
+    await db.commit()
+
+    return ClientLoginResponse(access_token=access_token, client=client_out)
