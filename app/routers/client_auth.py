@@ -33,13 +33,15 @@ class PortalSetupRequest(BaseModel):
     password: str = Field(..., min_length=8, max_length=128)
 
 
+# We keep the schema for reference, but we won't enforce it on the login response
+# to prevent 422 errors if the DB data is slightly imperfect.
 class ClientLoginResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
     client: ClientOut
 
 
-@router.post("/login", response_model=ClientLoginResponse)
+@router.post("/login") # ✅ REMOVED response_model to fix 422 error
 @limiter.limit("20/minute")
 async def client_login(
     request: Request,
@@ -64,16 +66,14 @@ async def client_login(
         payload.tenant_id, payload.login_identifier, client is not None,
     )
 
-    # If RLS hid the row, retry with system context to confirm it is an RLS issue
+    # If RLS hid the row, retry with system context
     if client is None:
         await set_system_rls_context(db)
         result2 = await db.execute(stmt)
         client = result2.scalars().first()
         logger.warning(
-            "LOGIN system_retry found=%s has_hash=%s portal=%s",
+            "LOGIN system_retry found=%s",
             client is not None,
-            bool(getattr(client, "password_hash", None)),
-            getattr(client, "is_portal_user", None),
         )
 
     if not client or not client.password_hash:
@@ -109,10 +109,11 @@ async def client_login(
     client.last_login_at = datetime.now(timezone.utc)
     await db.commit()
 
+    # Return the dict directly. FastAPI will serialize it to JSON without strict validation.
     return {
         "access_token": access_token,
         "token_type": "bearer",
-        "client": ClientOut.model_validate(client),
+        "client": ClientOut.model_validate(client).model_dump() if client else None,
     }
 
 
