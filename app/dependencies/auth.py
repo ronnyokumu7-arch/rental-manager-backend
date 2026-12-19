@@ -174,25 +174,34 @@ async def _authenticate_client(
             headers=_WWW,
         )
 
-    # 4. Extract client ID from 'sub' claim
+    # 4. Extract client ID and tenant ID from claims
     client_id = payload.get("sub")
-    if client_id is None:
+    token_tenant_id = payload.get("tenant_id")
+    if client_id is None or token_tenant_id is None:
         raise AuthenticationError(
             message="Your session has expired. Please log in again.",
             headers=_WWW,
         )
 
-    # 5. Convert to integer safely
+    # 5. Convert to integers safely
     try:
         client_id_int = int(client_id)
+        tenant_id_int = int(token_tenant_id)
     except (TypeError, ValueError):
         raise AuthenticationError(
             message="Your session has expired. Please log in again.",
             headers=_WWW,
         )
 
-    # 6. Fetch client from database
-    result = await db.execute(select(Client).where(Client.id == client_id_int))
+    # 6. ✅ Set RLS context BEFORE querying, scoped to the token's tenant,
+    #    then fetch the client (also filtered by tenant for defense in depth).
+    await set_rls_context(db, tenant_id=tenant_id_int)
+    result = await db.execute(
+        select(Client).where(
+            Client.id == client_id_int,
+            Client.tenant_id == tenant_id_int,
+        )
+    )
     client = result.scalar_one_or_none()
 
     # 7. ✅ CRITICAL: Validate client state
@@ -221,9 +230,6 @@ async def _authenticate_client(
             title="Access Denied",
             message="Portal access is not enabled for this account.",
         )
-
-    # 8. Set RLS context for the client session
-    await set_rls_context(db, tenant_id=client.tenant_id, client_id=client.id)
 
     return client
 
