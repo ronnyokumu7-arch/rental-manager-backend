@@ -2,21 +2,27 @@
 ✅ CLIENT CRUD — identity engine + risk flags + tenant-scoped caching.
 ✅ PORTAL AUTH: Password hashing for client portal users.
 ✅ DRIVER LINKING: Endpoints to link/unlink unified drivers to clients.
+✅ PORTAL INVITE: Generate secure setup links for existing clients.
 
 ✅ ERROR SYSTEM: typed AppException subclasses (app.core.errors).
 """
 import logging
-from datetime import datetime, timezone
+import secrets
+from datetime import datetime, timedelta, timezone
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Query, Request, status
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.errors import BadRequestError, ConflictError, NotFoundError
 from app.db.database import get_db
 from app.core.limiter import limiter
-from app.dependencies.auth import get_current_user
+from app.core.security import hash_password, verify_password
+from app.dependencies.auth import get_current_user, get_current_client
 from app.dependencies.subscription import require_active_subscription
 from app.dependencies.commission_lock import require_not_commission_locked
 from app.dependencies.tenant import TenantScope, get_tenant_scope, require_mutation_tenant_scope
@@ -36,19 +42,8 @@ from app.services.storage import delete_file
 from app.services.notification_triggers import NotificationTriggers
 from ._helpers import get_authorized_client_async
 
-# ✅ SECURITY: Import your password hashing utility. 
-# If you use passlib/bcrypt, ensure this matches your project's security module.
-# Example: from app.core.security import hash_password
-try:
-    from app.core.security import hash_password
-except ImportError:
-    # Fallback if module doesn't exist yet (replace with your actual hasher)
-    import bcrypt
-    def hash_password(pw: str) -> str:
-        return bcrypt.hashpw(pw.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
-
+settings = get_settings()
 router = APIRouter()
-
 logger = logging.getLogger(__name__)
 
 ACTIVE_BLOCKING_STATUSES = [
@@ -57,6 +52,22 @@ ACTIVE_BLOCKING_STATUSES = [
     BookingStatus.active,
 ]
 
+
+# ─── Schemas ─────────────────────────────────────────────────────────────────
+
+class ClientPasswordUpdate(BaseModel):
+    """Schema for client self-service password change."""
+    current_password: str
+    new_password: str = Field(..., min_length=8, max_length=128)
+
+
+class PortalInviteRequest(BaseModel):
+    """Schema for staff to invite a client to the portal."""
+    client_id: int
+    channel: Literal["sms", "email"] = "sms"
+
+
+# ─── Helpers ─────────────────────────────────────────────────────────────────
 
 def _conflict_error(conflicts, title: str = "Duplicate Client Details") -> ConflictError:
     messages = [c.message for c in conflicts]
@@ -135,7 +146,6 @@ async def create_client(
     client_data = client.model_dump(exclude={"driver", "password"})
     client_data["full_name"] = _concat_full_name(client.first_name, client.last_name)
 
-    # ✅ PORTAL AUTH: Hash password if portal user
     if client.is_portal_user and client.password:
         client_data["password_hash"] = hash_password(client.password)
     else:
@@ -179,8 +189,84 @@ async def create_client(
 
 
 # ---------------------------------------------------------------------------
-# READ
+# READ & SELF-SERVICE
 # ---------------------------------------------------------------------------
+
+@router.get("/me", response_model=ClientOut)
+@limiter.limit("60/minute")
+async def get_current_client_profile(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_client: Client = Depends(get_current_client),
+):
+    """Returns the full profile of the currently authenticated client."""
+    return current_client
+
+
+@router.patch("/me/password", status_code=status.HTTP_200_OK)
+@limiter.limit("10/minute")
+async def change_client_password(
+    request: Request,
+    payload: ClientPasswordUpdate,
+    db: AsyncSession = Depends(get_db),
+    current_client: Client = Depends(get_current_client),
+):
+    """Allows a logged-in client to change their own password."""
+    if not current_client.password_hash or not verify_password(payload.current_password, current_client.password_hash):
+        raise BadRequestError(
+            title="Invalid Current Password",
+            message="The current password you entered is incorrect.",
+        )
+
+    current_client.password_hash = hash_password(payload.new_password)
+    await db.commit()
+    
+    return {"type": "success", "title": "Password Updated", "message": "Your password has been changed successfully."}
+
+
+# ✅ NEW: Portal Invite Endpoint
+@router.post("/invite-portal", status_code=status.HTTP_200_OK)
+@limiter.limit("20/minute")
+async def invite_client_to_portal(
+    request: Request,
+    payload: PortalInviteRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_active_subscription),
+):
+    """
+    Generate a secure setup link for an existing client.
+    The link contains a short-lived token that lets the client set their password.
+    Token is valid for 48 hours.
+    """
+    client = await get_authorized_client_async(payload.client_id, current_user, db)
+
+    if client.is_portal_user:
+        raise BadRequestError(
+            title="Already Invited",
+            message="This client has already been invited to the portal.",
+        )
+
+    # Generate a secure setup token (valid for 48 hours)
+    setup_token = secrets.token_urlsafe(32)
+    client.verification_token = setup_token
+    client.verification_expires_at = datetime.now(timezone.utc) + timedelta(hours=48)
+    await db.commit()
+
+    # Build the setup URL
+    frontend_url = getattr(settings, "FRONTEND_URL", "http://localhost:3000")
+    setup_url = f"{frontend_url}/portal/setup?token={setup_token}&client_id={client.id}"
+
+    # TODO: Trigger SMS/Email via your notification service
+    # await NotificationTriggers.send_portal_invite(client, setup_url, payload.channel)
+
+    return {
+        "type": "success",
+        "title": "Invite Generated",
+        "message": f"Setup link generated for {client.full_name}. Link expires in 48 hours.",
+        "setup_url": setup_url,
+        "channel": payload.channel,
+    }
+
 
 @router.get("/", response_model=PaginatedResponse[ClientOut])
 @limiter.limit("60/minute")
@@ -258,14 +344,12 @@ async def update_client(
     client = await get_authorized_client_async(client_id, current_user, db)
     update_data = updates.model_dump(exclude_unset=True, exclude={"driver", "password"})
 
-    # ✅ PORTAL AUTH: Handle password update
     raw_update = updates.model_dump(exclude_unset=True)
     if "password" in raw_update:
         if updates.password:
             update_data["password_hash"] = hash_password(updates.password)
             update_data["is_portal_user"] = True
         else:
-            # Clear password if empty string sent
             update_data["password_hash"] = None
             update_data["is_portal_user"] = False
 
@@ -354,11 +438,10 @@ async def update_client(
 @limiter.limit("20/minute")
 async def link_driver_to_client(
     request: Request, client_id: int,
-    payload: dict,  # Expects {"driver_id": int}
+    payload: dict,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_active_subscription),
 ):
-    """Link an existing unified driver to this client as a 'client' driver."""
     client = await get_authorized_client_async(client_id, current_user, db)
     
     driver_id = payload.get("driver_id")
@@ -372,11 +455,8 @@ async def link_driver_to_client(
     if not driver:
         raise NotFoundError(title="Driver Not Found", message="Driver not found in your tenant")
 
-    # ✅ Update driver to be a client driver
     driver.client_id = client.id
     driver.employment_type = DriverEmploymentType.client.value
-    
-    # ✅ Update client arrangement
     client.driving_arrangement = "own_driver"
 
     await db.commit()
@@ -390,11 +470,10 @@ async def link_driver_to_client(
 @limiter.limit("20/minute")
 async def unlink_driver_from_client(
     request: Request, client_id: int,
-    payload: dict,  # Expects {"driver_id": int}
+    payload: dict,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_active_subscription),
 ):
-    """Unlink a driver from this client. Driver reverts to 'contracted' or unassigned."""
     client = await get_authorized_client_async(client_id, current_user, db)
     
     driver_id = payload.get("driver_id")
@@ -412,7 +491,6 @@ async def unlink_driver_from_client(
     if not driver:
         raise NotFoundError(title="Driver Not Linked", message="This driver is not linked to this client")
 
-    # ✅ Unlink driver
     driver.client_id = None
     driver.employment_type = DriverEmploymentType.contracted.value
 
