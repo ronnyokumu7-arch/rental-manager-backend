@@ -149,7 +149,7 @@ async def setup_portal_account(
         )
 
     # 4. Set Password and Activate Portal
-    client.password_hash = hash_password(payload.password)
+    client.password_hash = get_password_hash(payload.password)
     client.is_portal_user = True
     client.verification_token = None  # Invalidate single-use token
     client.verification_expires_at = None
