@@ -21,7 +21,7 @@ from app.core.config import get_settings
 from app.core.errors import BadRequestError, ConflictError, NotFoundError
 from app.db.database import get_db
 from app.core.limiter import limiter
-from app.core.security import hash_password, verify_password
+from app.core.security import get_password_hash, verify_password
 from app.dependencies.auth import get_current_user, get_current_client
 from app.dependencies.subscription import require_active_subscription
 from app.dependencies.commission_lock import require_not_commission_locked
