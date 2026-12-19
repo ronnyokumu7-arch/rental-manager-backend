@@ -1,13 +1,9 @@
 """
 ✅ CLIENT CRUD — identity engine + risk flags + tenant-scoped caching.
+✅ PORTAL AUTH: Password hashing for client portal users.
+✅ DRIVER LINKING: Endpoints to link/unlink unified drivers to clients.
 
 ✅ ERROR SYSTEM: typed AppException subclasses (app.core.errors).
-✅ UPGRADE:
-  - Name split: full_name concatenated server-side from first/last.
-  - Driving arrangement: self_drive enforces DL data; own_driver stores
-    the personal driver INLINE on the client record (client-owned pack).
-  - Identity engine now covers cross-entity (client ↔ driver) collisions.
-  - FIXED RUNTIME BUG: BookingStatus.ongoing doesn't exist (AttributeError → 500).
 """
 import logging
 from datetime import datetime, timezone
@@ -17,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.errors import BadRequestError, ConflictError
+from app.core.errors import BadRequestError, ConflictError, NotFoundError
 from app.db.database import get_db
 from app.core.limiter import limiter
 from app.dependencies.auth import get_current_user
@@ -26,6 +22,7 @@ from app.dependencies.commission_lock import require_not_commission_locked
 from app.dependencies.tenant import TenantScope, get_tenant_scope, require_mutation_tenant_scope
 from app.models.users import User
 from app.models.clients import Client
+from app.models.drivers import Driver, DriverEmploymentType
 from app.models.bookings import Booking, BookingStatus
 from app.schemas.client import ClientCreate, ClientOut, ClientUpdate, ClientDriverBlock
 from app.schemas.pagination import PaginatedResponse, paginate_items, paginate_cached_items
@@ -35,17 +32,25 @@ from app.services.client_identity import (
     compute_risk_flags,
 )
 from app.services.client_tasks import ClientTaskService
-from app.services.storage import delete_file  # ✅ for driver image cleanup
-# ✅ NEW: Import notification triggers at the top level
+from app.services.storage import delete_file
 from app.services.notification_triggers import NotificationTriggers
 from ._helpers import get_authorized_client_async
 
+# ✅ SECURITY: Import your password hashing utility. 
+# If you use passlib/bcrypt, ensure this matches your project's security module.
+# Example: from app.core.security import hash_password
+try:
+    from app.core.security import hash_password
+except ImportError:
+    # Fallback if module doesn't exist yet (replace with your actual hasher)
+    import bcrypt
+    def hash_password(pw: str) -> str:
+        return bcrypt.hashpw(pw.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
+
 router = APIRouter()
 
-# ✅ Logger for proper production error tracking (replaces bare print())
 logger = logging.getLogger(__name__)
 
-# ✅ LIVE STATUSES that block archive/delete (pending counts — quotation in flight)
 ACTIVE_BLOCKING_STATUSES = [
     BookingStatus.pending,
     BookingStatus.confirmed,
@@ -54,7 +59,6 @@ ACTIVE_BLOCKING_STATUSES = [
 
 
 def _conflict_error(conflicts, title: str = "Duplicate Client Details") -> ConflictError:
-    """Identity-engine conflicts → structured 409 (first message surfaces, all preserved)."""
     messages = [c.message for c in conflicts]
     return ConflictError(
         title=title,
@@ -68,10 +72,6 @@ def _concat_full_name(first_name: str, last_name: str) -> str:
 
 
 def _client_driver_fields(block: ClientDriverBlock) -> dict:
-    """
-    ✅ Flatten a ClientDriverBlock into the client-owned driver_* columns.
-    Called on CREATE and UPDATE — single source of truth.
-    """
     return {
         "driver_full_name": block.full_name,
         "driver_phone": block.phone,
@@ -83,7 +83,6 @@ def _client_driver_fields(block: ClientDriverBlock) -> dict:
 
 
 def _safe_delete_orphan(url: str | None, tenant_id: int) -> None:
-    """Fail-safe deletion — never raises, orphaning a file is worse than a 500."""
     if not url:
         return
     try:
@@ -93,7 +92,6 @@ def _safe_delete_orphan(url: str | None, tenant_id: int) -> None:
 
 
 async def _assert_no_live_bookings(db: AsyncSession, client_id: int, action: str) -> None:
-    """✅ FIXED: was BookingStatus.ongoing (AttributeError → 500 on every call)."""
     live_booking = (await db.execute(
         select(Booking).where(
             Booking.client_id == client_id,
@@ -120,59 +118,48 @@ async def create_client(
     current_user: User = Depends(require_not_commission_locked),
     scope: TenantScope = Depends(require_mutation_tenant_scope),
 ):
-    # ✅ IDENTITY ENGINE: hard blocks (phone/email/id slot/dl on CLIENT fields only)
     conflicts = await collect_client_identity_conflicts(
-        db,
-        scope.tenant_id,
-        phone=client.phone,
-        email=client.email,
-        id_type=client.id_type,
-        id_number=client.id_number,
+        db, scope.tenant_id,
+        phone=client.phone, email=client.email,
+        id_type=client.id_type, id_number=client.id_number,
         dl_number=client.dl_number,
     )
     if conflicts:
         raise _conflict_error(conflicts)
 
-    # ✅ RISK FLAGS: soft suspicion (F1 self-reference, F2 recycled emergency #)
     is_flagged, flag_notes = await compute_risk_flags(
-        db,
-        scope.tenant_id,
-        own_phone=client.phone,
-        next_of_kin_phone=client.next_of_kin_phone,
+        db, scope.tenant_id,
+        own_phone=client.phone, next_of_kin_phone=client.next_of_kin_phone,
     )
 
-    client_data = client.model_dump(exclude={"driver"})
+    client_data = client.model_dump(exclude={"driver", "password"})
     client_data["full_name"] = _concat_full_name(client.first_name, client.last_name)
 
+    # ✅ PORTAL AUTH: Hash password if portal user
+    if client.is_portal_user and client.password:
+        client_data["password_hash"] = hash_password(client.password)
+    else:
+        client_data["is_portal_user"] = False
+
     db_client = Client(
-        **client_data,
-        tenant_id=scope.tenant_id,
-        is_flagged=is_flagged,
-        flag_notes=flag_notes,
+        **client_data, tenant_id=scope.tenant_id,
+        is_flagged=is_flagged, flag_notes=flag_notes,
     )
 
-    # ✅ PERSONAL DRIVER: stored INLINE on the client row (own_driver only)
     if client.driving_arrangement == "own_driver" and client.driver:
         for field, value in _client_driver_fields(client.driver).items():
             setattr(db_client, field, value)
 
     db.add(db_client)
-    
-    # ✅ CRITICAL FIX: Flush to generate db_client.id BEFORE firing the notification trigger.
-    # Without this, client_id is None and action_url becomes /dashboard/clients/None.
     await db.flush()
 
-    # ✅ Fire trigger BEFORE commit so it's part of the same atomic transaction.
     try:
         await NotificationTriggers.on_client_created(
-            db=db,
-            tenant_id=db_client.tenant_id,
+            db=db, tenant_id=db_client.tenant_id,
             target_user_id=current_user.id,
-            client_name=db_client.full_name,
-            client_id=db_client.id,  # ✅ Now guaranteed to be an integer
+            client_name=db_client.full_name, client_id=db_client.id,
         )
     except Exception as e:
-        # ✅ FIX: Use logger.exception to capture full traceback in production
         logger.exception("Failed to trigger client creation notification")
 
     try:
@@ -182,19 +169,17 @@ async def create_client(
         await db.rollback()
         raise ConflictError(
             title="Client Already Exists",
-            message="A client with these details already exists. Check the existing record before adding another client.",
+            message="A client with these details already exists.",
         )
 
     await ClientTaskService.on_client_created(db, db_client, db_client.tenant_id)
-
-    # ✅ Invalidate cache
     await invalidate_client_cache(db_client.tenant_id)
 
     return db_client
 
 
 # ---------------------------------------------------------------------------
-# READ (Tenant-Scoped Caching)
+# READ
 # ---------------------------------------------------------------------------
 
 @router.get("/", response_model=PaginatedResponse[ClientOut])
@@ -207,15 +192,10 @@ async def list_clients(
     current_user: User = Depends(require_active_subscription),
     scope: TenantScope = Depends(get_tenant_scope),
 ):
-    """
-    ✅ SECURITY: Manual tenant-scoped caching.
-    """
-    # Check cache first
     cached = await get_cached_client_list(scope.tenant_id, archived=False)
     if cached is not None:
         return paginate_cached_items(cached, page=page, page_size=page_size)
 
-    # Cache miss: fetch from DB
     stmt = select(Client).where(Client.is_archived == False)
     if scope.tenant_id is not None:
         stmt = stmt.where(Client.tenant_id == scope.tenant_id)
@@ -223,8 +203,6 @@ async def list_clients(
 
     result = await db.execute(stmt)
     clients = result.scalars().all()
-
-    # Write to cache (5-minute TTL)
     await set_cached_client_list(scope.tenant_id, archived=False, clients=clients)
 
     return paginate_items(clients, total=len(clients), page=page, page_size=page_size)
@@ -240,15 +218,10 @@ async def list_archived_clients(
     current_user: User = Depends(require_active_subscription),
     scope: TenantScope = Depends(get_tenant_scope),
 ):
-    """
-    ✅ SECURITY: Manual tenant-scoped caching.
-    """
-    # Check cache first
     cached = await get_cached_client_list(scope.tenant_id, archived=True)
     if cached is not None:
         return paginate_cached_items(cached, page=page, page_size=page_size)
 
-    # Cache miss: fetch from DB
     stmt = select(Client).where(Client.is_archived == True)
     if scope.tenant_id is not None:
         stmt = stmt.where(Client.tenant_id == scope.tenant_id)
@@ -256,8 +229,6 @@ async def list_archived_clients(
 
     result = await db.execute(stmt)
     clients = result.scalars().all()
-
-    # Write to cache
     await set_cached_client_list(scope.tenant_id, archived=True, clients=clients)
 
     return paginate_items(clients, total=len(clients), page=page, page_size=page_size)
@@ -266,8 +237,7 @@ async def list_archived_clients(
 @router.get("/{client_id}", response_model=ClientOut)
 @limiter.limit("60/minute")
 async def get_client(
-    request: Request,
-    client_id: int,
+    request: Request, client_id: int,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_active_subscription),
 ):
@@ -281,17 +251,24 @@ async def get_client(
 @router.patch("/{client_id}", response_model=ClientOut)
 @limiter.limit("30/minute")
 async def update_client(
-    request: Request,
-    client_id: int,
-    updates: ClientUpdate,
+    request: Request, client_id: int, updates: ClientUpdate,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_active_subscription),
 ):
     client = await get_authorized_client_async(client_id, current_user, db)
-    update_data = updates.model_dump(exclude_unset=True, exclude={"driver"})
+    update_data = updates.model_dump(exclude_unset=True, exclude={"driver", "password"})
 
-    # ✅ NAME SPLIT: if either name part changes, recompute full_name from the
-    # merged state (legacy rows with NULL parts fall back to existing parts).
+    # ✅ PORTAL AUTH: Handle password update
+    raw_update = updates.model_dump(exclude_unset=True)
+    if "password" in raw_update:
+        if updates.password:
+            update_data["password_hash"] = hash_password(updates.password)
+            update_data["is_portal_user"] = True
+        else:
+            # Clear password if empty string sent
+            update_data["password_hash"] = None
+            update_data["is_portal_user"] = False
+
     if {"first_name", "last_name"} & update_data.keys():
         merged_first = update_data.get("first_name", client.first_name) or ""
         merged_last = update_data.get("last_name", client.last_name) or ""
@@ -300,8 +277,6 @@ async def update_client(
             update_data["full_name"] = concatenated
         update_data.pop("full_name", None) if not concatenated else None
 
-    # ✅ Build the FINAL values (existing merged with updates) so we can
-    # check identity uniqueness against the post-update state, excluding self.
     final_phone = update_data.get("phone", client.phone)
     final_email = update_data.get("email", client.email)
     final_id_type = update_data.get("id_type", client.id_type)
@@ -309,39 +284,28 @@ async def update_client(
     final_dl_number = update_data.get("dl_number", client.dl_number)
     final_next_of_kin_phone = update_data.get("next_of_kin_phone", client.next_of_kin_phone)
 
-    # ✅ IDENTITY ENGINE: only run if any identity field is being touched
     identity_keys = {"phone", "email", "id_type", "id_number", "dl_number"}
     if identity_keys & update_data.keys():
         conflicts = await collect_client_identity_conflicts(
-            db,
-            client.tenant_id,
-            phone=final_phone,
-            email=final_email,
-            id_type=final_id_type,
-            id_number=final_id_number,
-            dl_number=final_dl_number,
-            exclude_client_id=client.id,
+            db, client.tenant_id,
+            phone=final_phone, email=final_email,
+            id_type=final_id_type, id_number=final_id_number,
+            dl_number=final_dl_number, exclude_client_id=client.id,
         )
         if conflicts:
             raise _conflict_error(conflicts)
 
-    # ✅ OWN DRIVER: apply nested driver block into inline client_* columns.
-    #    Only when the arrangement remains own_driver.
     next_arrangement = update_data.get("driving_arrangement", client.driving_arrangement)
     if updates.driver is not None and next_arrangement == "own_driver":
-        # ✅ Capture the old identity BEFORE overwriting so we can detect
-        #    a driver swap and clear stale driver document images.
         old_driver_id = client.driver_id_number
         old_driver_dl = client.driver_dl_number
 
         for field, value in _client_driver_fields(updates.driver).items():
             setattr(client, field, value)
 
-        # ✅ If the driver's ID or DL changed, the previously uploaded photos
-        #    belong to the OLD driver — clear them and delete from storage.
         driver_identity_changed = (
-            updates.driver.id_number != old_driver_id
-            or updates.driver.dl_number != old_driver_dl
+            updates.driver.id_number != old_driver_id or
+            updates.driver.dl_number != old_driver_dl
         )
         if driver_identity_changed:
             for slot in ("driver_id_image_front", "driver_dl_image_front"):
@@ -349,34 +313,23 @@ async def update_client(
                 setattr(client, slot, None)
                 _safe_delete_orphan(old_url, client.tenant_id)
 
-    # ✅ If arrangement is being changed away from own_driver, clear the driver
-    #    block AND its document slots.
-    if (
-        "driving_arrangement" in update_data
-        and update_data["driving_arrangement"] != "own_driver"
-    ):
-        # Clear identity columns
+    if "driving_arrangement" in update_data and update_data["driving_arrangement"] != "own_driver":
         for field in _client_driver_fields(ClientDriverBlock(
             full_name="x", phone="0000000", id_number="x", dl_number="x"
         )).keys():
             setattr(client, field, None)
-        # Clear and delete driver document images
         for slot in ("driver_id_image_front", "driver_dl_image_front"):
             old_url = getattr(client, slot)
             setattr(client, slot, None)
             _safe_delete_orphan(old_url, client.tenant_id)
 
-    # Apply updates
     for field, value in update_data.items():
         setattr(client, field, value)
 
-    # ✅ RECOMPUTE FLAGS if emergency contact or phone changed
     if {"phone", "next_of_kin_phone"} & update_data.keys():
         is_flagged, flag_notes = await compute_risk_flags(
-            db,
-            client.tenant_id,
-            own_phone=final_phone,
-            next_of_kin_phone=final_next_of_kin_phone,
+            db, client.tenant_id,
+            own_phone=final_phone, next_of_kin_phone=final_next_of_kin_phone,
             exclude_client_id=client.id,
         )
         client.is_flagged = is_flagged
@@ -387,14 +340,86 @@ async def update_client(
         await db.refresh(client)
     except IntegrityError:
         await db.rollback()
-        raise ConflictError(
-            title="Client Already Exists",
-            message="A client with these details already exists. Check the existing record before updating this client.",
-        )
+        raise ConflictError(title="Client Already Exists", message="A client with these details already exists.")
 
-    # ✅ Invalidate cache
     await invalidate_client_cache(client.tenant_id)
+    return client
 
+
+# ---------------------------------------------------------------------------
+# DRIVER LINKING (Unified Model)
+# ---------------------------------------------------------------------------
+
+@router.post("/{client_id}/link-driver", response_model=ClientOut)
+@limiter.limit("20/minute")
+async def link_driver_to_client(
+    request: Request, client_id: int,
+    payload: dict,  # Expects {"driver_id": int}
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_active_subscription),
+):
+    """Link an existing unified driver to this client as a 'client' driver."""
+    client = await get_authorized_client_async(client_id, current_user, db)
+    
+    driver_id = payload.get("driver_id")
+    if not driver_id:
+        raise BadRequestError(title="Missing driver_id", message="driver_id is required in payload")
+
+    driver = (await db.execute(
+        select(Driver).where(Driver.id == driver_id, Driver.tenant_id == client.tenant_id)
+    )).scalars().first()
+
+    if not driver:
+        raise NotFoundError(title="Driver Not Found", message="Driver not found in your tenant")
+
+    # ✅ Update driver to be a client driver
+    driver.client_id = client.id
+    driver.employment_type = DriverEmploymentType.client.value
+    
+    # ✅ Update client arrangement
+    client.driving_arrangement = "own_driver"
+
+    await db.commit()
+    await db.refresh(client)
+    await invalidate_client_cache(client.tenant_id)
+    
+    return client
+
+
+@router.post("/{client_id}/unlink-driver", response_model=ClientOut)
+@limiter.limit("20/minute")
+async def unlink_driver_from_client(
+    request: Request, client_id: int,
+    payload: dict,  # Expects {"driver_id": int}
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_active_subscription),
+):
+    """Unlink a driver from this client. Driver reverts to 'contracted' or unassigned."""
+    client = await get_authorized_client_async(client_id, current_user, db)
+    
+    driver_id = payload.get("driver_id")
+    if not driver_id:
+        raise BadRequestError(title="Missing driver_id", message="driver_id is required in payload")
+
+    driver = (await db.execute(
+        select(Driver).where(
+            Driver.id == driver_id, 
+            Driver.tenant_id == client.tenant_id,
+            Driver.client_id == client.id
+        )
+    )).scalars().first()
+
+    if not driver:
+        raise NotFoundError(title="Driver Not Linked", message="This driver is not linked to this client")
+
+    # ✅ Unlink driver
+    driver.client_id = None
+    driver.employment_type = DriverEmploymentType.contracted.value
+
+    await db.commit()
+    await db.refresh(client)
+    await invalidate_client_cache(client.tenant_id)
+    
     return client
 
 
@@ -405,77 +430,54 @@ async def update_client(
 @router.post("/{client_id}/archive", response_model=ClientOut)
 @limiter.limit("10/minute")
 async def archive_client(
-    request: Request,
-    client_id: int,
+    request: Request, client_id: int,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_active_subscription),
 ):
     client = await get_authorized_client_async(client_id, current_user, db)
-
     if client.is_archived:
-        raise BadRequestError(
-            title="Already Archived",
-            message="This client is already archived.",
-        )
+        raise BadRequestError(title="Already Archived", message="This client is already archived.")
 
-    # ✅ Check for live bookings (FIXED: was BookingStatus.ongoing → AttributeError)
     await _assert_no_live_bookings(db, client.id, "archiving")
 
     client.is_archived = True
     client.archived_at = datetime.now(timezone.utc)
     await db.commit()
     await db.refresh(client)
-
-    # ✅ Invalidate cache
     await invalidate_client_cache(client.tenant_id)
-
     return client
 
 
 @router.post("/{client_id}/restore", response_model=ClientOut)
 @limiter.limit("10/minute")
 async def restore_client(
-    request: Request,
-    client_id: int,
+    request: Request, client_id: int,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_active_subscription),
 ):
     client = await get_authorized_client_async(client_id, current_user, db)
-
     if not client.is_archived:
-        raise BadRequestError(
-            title="Nothing to Restore",
-            message="This client is not archived, so there's nothing to restore.",
-        )
+        raise BadRequestError(title="Nothing to Restore", message="This client is not archived.")
 
     client.is_archived = False
     client.archived_at = None
     await db.commit()
     await db.refresh(client)
-
-    # ✅ Invalidate cache
     await invalidate_client_cache(client.tenant_id)
-
     return client
 
 
 @router.delete("/{client_id}", status_code=status.HTTP_204_NO_CONTENT)
 @limiter.limit("10/minute")
 async def delete_client(
-    request: Request,
-    client_id: int,
+    request: Request, client_id: int,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_active_subscription),
 ):
     client = await get_authorized_client_async(client_id, current_user, db)
-
     if not client.is_archived:
-        raise BadRequestError(
-            title="Archive First",
-            message="Archive this client before deleting them.",
-        )
+        raise BadRequestError(title="Archive First", message="Archive this client before deleting them.")
 
-    # ✅ Check for live bookings (FIXED: was BookingStatus.ongoing → AttributeError)
     await _assert_no_live_bookings(db, client.id, "deleting")
 
     try:
@@ -483,10 +485,6 @@ async def delete_client(
         await db.commit()
     except IntegrityError:
         await db.rollback()
-        raise BadRequestError(
-            title="Client Has History",
-            message="This client has past bookings and cannot be deleted. Keep the record archived instead.",
-        )
+        raise BadRequestError(title="Client Has History", message="This client has past bookings and cannot be deleted.")
 
-    # ✅ Invalidate cache
     await invalidate_client_cache(client.tenant_id)

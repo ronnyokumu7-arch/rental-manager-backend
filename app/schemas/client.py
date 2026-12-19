@@ -92,6 +92,10 @@ class ClientBase(BaseModel):
     driving_arrangement: DrivingArrangement = "pending"
     driver: Optional[ClientDriverBlock] = None
 
+    # ✅ PORTAL AUTHENTICATION
+    is_portal_user: bool = False
+    password: Optional[str] = Field(default=None, min_length=8, max_length=128)
+
     @field_validator("first_name", "last_name")
     @classmethod
     def normalize_names(cls, v: str) -> str:
@@ -199,6 +203,10 @@ class ClientUpdate(BaseModel):
     # ✅ NEW: allow updating the client-owned driver block
     driver: Optional[ClientDriverBlock] = None
 
+    # ✅ PORTAL AUTHENTICATION
+    is_portal_user: Optional[bool] = None
+    password: Optional[str] = Field(default=None, min_length=8, max_length=128)
+
     @field_validator("first_name", "last_name", "full_name")
     @classmethod
     def normalize_names(cls, v: Optional[str]) -> Optional[str]:
@@ -298,6 +306,10 @@ class ClientOut(BaseModel):
     # ✅ RISK FLAGS (read-only; set by the backend identity engine)
     is_flagged: bool = False
     flag_notes: Optional[str] = None
+
+    # ✅ PORTAL AUTHENTICATION (read-only)
+    is_portal_user: bool = False
+    last_login_at: Optional[datetime] = None
 
     is_archived: bool = False
     archived_at: Optional[datetime] = None

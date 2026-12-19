@@ -33,6 +33,7 @@ from app.routers import (
     airport_transfer,
     auth,
     bookings,
+    client_auth,  # ✅ NEW: Client Portal Authentication
     client_invites,
     clients,
     client_vetting,
@@ -199,6 +200,7 @@ routers = [
     users,
     client_invites,
     clients,
+    client_auth,  # ✅ NEW: Client Portal Authentication
     client_vetting,
     commission,
     vehicles,

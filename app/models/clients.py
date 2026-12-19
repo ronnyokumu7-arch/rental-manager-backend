@@ -126,6 +126,12 @@ class Client(Base, AuditMixin):
     # Lifecycle & Metadata
     is_archived = Column(Boolean, nullable=False, default=False, server_default="false")
     archived_at = Column(DateTime(timezone=True), nullable=True)
+
+    # ✅ PORTAL AUTHENTICATION (New)
+    # Nullable to support legacy clients who haven't been invited to the portal yet.
+    password_hash = Column(String(255), nullable=True)
+    is_portal_user = Column(Boolean, nullable=False, default=False, server_default="false")
+    last_login_at = Column(DateTime(timezone=True), nullable=True)
     
     # Relationships
     tenant = relationship("Tenant", back_populates="clients")
