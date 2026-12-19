@@ -61,12 +61,13 @@ async def create_task(
         **task_data,
         tenant_id=current_user.tenant_id,
         is_system_generated=False,  # Manual tasks are never system generated
-        created_by=current_user.id
+        created_by=current_user.id,
+        # ✅ Status is the lifecycle field — every new task starts as pending.
+        # Assignment is tracked by user_id (nullable); an unassigned task is
+        # simply pending + user_id=null, never status="unassigned".
+        status=TaskStatus.pending,
     )
     
-    if not db_task.user_id:
-        db_task.status = TaskStatus.unassigned
-        
     db.add(db_task)
     await db.commit()
     await db.refresh(db_task)
