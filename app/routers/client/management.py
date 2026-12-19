@@ -256,7 +256,7 @@ async def invite_client_to_portal(
 
     # Build the setup URL
     frontend_url = getattr(settings, "FRONTEND_URL", "http://localhost:3000")
-    setup_url = f"{frontend_url}/portal/setup?token={setup_token}&client_id={client.id}&tenant_id={client.tenant_id}"
+    setup_url = f"{frontend_url}/portal-setup?token={setup_token}&client_id={client.id}&tenant_id={client.tenant_id}"
 
     # TODO: Trigger SMS/Email via your notification service
     # await NotificationTriggers.send_portal_invite(client, setup_url, payload.channel)
