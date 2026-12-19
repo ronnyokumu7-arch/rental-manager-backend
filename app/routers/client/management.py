@@ -147,7 +147,8 @@ async def create_client(
     client_data["full_name"] = _concat_full_name(client.first_name, client.last_name)
 
     if client.is_portal_user and client.password:
-        client_data["password_hash"] = hash_password(client.password)
+        # ✅ FIXED: Use get_password_hash instead of hash_password
+        client_data["password_hash"] = get_password_hash(client.password)
     else:
         client_data["is_portal_user"] = False
 
@@ -218,13 +219,14 @@ async def change_client_password(
             message="The current password you entered is incorrect.",
         )
 
-    current_client.password_hash = hash_password(payload.new_password)
+    # ✅ FIXED: Use get_password_hash instead of hash_password
+    current_client.password_hash = get_password_hash(payload.new_password)
     await db.commit()
     
     return {"type": "success", "title": "Password Updated", "message": "Your password has been changed successfully."}
 
 
-# ✅ NEW: Portal Invite Endpoint
+# ✅ Portal Invite Endpoint
 @router.post("/invite-portal", status_code=status.HTTP_200_OK)
 @limiter.limit("20/minute")
 async def invite_client_to_portal(
@@ -254,7 +256,7 @@ async def invite_client_to_portal(
 
     # Build the setup URL
     frontend_url = getattr(settings, "FRONTEND_URL", "http://localhost:3000")
-    setup_url = f"{frontend_url}/portal/setup?token={setup_token}&client_id={client.id}"
+    setup_url = f"{frontend_url}/portal/setup?token={setup_token}&client_id={client.id}&tenant_id={client.tenant_id}"
 
     # TODO: Trigger SMS/Email via your notification service
     # await NotificationTriggers.send_portal_invite(client, setup_url, payload.channel)
@@ -347,7 +349,8 @@ async def update_client(
     raw_update = updates.model_dump(exclude_unset=True)
     if "password" in raw_update:
         if updates.password:
-            update_data["password_hash"] = hash_password(updates.password)
+            # ✅ FIXED: Use get_password_hash instead of hash_password
+            update_data["password_hash"] = get_password_hash(updates.password)
             update_data["is_portal_user"] = True
         else:
             update_data["password_hash"] = None

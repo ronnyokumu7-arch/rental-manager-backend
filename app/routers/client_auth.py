@@ -13,7 +13,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import create_access_token, get_password_hash, verify_password
-from app.db.database import get_db
+from app.db.database import get_db, set_rls_context
 from app.core.limiter import limiter
 from app.models.clients import Client
 from app.schemas.client import ClientOut
@@ -33,6 +33,7 @@ class PortalSetupRequest(BaseModel):
     """Payload for activating a portal account via an invite link."""
     token: str
     client_id: int
+    tenant_id: int  # ✅ Added for RLS context
     identifier: str = Field(..., description="Phone number or National ID/Passport number to verify identity")
     password: str = Field(..., min_length=8, max_length=128)
 
@@ -53,6 +54,9 @@ async def client_login(
     db: AsyncSession = Depends(get_db),
 ):
     """Authenticate a client and issue a portal JWT."""
+    # ✅ Set RLS context so the database returns rows for this tenant
+    await set_rls_context(db, tenant_id=payload.tenant_id)
+
     # 1. Find the client within the specific tenant
     stmt = select(Client).where(
         Client.tenant_id == payload.tenant_id,
@@ -118,6 +122,9 @@ async def setup_portal_account(
     Validates an invite token, verifies client identity, sets password, 
     and issues a JWT to auto-login the client.
     """
+    # ✅ Set RLS context so the database returns rows for this tenant
+    await set_rls_context(db, tenant_id=payload.tenant_id)
+
     # 1. Fetch client by ID
     result = await db.execute(select(Client).where(Client.id == payload.client_id))
     client = result.scalars().first()
