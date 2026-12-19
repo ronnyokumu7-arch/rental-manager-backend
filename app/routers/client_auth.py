@@ -33,21 +33,21 @@ class PortalSetupRequest(BaseModel):
     password: str = Field(..., min_length=8, max_length=128)
 
 
-# We keep the schema for reference, but we won't enforce it on the login response
-# to prevent 422 errors if the DB data is slightly imperfect.
 class ClientLoginResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
     client: ClientOut
 
 
-@router.post("/login") # ✅ REMOVED response_model to fix 422 error
+@router.post("/login", response_model=ClientLoginResponse)
 @limiter.limit("20/minute")
 async def client_login(
     request: Request,
     payload: ClientLoginRequest,
     db: AsyncSession = Depends(get_db),
 ):
+    """Authenticate a client and issue a portal JWT strictly scoped to their agency."""
+    
     # Try tenant-scoped read first
     await set_rls_context(db, tenant_id=payload.tenant_id)
     stmt = select(Client).where(
@@ -109,11 +109,11 @@ async def client_login(
     client.last_login_at = datetime.now(timezone.utc)
     await db.commit()
 
-    # Return the dict directly. FastAPI will serialize it to JSON without strict validation.
+    # FastAPI will strictly serialize 'client' using the fixed ClientOut schema
     return {
         "access_token": access_token,
         "token_type": "bearer",
-        "client": ClientOut.model_validate(client).model_dump() if client else None,
+        "client": client,
     }
 
 
@@ -124,6 +124,10 @@ async def setup_portal_account(
     payload: PortalSetupRequest,
     db: AsyncSession = Depends(get_db),
 ):
+    """
+    Validates an invite token, verifies client identity, sets password, 
+    and issues a JWT to auto-login the client.
+    """
     await set_rls_context(db, tenant_id=payload.tenant_id)
     result = await db.execute(select(Client).where(Client.id == payload.client_id))
     client = result.scalars().first()
@@ -167,8 +171,10 @@ async def setup_portal_account(
             "sub_type": "client",
         },
     )
+    
+    # FastAPI will strictly serialize 'client' using the fixed ClientOut schema
     return {
         "access_token": access_token,
         "token_type": "bearer",
-        "client": ClientOut.model_validate(client),
+        "client": client,
     }
