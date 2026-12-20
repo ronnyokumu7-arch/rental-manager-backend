@@ -4,9 +4,10 @@
 
 ✅ ERROR SYSTEM: typed AppException subclasses (app.core.errors).
 ✅ SECURITY: WWW-Authenticate headers preserved on every 401 (RFC 7235).
-✅ COPY: 401s here are what the frontend refresh flow intercepts; when they
-   DO surface (refresh dead), they now say "Session Expired / Log In" with a
-   login action — one voice across the whole app.
+✅ TENANT ISOLATION: staff and client tokens are NOT interchangeable.
+   - Staff dependencies reject any token with sub_type="client".
+   - Client dependencies require sub_type="client" and scope every query
+     to the tenant_id carried in the signed token.
 """
 from fastapi import Depends
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -59,6 +60,16 @@ async def _authenticate_user(
         raise AuthenticationError(
             title="Login Required",
             message="Please log in again to continue.",
+            headers=_WWW,
+        )
+
+    # 3b. ✅ CRITICAL: Client-portal tokens must NEVER authenticate as staff.
+    # A client token's 'sub' is a CLIENT id; resolving it as a USER id would
+    # impersonate whichever staff user happens to share that number.
+    if payload.get("sub_type") == "client":
+        raise AuthenticationError(
+            title="Access Denied",
+            message="This token is not valid for the staff dashboard.",
             headers=_WWW,
         )
 
@@ -174,7 +185,7 @@ async def _authenticate_client(
             headers=_WWW,
         )
 
-    # 4. Extract client ID and tenant ID from claims
+    # 4. Extract client ID and tenant ID from the signed claims
     client_id = payload.get("sub")
     token_tenant_id = payload.get("tenant_id")
     if client_id is None or token_tenant_id is None:
@@ -219,10 +230,17 @@ async def _authenticate_client(
             headers=_WWW,
         )
 
-    if client.status != ClientStatus.active:
+    # ✅ Portal is open to pending + active clients (pending clients still need
+    # to see their profile and verification status). Suspended/inactive are blocked.
+    if client.status == ClientStatus.suspended:
+        raise AuthorizationError(
+            title="Account Suspended",
+            message="Your account is suspended. Please contact the agency.",
+        )
+    if client.status == ClientStatus.inactive:
         raise AuthorizationError(
             title="Account Inactive",
-            message="Your account is not active. Please contact the agency.",
+            message="Your account is inactive. Please contact the agency.",
         )
 
     if not client.is_portal_user:

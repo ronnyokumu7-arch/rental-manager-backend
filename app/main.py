@@ -34,6 +34,7 @@ from app.routers import (
     auth,
     bookings,
     client_auth,  # ✅ NEW: Client Portal Authentication
+    client_portal,  # ✅ NEW: Client Portal self-service (bookings, etc.)
     client_invites,
     clients,
     client_vetting,
@@ -199,6 +200,7 @@ routers = [
     tenants,
     users,
     client_invites,
+    client_portal,  # ✅ NEW: must precede `clients` so /clients/me/... never hits /clients/{client_id}
     clients,
     client_auth,  # ✅ NEW: Client Portal Authentication
     client_vetting,

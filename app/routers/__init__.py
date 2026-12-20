@@ -6,6 +6,7 @@ from . import airport_transfer
 from . import bookings
 from . import clients
 from . import client_auth  # ✅ NEW: Client Portal Authentication
+from . import client_portal  # ✅ NEW: Client Portal self-service (bookings, etc.)
 from . import client_vetting
 from . import contracts
 from . import drivers
@@ -31,6 +32,7 @@ __all__ = [
     "bookings",
     "clients",
     "client_auth",  # ✅ NEW
+    "client_portal",  # ✅ NEW
     "client_vetting",
     "contracts",
     "drivers",
