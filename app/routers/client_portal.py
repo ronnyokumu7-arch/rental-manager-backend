@@ -8,31 +8,92 @@ SECURITY MODEL
     both taken from the verified token/DB row — never from request input.
   * Responses use portal-only schemas (no staff/internal fields, no driver PII).
   * "Not yours" and "doesn't exist" return the same 404 (no ID probing).
+  * Profile edits are a strict allow-list (extra fields are rejected).
 
 Mounted at /api/v1/clients/me/...
 """
+import logging
 from datetime import datetime
 from decimal import Decimal
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.core.errors import NotFoundError
+from app.core.errors import ConflictError, NotFoundError
 from app.core.limiter import limiter
 from app.db.database import get_db
 from app.dependencies.auth import get_current_client
 from app.models.bookings import Booking, BookingStatus
-from app.models.clients import Client
+from app.models.clients import Client, ClientStatus, ClientVerificationStatus, IdType
 from app.schemas.pagination import PaginatedResponse, paginate_items
+from app.services.cache import invalidate_client_cache
+from app.services.client_identity import check_identity_conflicts, compute_risk_flags
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/clients/me", tags=["client-portal"])
 
 
 # ─── PORTAL-SAFE SCHEMAS ─────────────────────────────────────────────────────
+
+class PortalClientOut(BaseModel):
+    """What a client may see about THEMSELVES. No risk flags, no review notes,
+    no licence/driver details, no document images."""
+    id: int
+    tenant_id: int
+
+    first_name: Optional[str] = None
+    last_name: Optional[str] = None
+    full_name: Optional[str] = None
+    email: Optional[EmailStr] = None
+    phone: Optional[str] = None
+
+    id_type: Optional[IdType] = None
+    id_number: Optional[str] = None
+
+    driving_arrangement: Optional[str] = None
+    status: Optional[ClientStatus] = None
+    verification_status: Optional[ClientVerificationStatus] = None
+
+    residential_address: Optional[str] = None
+    work_address: Optional[str] = None
+    next_of_kin_name: Optional[str] = None
+    next_of_kin_phone: Optional[str] = None
+    avatar_image: Optional[str] = None
+
+    is_portal_user: bool = False
+    last_login_at: Optional[datetime] = None
+    created_at: Optional[datetime] = None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class PortalProfileUpdate(BaseModel):
+    """Strict allow-list of self-editable fields.
+
+    Name, phone, ID number and driving licence are deliberately absent:
+    extra="forbid" turns any attempt to send them into a 422.
+    """
+    model_config = ConfigDict(extra="forbid")
+
+    email: Optional[EmailStr] = None
+    residential_address: Optional[str] = Field(default=None, max_length=500)
+    work_address: Optional[str] = Field(default=None, max_length=500)
+    next_of_kin_name: Optional[str] = Field(default=None, max_length=255)
+    next_of_kin_phone: Optional[str] = Field(default=None, max_length=50)
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def _blank_to_none(cls, v):
+        if isinstance(v, str):
+            v = v.strip()
+            return v or None
+        return v
+
 
 class PortalBookingDriver(BaseModel):
     """Name + phone only. No ID/licence numbers, no internal IDs."""
@@ -130,6 +191,87 @@ def _to_portal_booking(b: Booking) -> PortalBookingOut:
         driver=portal_driver,
         created_at=b.created_at,
     )
+
+
+# ─── PROFILE ─────────────────────────────────────────────────────────────────
+
+@router.get("", response_model=PortalClientOut)
+@limiter.limit("60/minute")
+async def get_my_profile(
+    request: Request,
+    current_client: Client = Depends(get_current_client),
+):
+    """The logged-in client's own profile (portal-safe fields only).
+
+    Registered before the staff `clients` router, so this replaces the
+    staff-shaped GET /clients/me that leaked internal flags.
+    """
+    return PortalClientOut.model_validate(current_client)
+
+
+@router.patch("", response_model=PortalClientOut)
+@limiter.limit("20/minute")
+async def update_my_profile(
+    request: Request,
+    payload: PortalProfileUpdate,
+    db: AsyncSession = Depends(get_db),
+    current_client: Client = Depends(get_current_client),
+):
+    """Update the fields a client is allowed to change themselves.
+
+    Anything sensitive (name, phone, ID number, licence) must be changed
+    through the agency.
+    """
+    updates = payload.model_dump(exclude_unset=True)
+    if not updates:
+        return PortalClientOut.model_validate(current_client)
+
+    # Email: unique per agency. Generic message — never confirm that another
+    # client uses a given address.
+    new_email = updates.get("email")
+    if new_email:
+        new_email = new_email.lower()
+        updates["email"] = new_email
+        if new_email != (current_client.email or "").lower():
+            conflicts = await check_identity_conflicts(
+                db,
+                current_client.tenant_id,
+                email=new_email,
+                exclude_client_id=current_client.id,
+            )
+            if conflicts:
+                raise ConflictError(
+                    title="Email Unavailable",
+                    message="This email can't be used. Try a different one, or contact your agency.",
+                )
+
+    for field, value in updates.items():
+        setattr(current_client, field, value)
+
+    # Same rule the staff update applies: next-of-kin changes re-run risk flags.
+    if "next_of_kin_phone" in updates:
+        is_flagged, flag_notes = await compute_risk_flags(
+            db,
+            current_client.tenant_id,
+            own_phone=current_client.phone,
+            next_of_kin_phone=current_client.next_of_kin_phone,
+            exclude_client_id=current_client.id,
+        )
+        current_client.is_flagged = is_flagged
+        current_client.flag_notes = flag_notes
+
+    client_out = PortalClientOut.model_validate(current_client)
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise ConflictError(
+            title="Email Unavailable",
+            message="This email can't be used. Try a different one, or contact your agency.",
+        )
+
+    await invalidate_client_cache(current_client.tenant_id)
+    return client_out
 
 
 # ─── BOOKINGS (READ-ONLY) ────────────────────────────────────────────────────
