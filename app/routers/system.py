@@ -68,6 +68,14 @@ async def verify_system_access(
             import jwt
             payload = jwt.decode(token, secret_key, algorithms=[algorithm])
 
+        # Only staff access tokens may act as a super admin. Client and partner
+        # tokens carry a CLIENT/PARTNER id in "sub", never a user id.
+        if payload.get("type") != "access" or payload.get("sub_type") not in (None, "staff"):
+            raise AuthorizationError(
+                title="Invalid Token",
+                message="Invalid token or unauthorized.",
+            )
+
         user_id: str = payload.get("sub")
         if user_id is None:
             raise AuthorizationError(

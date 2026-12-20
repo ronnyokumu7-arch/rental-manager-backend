@@ -36,6 +36,15 @@ from app.models.investor_ledger import (
     InvestorLedgerStatus,
     InvestorLedgerType,
 )
+from app.partners.models import (
+    Partner,
+    PartnerLedgerEntry,
+    PartnerLedgerEntryType,
+    PartnerNotification,
+    PartnerRefreshToken,
+    PartnerTrip,
+    PartnerTripStatus,
+)
 
 __all__ = [
     "Driver",

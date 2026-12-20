@@ -64,8 +64,25 @@ async def set_rls_context(
     public_token_hash: str | None = None,
     public_user_id: int | None = None,
     public_email: str | None = None,
+    partner_id: int | None = None,
+    partner_tenant_id: int | None = None,
 ) -> None:
-    """Set transaction-local identity values consumed by PostgreSQL RLS."""
+    """Set transaction-local identity values consumed by PostgreSQL RLS.
+
+    A partner session carries ONLY ``partner_id`` and ``partner_tenant_id``.
+    It must never carry ``tenant_id``: every core table's policy matches on
+    ``app.tenant_id``, so a partner session with one would see the agency's
+    bookings and clients. That combination is refused here.
+    """
+    if partner_id is not None or partner_tenant_id is not None:
+        if partner_id is None or partner_tenant_id is None:
+            raise ValueError("A partner session needs both partner_id and partner_tenant_id.")
+        other_identity = (
+            user_id, tenant_id, public_token, public_token_hash, public_user_id, public_email,
+        )
+        if any(value is not None for value in other_identity) or is_super_admin or is_investor or is_system:
+            raise ValueError("A partner session cannot carry any staff, tenant, system or public identity.")
+
     values = {
         "app.user_id": "" if user_id is None else str(user_id),
         "app.tenant_id": "" if tenant_id is None else str(tenant_id),
@@ -76,6 +93,8 @@ async def set_rls_context(
         "app.public_token_hash": "" if public_token_hash is None else public_token_hash,
         "app.public_user_id": "" if public_user_id is None else str(public_user_id),
         "app.public_email": "" if public_email is None else public_email,
+        "app.partner_id": "" if partner_id is None else str(partner_id),
+        "app.partner_tenant_id": "" if partner_tenant_id is None else str(partner_tenant_id),
     }
     session.info["rls_context"] = values
     for setting, value in values.items():

@@ -1,0 +1,19 @@
+"""All partner portal routes, mounted once in main.py under /api/v1."""
+from fastapi import APIRouter, Depends
+
+from app.partners.auth import router as auth_router
+from app.partners.dependencies import get_current_partner
+from app.partners.models import Partner
+from app.partners.schemas import PartnerOut
+
+me_router = APIRouter(prefix="/partner", tags=["partner-portal"])
+
+
+@me_router.get("/me", response_model=PartnerOut)
+async def read_me(partner: Partner = Depends(get_current_partner)) -> Partner:
+    return partner
+
+
+router = APIRouter()
+router.include_router(auth_router)
+router.include_router(me_router)

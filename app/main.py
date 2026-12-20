@@ -69,6 +69,7 @@ from app.routers import (
 )
 
 from app.endpoints.health import router as agency_health_router
+from app.partners.router import router as partner_router
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
@@ -242,3 +243,5 @@ for router in routers:
     app.include_router(router.router, prefix="/api/v1")
 
 app.include_router(agency_health_router, prefix="/api/v1")
+# Partner portal: its own auth, its own tokens, isolated by RLS.
+app.include_router(partner_router, prefix="/api/v1")

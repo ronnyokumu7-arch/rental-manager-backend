@@ -5,7 +5,7 @@
 ✅ ERROR SYSTEM: typed AppException subclasses (app.core.errors).
 ✅ SECURITY: WWW-Authenticate headers preserved on every 401 (RFC 7235).
 ✅ TENANT ISOLATION: staff and client tokens are NOT interchangeable.
-   - Staff dependencies reject any token with sub_type="client".
+   - Staff dependencies accept only staff tokens (sub_type missing or "staff").
    - Client dependencies require sub_type="client" and scope every query
      to the tenant_id carried in the signed token.
 """
@@ -63,10 +63,11 @@ async def _authenticate_user(
             headers=_WWW,
         )
 
-    # 3b. ✅ CRITICAL: Client-portal tokens must NEVER authenticate as staff.
-    # A client token's 'sub' is a CLIENT id; resolving it as a USER id would
-    # impersonate whichever staff user happens to share that number.
-    if payload.get("sub_type") == "client":
+    # 3b. ✅ CRITICAL: Only staff tokens may authenticate as staff (allow-list).
+    # Client and partner tokens carry a CLIENT or PARTNER id in 'sub'; resolving
+    # it as a USER id would impersonate whichever staff user shares that number.
+    # Any future token kind is refused here until it is deliberately allowed.
+    if payload.get("sub_type") not in (None, "staff"):
         raise AuthenticationError(
             title="Access Denied",
             message="This token is not valid for the staff dashboard.",

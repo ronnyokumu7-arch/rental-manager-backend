@@ -20,7 +20,9 @@ class Vehicle(Base, AuditMixin):
     tenant_id = Column(Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
     
     # ✅ NEW: Investor Ownership Link
-    owner_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    owner_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)  # legacy investor owner; removed in partner cleanup
+    # The partner (vehicle owner) this car belongs to, if any.
+    partner_id = Column(Integer, ForeignKey("partners.id", ondelete="RESTRICT"), nullable=True)
     
     # Core Identity
     make = Column(String(100), nullable=False)
@@ -80,6 +82,7 @@ class Vehicle(Base, AuditMixin):
     investor_contracts = relationship("InvestorContract", back_populates="vehicle", cascade="all, delete-orphan")
     
     owner = relationship("User", foreign_keys=[owner_id])
+    partner = relationship("Partner", foreign_keys=[partner_id])
     bookings = relationship("Booking", back_populates="vehicle")
 
     # ✅ CRITICAL INDEXES & CONSTRAINTS:
@@ -91,6 +94,7 @@ class Vehicle(Base, AuditMixin):
         CheckConstraint("(supports_airport_transfer = false) OR (airport_transfer_base_rate > 0)", name="ck_vehicles_airport_transfer_base_rate_non_negative"),
         CheckConstraint("(supports_wedding_service = false) OR (wedding_base_rate > 0)", name="ck_vehicles_wedding_base_rate_non_negative"),
         Index("ix_vehicles_tenant_archived_created", "tenant_id", "is_archived", "created_at"),
+        Index("ix_vehicles_tenant_partner", "tenant_id", "partner_id"),
         Index("ix_vehicles_tenant_archived_date", "tenant_id", "is_archived", "archived_at"),
         Index("ix_vehicles_tenant_status", "tenant_id", "status"),
         Index("ix_vehicles_tenant_insurance_expiry", "tenant_id", "insurance_expiry"),
