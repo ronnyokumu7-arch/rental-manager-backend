@@ -288,7 +288,10 @@ class ClientOut(BaseModel):
         if not (self.driver_full_name and self.driver_phone
                 and self.driver_id_number and self.driver_dl_number):
             return None
-        return ClientDriverBlock(
+        # Stored data was checked when it was saved. Skip the input rules here:
+        # a licence that has since expired must not crash every page that
+        # shows this client (bookings, dashboard, clients).
+        return ClientDriverBlock.model_construct(
             full_name=self.driver_full_name,
             phone=self.driver_phone,
             id_number=self.driver_id_number,
