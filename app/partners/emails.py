@@ -89,3 +89,57 @@ async def send_partner_password_changed_email(to: str, full_name: str) -> bool:
             preview_text="Your partner password was changed.",
         ),
     )
+
+
+async def send_partner_access_link_email(
+    to: str, full_name: str, agency_name: str, raw_token: str, expires_on: str
+) -> bool:
+    """Sent when the agency issues a fresh sign-in link to an existing partner."""
+    link = partner_link("/partner/setup", email=to, token=raw_token)
+    agency = escape(agency_name)
+    body = f"""
+    <p>Dear {escape(full_name)},</p>
+    <p><strong>{agency}</strong> sent you a new link to get back into your partner account.
+       Open it to choose a new password. Your old password no longer works and all
+       your previous sessions were signed out.</p>
+    <table class="detail-table">
+        <tr><td>Sent by</td><td><strong>{agency}</strong></td></tr>
+        <tr><td>Link expires</td><td>{escape(expires_on)}</td></tr>
+    </table>
+    <p>If you didn't ask your agency for this, contact them.</p>
+    <p style="font-size: 12px; color: #A8A39E;">
+        Or copy this link into your browser:<br>
+        <span style="color: {BRAND['primary']}; word-break: break-all;">{escape(link)}</span>
+    </p>
+    """
+    return await _send(
+        to,
+        f"Your new sign-in link from {agency_name}",
+        _premium_template(
+            title="Get back into your account",
+            body=body,
+            cta_text="Choose a New Password",
+            cta_url=link,
+            preview_text=f"{agency_name} sent you a new sign-in link.",
+        ),
+    )
+
+
+async def send_partner_email_changed_email(to_old: str, full_name: str, agency_name: str, new_email: str) -> bool:
+    """Sent to the OLD address when the agency changes a partner's email."""
+    agency = escape(agency_name)
+    body = f"""
+    <p>Dear {escape(full_name)},</p>
+    <p><strong>{agency}</strong> changed the email on your Rental Garage partner account to
+       <strong>{escape(new_email)}</strong>. Future sign-in and payout emails go there.</p>
+    <p>If you didn't ask for this, contact {agency} immediately.</p>
+    """
+    return await _send(
+        to_old,
+        "Your partner account email was changed",
+        _premium_template(
+            title="Email changed",
+            body=body,
+            preview_text="The email on your partner account was changed.",
+        ),
+    )

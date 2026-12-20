@@ -190,6 +190,10 @@ async def _start_session(db: AsyncSession, request: Request, partner: Partner) -
             tenant_id=partner.tenant_id,
             partner_id=partner.id,
             token_hash=token_hash,
+            # Set here, not by the database: now() is the transaction start, which
+            # would date this session before a password change made in the same
+            # request and get it refused by _session_outdated().
+            created_at=now,
             expires_at=now + timedelta(days=settings.refresh_token_expire_days),
             user_agent=(request.headers.get("User-Agent") or "Unknown")[:500],
             ip_address=request.client.host if request.client else None,
@@ -219,6 +223,16 @@ def _account_blocked(partner: Partner) -> Optional[AuthorizationError]:
             message="Your partner account is suspended. Please contact your agency.",
         )
     return None
+
+
+def _session_outdated(partner: Partner, token: PartnerRefreshToken) -> bool:
+    """A session from before the latest password change (or reset, or a new
+    sign-in link from the agency) must not be refreshed."""
+    if not partner.password_hash:
+        return True
+    if partner.password_changed_at is None:
+        return False
+    return as_utc(token.created_at) < as_utc(partner.password_changed_at)
 
 
 _AGENCY_UNAVAILABLE = AuthorizationError(
@@ -342,6 +356,7 @@ async def refresh(
     if (
         partner is None
         or _account_blocked(partner) is not None
+        or _session_outdated(partner, chosen)
         or not await _agency_is_active(db, partner.tenant_id)
     ):
         if not chosen.revoked:

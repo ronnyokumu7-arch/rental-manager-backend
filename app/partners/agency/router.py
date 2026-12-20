@@ -1,0 +1,11 @@
+"""Agency partner management, mounted at /api/v1/partners."""
+from fastapi import APIRouter
+
+from app.partners.agency import agreements, money, partners, vehicles
+
+router = APIRouter(tags=["partners-agency"])
+# Fixed paths (/vehicles/assignable) are registered before /{partner_id}.
+router.include_router(vehicles.router)
+router.include_router(partners.router)
+router.include_router(agreements.router)
+router.include_router(money.router)

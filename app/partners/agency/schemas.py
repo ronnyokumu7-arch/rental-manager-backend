@@ -1,0 +1,214 @@
+"""Request/response shapes for agency partner management."""
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Literal, Optional
+
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+
+MAX_AMOUNT = Decimal("10000000")  # 10M per entry: a sanity bound, not a business rule
+
+PartnerAccountStatus = Literal["invited", "active", "suspended", "inactive"]
+PayoutMethod = Literal["mpesa", "bank", "cash", "other"]
+
+
+def _clean(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    value = value.strip()
+    return value or None
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+# ── Requests ─────────────────────────────────────────────────────────────────
+
+class PartnerInviteIn(_Strict):
+    full_name: str = Field(..., min_length=2, max_length=255)
+    email: EmailStr
+    phone_number: Optional[str] = Field(default=None, max_length=30)
+
+    @field_validator("email")
+    @classmethod
+    def _lower(cls, value: str) -> str:
+        return value.strip().lower()
+
+    @field_validator("full_name", "phone_number")
+    @classmethod
+    def _strip(cls, value: Optional[str]) -> Optional[str]:
+        return _clean(value)
+
+
+class PartnerUpdateIn(_Strict):
+    """Profile and payout details. Email has its own endpoint (it notifies)."""
+
+    full_name: Optional[str] = Field(default=None, min_length=2, max_length=255)
+    phone_number: Optional[str] = Field(default=None, max_length=30)
+    id_number: Optional[str] = Field(default=None, max_length=50)
+    mpesa_phone: Optional[str] = Field(default=None, max_length=50)
+    bank_name: Optional[str] = Field(default=None, max_length=100)
+    bank_account_number: Optional[str] = Field(default=None, max_length=100)
+    bank_account_name: Optional[str] = Field(default=None, max_length=100)
+
+    @field_validator("*")
+    @classmethod
+    def _strip(cls, value: Optional[str]) -> Optional[str]:
+        return _clean(value)
+
+
+class PartnerEmailChangeIn(_Strict):
+    email: EmailStr
+
+    @field_validator("email")
+    @classmethod
+    def _lower(cls, value: str) -> str:
+        return value.strip().lower()
+
+
+class ReasonIn(_Strict):
+    reason: str = Field(..., min_length=3, max_length=500)
+
+
+class AgreementActivateIn(_Strict):
+    starts_on: date
+    notes: Optional[str] = Field(default=None, max_length=2000)
+
+
+class AgreementEndIn(_Strict):
+    ended_on: date
+    reason: str = Field(..., min_length=3, max_length=500)
+
+
+class VehicleAssignIn(_Strict):
+    vehicle_id: int = Field(..., gt=0)
+    daily_rate: Decimal = Field(..., gt=0, le=MAX_AMOUNT, max_digits=10, decimal_places=2)
+
+
+class VehicleRateIn(_Strict):
+    daily_rate: Decimal = Field(..., gt=0, le=MAX_AMOUNT, max_digits=10, decimal_places=2)
+
+
+class PayoutIn(_Strict):
+    amount: Decimal = Field(..., gt=0, le=MAX_AMOUNT, max_digits=12, decimal_places=2)
+    method: PayoutMethod
+    reference: Optional[str] = Field(default=None, max_length=100)
+    note: Optional[str] = Field(default=None, max_length=500)
+    # Defaults to the current cycle. Must be the first day of one of the
+    # partner's cycles.
+    cycle_start: Optional[date] = None
+
+    @field_validator("reference", "note")
+    @classmethod
+    def _strip(cls, value: Optional[str]) -> Optional[str]:
+        return _clean(value)
+
+
+class DeductionIn(_Strict):
+    amount: Decimal = Field(..., gt=0, le=MAX_AMOUNT, max_digits=12, decimal_places=2)
+    reason: str = Field(..., min_length=3, max_length=500)
+    vehicle_id: Optional[int] = Field(default=None, gt=0)
+    cycle_start: Optional[date] = None
+
+
+# ── Responses ────────────────────────────────────────────────────────────────
+
+class AgencyPartnerOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    full_name: str
+    email: str
+    phone_number: Optional[str]
+    id_number: Optional[str]
+    mpesa_phone: Optional[str]
+    bank_name: Optional[str]
+    bank_account_number: Optional[str]
+    bank_account_name: Optional[str]
+    email_verified: bool
+    is_suspended: bool
+    suspension_reason: Optional[str]
+    last_login_at: Optional[datetime]
+    invite_expires_at: Optional[datetime]
+    created_at: datetime
+    account_status: PartnerAccountStatus
+
+
+class AgreementOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    status: Literal["active", "ended"]
+    starts_on: date
+    ended_on: Optional[date]
+    payout_day: Optional[int]
+    document_url: Optional[str]
+    notes: Optional[str]
+    end_reason: Optional[str]
+    activated_at: datetime
+    ended_at: Optional[datetime]
+
+
+class AssignedVehicleOut(BaseModel):
+    assignment_id: int
+    vehicle_id: int
+    make: str
+    model: str
+    year: int
+    plate_number: str
+    status: str
+    daily_rate: Decimal
+    assigned_at: datetime
+
+
+class CycleStatementOut(BaseModel):
+    cycle_start: date
+    cycle_end: date  # payday
+    brought_forward: Decimal
+    earned: Decimal
+    earned_days: int
+    earning_now: Decimal
+    earning_now_days: int
+    deductions: Decimal
+    payouts: Decimal
+    expected_payout: Decimal
+    trips_without_rate: list[int]
+
+
+class LedgerEntryOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    entry_type: Literal["earning", "deduction", "payout"]
+    amount: Decimal
+    currency_code: str
+    period_date: Optional[date]
+    vehicle_id: Optional[int]
+    trip_id: Optional[int]
+    day_index: Optional[int]
+    description: str
+    payout_method: Optional[str]
+    payout_reference: Optional[str]
+    reverses_entry_id: Optional[int]
+    reversed: bool = False
+    created_at: datetime
+    created_by: Optional[int]
+
+
+class PartnerListItemOut(BaseModel):
+    id: int
+    full_name: str
+    email: str
+    phone_number: Optional[str]
+    account_status: PartnerAccountStatus
+    agreement_status: Optional[Literal["active", "ended"]]
+    agreement_starts_on: Optional[date]
+    vehicle_count: int
+    created_at: datetime
+
+
+class PartnerDetailOut(BaseModel):
+    partner: AgencyPartnerOut
+    agreement: Optional[AgreementOut]
+    vehicles: list[AssignedVehicleOut]
+    statement: Optional[CycleStatementOut]

@@ -195,16 +195,140 @@ class PartnerLedgerEntry(Base, AuditMixin):
     amount = Column(Numeric(12, 2), nullable=False)
     currency_code = Column(String(3), nullable=False, default="KES", server_default="KES")
     day_index = Column(Integer, nullable=True)
+    # Earnings: the local date the 24-hour block started on.
+    # Payouts and deductions: the first day of the payout cycle they belong to.
     period_date = Column(Date, nullable=True)
     description = Column(Text, nullable=False)
 
+    # Payouts only: how the money was sent and its reference (e.g. M-Pesa code).
+    payout_method = Column(String(20), nullable=True)
+    payout_reference = Column(String(100), nullable=True)
+
+    # A correction is a new entry of the same type pointing at the entry it
+    # cancels; the pair nets to zero. Entries are never edited or deleted.
+    reverses_entry_id = Column(
+        Integer, ForeignKey("partner_ledger_entries.id", ondelete="RESTRICT"), nullable=True
+    )
+
     __table_args__ = (
         UniqueConstraint("trip_id", "day_index", name="uq_partner_ledger_trip_day"),
+        UniqueConstraint("reverses_entry_id", name="uq_partner_ledger_reverses_once"),
         CheckConstraint("amount > 0", name="ck_partner_ledger_amount_positive"),
         CheckConstraint(
-            "entry_type <> 'earning' OR (trip_id IS NOT NULL AND day_index >= 1 AND period_date IS NOT NULL)",
+            "entry_type <> 'earning' OR reverses_entry_id IS NOT NULL"
+            " OR (trip_id IS NOT NULL AND day_index >= 1 AND period_date IS NOT NULL)",
             name="ck_partner_ledger_earning_has_trip_day",
         ),
+        CheckConstraint(
+            "entry_type = 'earning' OR period_date IS NOT NULL",
+            name="ck_partner_ledger_cycle_required",
+        ),
+        CheckConstraint(
+            "reverses_entry_id IS NULL OR (trip_id IS NULL AND day_index IS NULL)",
+            name="ck_partner_ledger_reversal_has_no_trip_day",
+        ),
+        CheckConstraint(
+            "(payout_method IS NULL AND payout_reference IS NULL) OR entry_type = 'payout'",
+            name="ck_partner_ledger_payout_fields_on_payouts",
+        ),
+        CheckConstraint(
+            "payout_method IS NULL OR payout_method IN ('mpesa', 'bank', 'cash', 'other')",
+            name="ck_partner_ledger_payout_method",
+        ),
+        Index("ix_partner_ledger_partner_period", "tenant_id", "partner_id", "period_date"),
         Index("ix_partner_ledger_tenant_partner_created", "tenant_id", "partner_id", "created_at"),
         Index("ix_partner_ledger_vehicle", "vehicle_id", "created_at"),
     )
+
+
+class PartnerAgreementStatus(str, enum.Enum):
+    active = "active"
+    ended = "ended"
+
+
+class PartnerAgreement(Base, AuditMixin):
+    """The live partnership between an agency and a partner.
+
+    ``starts_on`` is the day the partnership went live. It anchors the payout
+    calendar: each payout cycle starts on that day of the month (clamped to
+    the month's last day in shorter months). ``payout_day`` lets an agency
+    choose a different payday later; when NULL the start day is used.
+    """
+
+    __tablename__ = "partner_agreements"
+
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
+    partner_id = Column(Integer, ForeignKey("partners.id", ondelete="RESTRICT"), nullable=False)
+    status = Column(
+        Enum(PartnerAgreementStatus, name="partneragreementstatus"),
+        nullable=False,
+        default=PartnerAgreementStatus.active,
+        server_default=PartnerAgreementStatus.active.value,
+    )
+    starts_on = Column(Date, nullable=False)
+    ended_on = Column(Date, nullable=True)
+    payout_day = Column(Integer, nullable=True)
+    document_url = Column(String(500), nullable=True)
+    notes = Column(Text, nullable=True)
+    end_reason = Column(String(500), nullable=True)
+    activated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    ended_at = Column(DateTime(timezone=True), nullable=True)
+    ended_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("ended_on IS NULL OR ended_on >= starts_on", name="ck_partner_agreements_end_after_start"),
+        CheckConstraint("(status = 'ended') = (ended_on IS NOT NULL)", name="ck_partner_agreements_status_matches_end"),
+        CheckConstraint("payout_day IS NULL OR payout_day BETWEEN 1 AND 31", name="ck_partner_agreements_payout_day"),
+        Index("ix_partner_agreements_tenant_partner", "tenant_id", "partner_id"),
+        Index(
+            "uq_partner_agreements_one_active",
+            "partner_id",
+            unique=True,
+            postgresql_where=text("status = 'active'"),
+        ),
+    )
+
+
+class PartnerVehicleAssignment(Base, AuditMixin):
+    """A car placed with the agency by a partner, at a daily partner rate.
+
+    Rate changes close the current row and open a new one, so the history of
+    who owned the car at which rate is never overwritten. ``vehicles.partner_id``
+    mirrors the open row for fast lookups and the vehicle RLS grant.
+    """
+
+    __tablename__ = "partner_vehicle_assignments"
+
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
+    partner_id = Column(Integer, ForeignKey("partners.id", ondelete="RESTRICT"), nullable=False)
+    vehicle_id = Column(Integer, ForeignKey("vehicles.id", ondelete="RESTRICT"), nullable=False)
+    agreement_id = Column(Integer, ForeignKey("partner_agreements.id", ondelete="RESTRICT"), nullable=False)
+    daily_rate = Column(Numeric(10, 2), nullable=False)
+    assigned_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    unassigned_at = Column(DateTime(timezone=True), nullable=True)
+    unassigned_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("daily_rate > 0", name="ck_partner_assignments_rate_positive"),
+        CheckConstraint(
+            "unassigned_at IS NULL OR unassigned_at >= assigned_at",
+            name="ck_partner_assignments_end_after_start",
+        ),
+        Index("ix_partner_assignments_tenant_partner", "tenant_id", "partner_id"),
+        Index(
+            "uq_partner_assignments_one_open_per_vehicle",
+            "vehicle_id",
+            unique=True,
+            postgresql_where=text("unassigned_at IS NULL"),
+        ),
+    )
+
+
+
+# Cross-agency guards live in the database only (migration 3c1f9a7d2b64):
+# composite foreign keys on (id, tenant_id) stop any partner row from pointing
+# at another agency's partner, car, agreement, trip or ledger entry. They are
+# not declared here because a second foreign-key path to `partners` would make
+# Vehicle.partner's join ambiguous.

@@ -16,8 +16,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ConflictError
 from app.models.bookings import Booking, BookingStatus
-from app.models.vehicles import Vehicle
-from app.partners.models import PartnerTrip, PartnerTripStatus
+from app.partners.earnings import DAILY_RATE_TYPE
+from app.partners.models import PartnerTrip, PartnerTripStatus, PartnerVehicleAssignment
 
 _TRACKED = (BookingStatus.active, BookingStatus.completed, BookingStatus.cancelled)
 
@@ -47,36 +47,28 @@ async def sync_trip(db: AsyncSession, booking: Booking) -> Optional[PartnerTrip]
         # before starting never earn and are never copied here.
         if booking.status != BookingStatus.active:
             return None
-        vehicle = (
+        # The car's open partner assignment decides who earns and at what rate.
+        assignment = (
             await db.execute(
-                select(
-                    Vehicle.id,
-                    Vehicle.partner_id,
-                    Vehicle.investor_lease_rate,
-                    Vehicle.lease_rate_type,
-                ).where(
-                    Vehicle.id == booking.vehicle_id,
-                    Vehicle.tenant_id == booking.tenant_id,
+                select(PartnerVehicleAssignment.partner_id, PartnerVehicleAssignment.daily_rate).where(
+                    PartnerVehicleAssignment.vehicle_id == booking.vehicle_id,
+                    PartnerVehicleAssignment.tenant_id == booking.tenant_id,
+                    PartnerVehicleAssignment.unassigned_at.is_(None),
                 )
             )
         ).first()
-        if vehicle is None or vehicle.partner_id is None:
+        if assignment is None:
             return None
         trip = PartnerTrip(
             tenant_id=booking.tenant_id,
-            partner_id=vehicle.partner_id,
-            vehicle_id=vehicle.id,
+            partner_id=assignment.partner_id,
+            vehicle_id=booking.vehicle_id,
             booking_id=booking.id,
             status=PartnerTripStatus.active,
             started_at=_now(),
-            # The rate the booking froze when it was created wins; otherwise the
-            # car's current partner rate.
-            rate=(
-                booking.investor_lease_rate
-                if booking.investor_lease_rate is not None
-                else vehicle.investor_lease_rate
-            ),
-            rate_type=booking.investor_lease_rate_type or vehicle.lease_rate_type,
+            # Frozen at the start: later rate changes never touch running trips.
+            rate=assignment.daily_rate,
+            rate_type=DAILY_RATE_TYPE,
         )
         db.add(trip)
     elif trip.vehicle_id != booking.vehicle_id:

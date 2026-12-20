@@ -3,7 +3,7 @@
 -- Every check raises an exception on failure; the run stops at the first one.
 --
 -- NEVER run this against production: it inserts and deletes seed rows
--- (ids 901-972). Use a throwaway database at the latest migration, e.g.:
+-- (ids 901-992). Use a throwaway database at the latest migration, e.g.:
 --   1. pg_dump "$PROD_DB_URL" --schema-only --no-owner --no-privileges -f prod_schema.sql
 --   2. load it into a scratch database owned by a NON-superuser role
 --   3. alembic stamp <production revision> && alembic upgrade head
@@ -101,6 +101,12 @@ INSERT INTO partner_trips (id, tenant_id, partner_id, vehicle_id, booking_id, st
 INSERT INTO partner_ledger_entries (id, tenant_id, partner_id, vehicle_id, trip_id, entry_type, amount, day_index, period_date, description) VALUES
     (971, 901, 931, 941, 961, 'earning', 3000, 1, current_date, 'day 1'),
     (972, 902, 932, 943, 963, 'earning', 2500, 1, current_date, 'day 1');
+INSERT INTO partner_agreements (id, tenant_id, partner_id, starts_on) VALUES
+    (981, 901, 931, current_date - 30),
+    (982, 902, 932, current_date - 10);
+INSERT INTO partner_vehicle_assignments (id, tenant_id, partner_id, vehicle_id, agreement_id, daily_rate) VALUES
+    (991, 901, 931, 941, 981, 3000),
+    (992, 902, 932, 943, 982, 2500);
 COMMIT;
 
 -- ── Partner A session (partner 931 @ agency 901) ────────────────────────────
@@ -142,6 +148,17 @@ SELECT pg_temp.expect_denied('partner cannot create notifications',
     $$INSERT INTO partner_notifications (tenant_id, partner_id, type, title, message) VALUES (901, 931, 'x', 'x', 'x')$$);
 SELECT pg_temp.expect_denied('partner cannot create partner accounts',
     $$INSERT INTO partners (tenant_id, full_name, email) VALUES (901, 'Fake', 'fake@test.invalid')$$);
+SELECT pg_temp.expect_count('partner sees own agreement only', 'SELECT 1 FROM partner_agreements', 1);
+SELECT pg_temp.expect_count('partner sees own car assignment only', 'SELECT 1 FROM partner_vehicle_assignments', 1);
+SELECT pg_temp.expect_denied('partner cannot create an agreement',
+    $$INSERT INTO partner_agreements (tenant_id, partner_id, starts_on) VALUES (901, 931, current_date)$$);
+SELECT pg_temp.expect_rows_changed('partner cannot change own agreement',
+    'UPDATE partner_agreements SET payout_day = 1', 0);
+SELECT pg_temp.expect_denied('partner cannot assign cars to themself',
+    $$INSERT INTO partner_vehicle_assignments (tenant_id, partner_id, vehicle_id, agreement_id, daily_rate)
+      VALUES (901, 931, 942, 981, 9999)$$);
+SELECT pg_temp.expect_rows_changed('partner cannot raise own rate',
+    'UPDATE partner_vehicle_assignments SET daily_rate = 99999', 0);
 ROLLBACK;
 
 -- ── Spoofed partner session: right partner id, wrong agency ────────────────
@@ -151,6 +168,8 @@ SELECT pg_temp.as_session('', '', '931', '902', 'false');
 SELECT pg_temp.expect_count('wrong-agency partner sees no ledger', 'SELECT 1 FROM partner_ledger_entries', 0);
 SELECT pg_temp.expect_count('wrong-agency partner sees no cars', 'SELECT 1 FROM vehicles', 0);
 SELECT pg_temp.expect_count('wrong-agency partner sees no account', 'SELECT 1 FROM partners', 0);
+SELECT pg_temp.expect_count('wrong-agency partner sees no agreements', 'SELECT 1 FROM partner_agreements', 0);
+SELECT pg_temp.expect_count('wrong-agency partner sees no assignments', 'SELECT 1 FROM partner_vehicle_assignments', 0);
 ROLLBACK;
 
 -- ── Partner B session (partner 932 @ agency 902) ────────────────────────────
@@ -168,6 +187,8 @@ SELECT pg_temp.as_session('', '901', '', '', 'false');
 SELECT pg_temp.expect_count('tenant-only session sees no partner trips', 'SELECT 1 FROM partner_trips', 0);
 SELECT pg_temp.expect_count('tenant-only session sees no partner money', 'SELECT 1 FROM partner_ledger_entries', 0);
 SELECT pg_temp.expect_count('tenant-only session sees no partners', 'SELECT 1 FROM partners', 0);
+SELECT pg_temp.expect_count('tenant-only session sees no agreements', 'SELECT 1 FROM partner_agreements', 0);
+SELECT pg_temp.expect_count('tenant-only session sees no partner rates', 'SELECT 1 FROM partner_vehicle_assignments', 0);
 SELECT pg_temp.expect_denied('tenant-only session cannot create trips',
     $$INSERT INTO partner_trips (tenant_id, partner_id, vehicle_id, booking_id, started_at) VALUES (901, 931, 942, 952, now())$$);
 ROLLBACK;
@@ -184,13 +205,55 @@ SELECT pg_temp.expect_rows_changed('agency can create a trip',
 SELECT pg_temp.expect_denied('agency cannot create a trip in another agency',
     $$INSERT INTO partner_trips (tenant_id, partner_id, vehicle_id, started_at) VALUES (902, 932, 943, now())$$);
 SELECT pg_temp.expect_rows_changed('agency can record a payout',
-    $$INSERT INTO partner_ledger_entries (tenant_id, partner_id, entry_type, amount, description) VALUES (901, 931, 'payout', 3000, 'payout')$$, 1);
+    $$INSERT INTO partner_ledger_entries (tenant_id, partner_id, entry_type, amount, period_date, payout_method, payout_reference, description)
+      VALUES (901, 931, 'payout', 3000, current_date - 30, 'mpesa', 'QX12AB', 'payout')$$, 1);
 SELECT pg_temp.expect_rows_changed('agency cannot edit money (append-only)',
     'UPDATE partner_ledger_entries SET amount = 1 WHERE id = 971', 0);
 SELECT pg_temp.expect_rows_changed('agency cannot delete money',
     'DELETE FROM partner_ledger_entries WHERE id = 971', 0);
 SELECT pg_temp.expect_rows_changed('agency cannot delete partner accounts',
     'DELETE FROM partners WHERE id = 931', 0);
+SELECT pg_temp.expect_count('agency sees only own agreements', 'SELECT 1 FROM partner_agreements', 1);
+SELECT pg_temp.expect_count('agency sees only own assignments', 'SELECT 1 FROM partner_vehicle_assignments', 1);
+SELECT pg_temp.expect_rows_changed('agency can assign another car',
+    $$INSERT INTO partner_vehicle_assignments (tenant_id, partner_id, vehicle_id, agreement_id, daily_rate)
+      VALUES (901, 931, 942, 981, 2000)$$, 1);
+SELECT pg_temp.expect_rows_changed('agency can close an assignment',
+    'UPDATE partner_vehicle_assignments SET unassigned_at = now() WHERE id = 991', 1);
+SELECT pg_temp.expect_rows_changed('agency cannot touch another agency assignment',
+    'UPDATE partner_vehicle_assignments SET daily_rate = 1 WHERE id = 992', 0);
+SELECT pg_temp.expect_denied('agency cannot create an agreement in another agency',
+    $$INSERT INTO partner_agreements (tenant_id, partner_id, starts_on) VALUES (902, 932, current_date)$$);
+SELECT pg_temp.expect_rows_changed('agency cannot delete agreements',
+    'DELETE FROM partner_agreements WHERE id = 981', 0);
+SELECT pg_temp.expect_rows_changed('agency cannot delete assignment history',
+    'DELETE FROM partner_vehicle_assignments WHERE id = 991', 0);
+ROLLBACK;
+
+-- ── Cross-agency links (own tenant_id passes RLS; the keys must refuse) ────
+\echo '--- Cross-agency guards'
+BEGIN;
+SELECT pg_temp.as_session('911', '901', '', '', 'false');
+SELECT pg_temp.expect_error('agency A cannot sign agency B partner',
+    $$INSERT INTO partner_agreements (tenant_id, partner_id, status, starts_on, ended_on)
+      VALUES (901, 932, 'ended', current_date - 5, current_date)$$, '23503');
+SELECT pg_temp.expect_error('agency A cannot assign agency B car',
+    $$INSERT INTO partner_vehicle_assignments (tenant_id, partner_id, vehicle_id, agreement_id, daily_rate, unassigned_at)
+      VALUES (901, 931, 943, 981, 1000, now())$$, '23503');
+SELECT pg_temp.expect_error('assignment must use the partner''s own agreement',
+    $$INSERT INTO partner_vehicle_assignments (tenant_id, partner_id, vehicle_id, agreement_id, daily_rate)
+      VALUES (901, 931, 942, 982, 1000)$$, '23503');
+SELECT pg_temp.expect_error('agency A cannot pay agency B partner',
+    $$INSERT INTO partner_ledger_entries (tenant_id, partner_id, entry_type, amount, period_date, description)
+      VALUES (901, 932, 'payout', 100, current_date, 'x')$$, '23503');
+SELECT pg_temp.expect_error('agency A cannot reverse agency B money',
+    $$INSERT INTO partner_ledger_entries (tenant_id, partner_id, entry_type, amount, reverses_entry_id, description)
+      VALUES (901, 931, 'earning', 2500, 972, 'x')$$, '23503');
+SELECT pg_temp.expect_error('agency A cannot book earnings on agency B trip',
+    $$INSERT INTO partner_ledger_entries (tenant_id, partner_id, trip_id, entry_type, amount, day_index, period_date, description)
+      VALUES (901, 931, 963, 'earning', 2500, 2, current_date, 'x')$$, '23503');
+SELECT pg_temp.expect_error('agency A cannot give a car to agency B partner',
+    'UPDATE vehicles SET partner_id = 932 WHERE id = 942', '23503');
 ROLLBACK;
 
 -- ── Data rules enforced by the database (as system) ─────────────────────────
@@ -214,11 +277,43 @@ SELECT pg_temp.expect_error('partner emails are unique across all agencies',
     $$INSERT INTO partners (tenant_id, full_name, email) VALUES (902, 'Dup', 'pa@test.invalid')$$, '23505');
 SELECT pg_temp.expect_error('a partner with money history cannot be deleted',
     'DELETE FROM partners WHERE id = 931', '23503');
+SELECT pg_temp.expect_error('one active agreement per partner',
+    $$INSERT INTO partner_agreements (tenant_id, partner_id, starts_on) VALUES (901, 931, current_date)$$, '23505');
+SELECT pg_temp.expect_error('an ended agreement needs its end date',
+    $$UPDATE partner_agreements SET status = 'ended' WHERE id = 981$$, '23514');
+SELECT pg_temp.expect_error('an agreement cannot end before it starts',
+    $$UPDATE partner_agreements SET status = 'ended', ended_on = starts_on - 1 WHERE id = 981$$, '23514');
+SELECT pg_temp.expect_error('payday is a day of the month',
+    'UPDATE partner_agreements SET payout_day = 32 WHERE id = 981', '23514');
+SELECT pg_temp.expect_error('a car has one open assignment',
+    $$INSERT INTO partner_vehicle_assignments (tenant_id, partner_id, vehicle_id, agreement_id, daily_rate)
+      VALUES (901, 931, 941, 981, 3000)$$, '23505');
+SELECT pg_temp.expect_error('partner daily rate must be positive',
+    'UPDATE partner_vehicle_assignments SET daily_rate = 0 WHERE id = 991', '23514');
+SELECT pg_temp.expect_error('payouts and deductions name their cycle',
+    $$INSERT INTO partner_ledger_entries (tenant_id, partner_id, entry_type, amount, description) VALUES (901, 931, 'deduction', 10, 'x')$$, '23514');
+SELECT pg_temp.expect_error('payout method is from the known list',
+    $$INSERT INTO partner_ledger_entries (tenant_id, partner_id, entry_type, amount, period_date, payout_method, description)
+      VALUES (901, 931, 'payout', 10, current_date, 'paypal', 'x')$$, '23514');
+SELECT pg_temp.expect_error('payout details only on payouts',
+    $$INSERT INTO partner_ledger_entries (tenant_id, partner_id, entry_type, amount, period_date, payout_method, description)
+      VALUES (901, 931, 'deduction', 10, current_date, 'cash', 'x')$$, '23514');
+SELECT pg_temp.expect_error('a reversal carries no trip day',
+    $$INSERT INTO partner_ledger_entries (tenant_id, partner_id, trip_id, entry_type, amount, day_index, period_date, reverses_entry_id, description)
+      VALUES (901, 931, 961, 'earning', 3000, 2, current_date, 971, 'x')$$, '23514');
+SELECT pg_temp.expect_rows_changed('an earning can be reversed',
+    $$INSERT INTO partner_ledger_entries (tenant_id, partner_id, entry_type, amount, reverses_entry_id, description)
+      VALUES (901, 931, 'earning', 3000, 971, 'reversal')$$, 1);
+SELECT pg_temp.expect_error('an entry is reversed only once',
+    $$INSERT INTO partner_ledger_entries (tenant_id, partner_id, entry_type, amount, reverses_entry_id, description)
+      VALUES (901, 931, 'earning', 3000, 971, 'again')$$, '23505');
 ROLLBACK;
 
 -- ── Clean up seed data ──────────────────────────────────────────────────────
 BEGIN;
 SELECT pg_temp.as_session('', '', '', '', 'true');
+DELETE FROM partner_vehicle_assignments WHERE id IN (991, 992);
+DELETE FROM partner_agreements WHERE id IN (981, 982);
 DELETE FROM partner_ledger_entries WHERE id IN (971, 972);
 DELETE FROM partner_trips WHERE id IN (961, 963);
 DELETE FROM bookings WHERE id IN (951, 952, 953);

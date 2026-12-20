@@ -38,12 +38,15 @@ from app.models.investor_ledger import (
 )
 from app.partners.models import (
     Partner,
+    PartnerAgreement,
+    PartnerAgreementStatus,
     PartnerLedgerEntry,
     PartnerLedgerEntryType,
     PartnerNotification,
     PartnerRefreshToken,
     PartnerTrip,
     PartnerTripStatus,
+    PartnerVehicleAssignment,
 )
 
 __all__ = [
