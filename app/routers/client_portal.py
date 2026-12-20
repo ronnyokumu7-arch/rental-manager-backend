@@ -6,39 +6,76 @@ SECURITY MODEL
   * Every endpoint depends on get_current_client (client JWT only).
   * Every query is scoped to the authenticated client's id AND tenant_id,
     both taken from the verified token/DB row — never from request input.
-  * Responses use portal-only schemas (no staff/internal fields, no driver PII).
+  * Responses use portal-only schemas (no staff/internal fields).
   * "Not yours" and "doesn't exist" return the same 404 (no ID probing).
-  * Profile edits are a strict allow-list (extra fields are rejected).
+  * Writes are strict allow-lists (extra fields are rejected with 422).
+  * Identity clashes return ONE generic message — never reveal who holds a
+    phone / ID / licence number.
 
 Mounted at /api/v1/clients/me/...
 """
 import logging
-from datetime import datetime
+import secrets
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.core.errors import ConflictError, NotFoundError
+from app.core.config import get_settings
+from app.core.errors import BadRequestError, ConflictError, NotFoundError
 from app.core.limiter import limiter
 from app.db.database import get_db
 from app.dependencies.auth import get_current_client
 from app.models.bookings import Booking, BookingStatus
 from app.models.clients import Client, ClientStatus, ClientVerificationStatus, IdType
+from app.models.drivers import (
+    Driver,
+    DriverEmploymentType,
+    DriverPayMode,
+    DriverStatus,
+    DriverVerificationStatus,
+)
+from app.schemas.driver import DriverBase
 from app.schemas.pagination import PaginatedResponse, paginate_items
 from app.services.cache import invalidate_client_cache
-from app.services.client_identity import check_identity_conflicts, compute_risk_flags
+from app.services.client_identity import (
+    check_identity_conflicts,
+    collect_driver_identity_conflicts,
+    compute_risk_flags,
+)
 
 logger = logging.getLogger(__name__)
+settings = get_settings()
 router = APIRouter(prefix="/clients/me", tags=["client-portal"])
 
+MAX_DRIVERS_PER_CLIENT = 10
+VERIFICATION_LINK_HOURS = 72
+_BLOCKING_BOOKING_STATUSES = [
+    BookingStatus.pending,
+    BookingStatus.confirmed,
+    BookingStatus.active,
+]
 
-# ─── PORTAL-SAFE SCHEMAS ─────────────────────────────────────────────────────
+_DRIVER_UNAVAILABLE = ConflictError(
+    title="Details Unavailable",
+    message="These driver details can't be used. Check them and try again, or contact your agency.",
+)
+
+
+def _driver_unavailable() -> ConflictError:
+    return ConflictError(
+        title="Details Unavailable",
+        message="These driver details can't be used. Check them and try again, or contact your agency.",
+    )
+
+
+# ─── PORTAL-SAFE SCHEMAS: CLIENT ─────────────────────────────────────────────
 
 class PortalClientOut(BaseModel):
     """What a client may see about THEMSELVES. No risk flags, no review notes,
@@ -94,6 +131,103 @@ class PortalProfileUpdate(BaseModel):
             return v or None
         return v
 
+
+# ─── PORTAL-SAFE SCHEMAS: DRIVERS ────────────────────────────────────────────
+
+def _mask(value: Optional[str]) -> Optional[str]:
+    if not value:
+        return None
+    return "***" + value[-4:] if len(value) > 4 else "****"
+
+
+class PortalDriverOut(BaseModel):
+    """A client's OWN driver. ID/licence numbers masked; no pay, no internal
+    keys, no agency-side fields."""
+    id: int
+    full_name: str
+    phone: str
+    email: Optional[str] = None
+    id_number_masked: Optional[str] = None
+    dl_number_masked: Optional[str] = None
+    dl_expiry: Optional[date] = None
+    dl_issued_date: Optional[date] = None
+    verification_status: DriverVerificationStatus
+    rejection_notes: Optional[str] = None  # agency's reason, so the client can fix & retry
+    has_id_photo: bool = False
+    has_dl_photo: bool = False
+    has_selfie: bool = False
+    created_at: datetime
+
+
+class PortalDriverCreate(DriverBase):
+    """Reuses DriverBase validation (name/phone/ID/licence rules) but forbids
+    every other field — no pay, status, employment type or client_id."""
+    model_config = ConfigDict(extra="forbid")
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def _blank_email(cls, v):
+        if isinstance(v, str):
+            v = v.strip()
+            return v or None
+        return v
+
+
+class PortalDriverUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    full_name: Optional[str] = Field(default=None, min_length=2, max_length=150)
+    phone: Optional[str] = Field(default=None, min_length=7, max_length=30)
+    email: Optional[str] = Field(default=None, max_length=150)
+    id_number: Optional[str] = Field(default=None, min_length=4, max_length=50)
+    dl_number: Optional[str] = Field(default=None, min_length=4, max_length=50)
+    dl_expiry: Optional[date] = None
+    dl_issued_date: Optional[date] = None
+
+    @field_validator("full_name")
+    @classmethod
+    def _name(cls, v):
+        return " ".join(v.split()) if v else v
+
+    @field_validator("phone")
+    @classmethod
+    def _phone(cls, v):
+        return v.strip() if v else v
+
+    @field_validator("id_number", "dl_number")
+    @classmethod
+    def _doc(cls, v):
+        return v.strip().upper() if v else v
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def _email(cls, v):
+        if isinstance(v, str):
+            v = v.strip()
+            return v or None
+        return v
+
+    @field_validator("dl_expiry")
+    @classmethod
+    def _expiry(cls, v):
+        if v is not None and v <= date.today():
+            raise ValueError("Driver's license expiry must be a future date")
+        return v
+
+    @field_validator("dl_issued_date")
+    @classmethod
+    def _issued(cls, v):
+        if v is not None and v >= date.today():
+            raise ValueError("Driver's license issue date must be in the past")
+        return v
+
+
+class PortalVerificationLinkOut(BaseModel):
+    verification_link: str
+    expires_at: datetime
+
+
+# ─── PORTAL-SAFE SCHEMAS: BOOKINGS ───────────────────────────────────────────
 
 class PortalBookingDriver(BaseModel):
     """Name + phone only. No ID/licence numbers, no internal IDs."""
@@ -193,6 +327,43 @@ def _to_portal_booking(b: Booking) -> PortalBookingOut:
     )
 
 
+def _my_drivers_query(client: Client):
+    """Base query: ONLY this client's own, non-archived drivers in THEIR tenant."""
+    return select(Driver).where(
+        Driver.client_id == client.id,
+        Driver.tenant_id == client.tenant_id,
+        Driver.is_archived == False,  # noqa: E712
+    )
+
+
+async def _get_my_driver(db: AsyncSession, client: Client, driver_id: int) -> Driver:
+    driver = (
+        await db.execute(_my_drivers_query(client).where(Driver.id == driver_id))
+    ).scalars().first()
+    if driver is None:
+        raise NotFoundError(title="Driver Not Found", message="We couldn't find this driver.")
+    return driver
+
+
+def _to_portal_driver(d: Driver) -> PortalDriverOut:
+    return PortalDriverOut(
+        id=d.id,
+        full_name=d.full_name,
+        phone=d.phone,
+        email=d.email,
+        id_number_masked=_mask(d.id_number),
+        dl_number_masked=_mask(d.dl_number),
+        dl_expiry=d.dl_expiry,
+        dl_issued_date=d.dl_issued_date,
+        verification_status=DriverVerificationStatus(d.verification_status),
+        rejection_notes=d.rejection_notes,
+        has_id_photo=bool(d.id_front_key),
+        has_dl_photo=bool(d.dl_photo_key),
+        has_selfie=bool(d.selfie_with_id_key),
+        created_at=d.created_at,
+    )
+
+
 # ─── PROFILE ─────────────────────────────────────────────────────────────────
 
 @router.get("", response_model=PortalClientOut)
@@ -272,6 +443,226 @@ async def update_my_profile(
 
     await invalidate_client_cache(current_client.tenant_id)
     return client_out
+
+
+# ─── MY DRIVERS ──────────────────────────────────────────────────────────────
+
+@router.get("/drivers", response_model=list[PortalDriverOut])
+@limiter.limit("60/minute")
+async def list_my_drivers(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_client: Client = Depends(get_current_client),
+):
+    """The logged-in client's own drivers (and only theirs)."""
+    drivers = (
+        await db.execute(_my_drivers_query(current_client).order_by(Driver.created_at.desc()))
+    ).scalars().all()
+    return [_to_portal_driver(d) for d in drivers]
+
+
+@router.post("/drivers", response_model=PortalDriverOut, status_code=status.HTTP_201_CREATED)
+@limiter.limit("10/minute")
+async def create_my_driver(
+    request: Request,
+    payload: PortalDriverCreate,
+    db: AsyncSession = Depends(get_db),
+    current_client: Client = Depends(get_current_client),
+):
+    """Add a personal driver. Starts unverified; the agency vets it later."""
+    active_count = (
+        await db.execute(
+            select(func.count()).select_from(_my_drivers_query(current_client).subquery())
+        )
+    ).scalar_one()
+    if active_count >= MAX_DRIVERS_PER_CLIENT:
+        raise BadRequestError(
+            title="Driver Limit Reached",
+            message=f"You can have up to {MAX_DRIVERS_PER_CLIENT} drivers. Remove one before adding another.",
+        )
+
+    conflicts = await collect_driver_identity_conflicts(
+        db,
+        current_client.tenant_id,
+        phone=payload.phone,
+        id_number=payload.id_number,
+        dl_number=payload.dl_number,
+    )
+    if conflicts:
+        raise _driver_unavailable()
+
+    driver = Driver(
+        **payload.model_dump(),
+        tenant_id=current_client.tenant_id,
+        client_id=current_client.id,
+        employment_type=DriverEmploymentType.client.value,
+        status=DriverStatus.available.value,
+        pay_mode=DriverPayMode.commission.value,
+        verification_status=DriverVerificationStatus.unverified.value,
+    )
+    db.add(driver)
+    try:
+        await db.flush()
+        driver_out = _to_portal_driver(driver)
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise _driver_unavailable()
+
+    return driver_out
+
+
+@router.get("/drivers/{driver_id}", response_model=PortalDriverOut)
+@limiter.limit("60/minute")
+async def get_my_driver(
+    request: Request,
+    driver_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_client: Client = Depends(get_current_client),
+):
+    return _to_portal_driver(await _get_my_driver(db, current_client, driver_id))
+
+
+@router.patch("/drivers/{driver_id}", response_model=PortalDriverOut)
+@limiter.limit("20/minute")
+async def update_my_driver(
+    request: Request,
+    driver_id: int,
+    payload: PortalDriverUpdate,
+    db: AsyncSession = Depends(get_db),
+    current_client: Client = Depends(get_current_client),
+):
+    """Edit one of the client's own drivers.
+
+    Under review / verified drivers: identity details are locked (only the
+    email may change) — the agency must change those.
+    Otherwise: changing name / ID / licence number clears old documents and
+    selfie and resets verification (they no longer match the new identity).
+    """
+    driver = await _get_my_driver(db, current_client, driver_id)
+    updates = payload.model_dump(exclude_unset=True)
+
+    # Required columns can't be cleared.
+    for required in ("full_name", "phone", "id_number", "dl_number"):
+        if required in updates and updates[required] is None:
+            updates.pop(required)
+
+    changed = {k: v for k, v in updates.items() if v != getattr(driver, k)}
+    if not changed:
+        return _to_portal_driver(driver)
+
+    identity_fields = {"full_name", "phone", "id_number", "dl_number", "dl_expiry", "dl_issued_date"}
+    is_locked = driver.verification_status in (
+        DriverVerificationStatus.under_review.value,
+        DriverVerificationStatus.verified.value,
+    )
+    if is_locked and (identity_fields & changed.keys()):
+        raise BadRequestError(
+            title="Driver Details Locked",
+            message="This driver is under review or already verified. Contact your agency to change their identity details.",
+        )
+
+    if {"phone", "id_number", "dl_number"} & changed.keys():
+        conflicts = await collect_driver_identity_conflicts(
+            db,
+            current_client.tenant_id,
+            phone=changed.get("phone"),
+            id_number=changed.get("id_number"),
+            dl_number=changed.get("dl_number"),
+            exclude_driver_id=driver.id,
+        )
+        if conflicts:
+            raise _driver_unavailable()
+
+    for field, value in changed.items():
+        setattr(driver, field, value)
+
+    # Identity moved → old evidence no longer matches this person.
+    if {"full_name", "id_number", "dl_number"} & changed.keys():
+        driver.id_front_key = None
+        driver.id_back_key = None
+        driver.dl_photo_key = None
+        driver.selfie_with_id_key = None
+        driver.verification_status = DriverVerificationStatus.unverified.value
+        driver.verification_token = None
+        driver.verification_expires_at = None
+        driver.rejection_notes = None
+
+    try:
+        await db.flush()
+        driver_out = _to_portal_driver(driver)
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise _driver_unavailable()
+
+    return driver_out
+
+
+@router.delete("/drivers/{driver_id}", status_code=status.HTTP_204_NO_CONTENT)
+@limiter.limit("10/minute")
+async def remove_my_driver(
+    request: Request,
+    driver_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_client: Client = Depends(get_current_client),
+):
+    """Remove a driver (archived, not deleted — history stays with the agency)."""
+    driver = await _get_my_driver(db, current_client, driver_id)
+
+    live_booking = (
+        await db.execute(
+            select(Booking.id).where(
+                Booking.tenant_id == current_client.tenant_id,
+                Booking.driver_id == driver.id,
+                Booking.status.in_(_BLOCKING_BOOKING_STATUSES),
+            )
+        )
+    ).first()
+    if live_booking:
+        raise BadRequestError(
+            title="Driver In Use",
+            message="This driver is on an upcoming or active booking and can't be removed yet.",
+        )
+
+    driver.is_archived = True
+    driver.archived_at = datetime.now(timezone.utc)
+    driver.verification_token = None
+    driver.verification_expires_at = None
+    await db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/drivers/{driver_id}/request-verification", response_model=PortalVerificationLinkOut)
+@limiter.limit("5/minute")
+async def request_my_driver_verification(
+    request: Request,
+    driver_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_client: Client = Depends(get_current_client),
+):
+    """Create the 72-hour link the DRIVER opens to take the ID selfie and submit.
+    After they submit, the driver appears in the agency's review queue."""
+    driver = await _get_my_driver(db, current_client, driver_id)
+
+    if driver.verification_status == DriverVerificationStatus.verified.value:
+        raise BadRequestError(title="Already Verified", message="This driver is already verified.")
+    if driver.verification_status == DriverVerificationStatus.under_review.value:
+        raise BadRequestError(
+            title="Under Review",
+            message="This driver has already been submitted and is waiting for your agency to review.",
+        )
+
+    token = secrets.token_urlsafe(32)
+    expires_at = datetime.now(timezone.utc) + timedelta(hours=VERIFICATION_LINK_HOURS)
+    driver.verification_token = token
+    driver.verification_expires_at = expires_at
+    driver.verification_status = DriverVerificationStatus.sent.value
+    driver.rejection_notes = None
+    await db.commit()
+
+    link = f"{settings.frontend_url.rstrip('/')}/vetting/{token}"
+    return PortalVerificationLinkOut(verification_link=link, expires_at=expires_at)
 
 
 # ─── BOOKINGS (READ-ONLY) ────────────────────────────────────────────────────
