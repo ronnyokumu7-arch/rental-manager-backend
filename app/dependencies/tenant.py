@@ -23,7 +23,7 @@ class TenantScope:
 def resolve_tenant_scope(user: User, requested_tenant_id: int | None = None) -> TenantScope:
     """
     Resolve a safe read scope without trusting caller supplied tenant ids.
-    SECURITY: This strictly binds Staff and Investors to their own tenant_id.
+    SECURITY: This strictly binds staff to their own tenant_id.
     """
     if user.role == UserRole.super_admin:
         return TenantScope(tenant_id=requested_tenant_id, is_system_scope=requested_tenant_id is None)
@@ -36,7 +36,7 @@ def resolve_tenant_scope(user: User, requested_tenant_id: int | None = None) -> 
     if requested_tenant_id is not None and requested_tenant_id != user.tenant_id:
         raise AuthorizationError(message="You do not have access to this rental business.")
         
-    # Return their own tenant scope. This is safe for Investors, Staff, and Admins.
+    # Return their own tenant scope. This is safe for staff and admins.
     return TenantScope(tenant_id=user.tenant_id, is_system_scope=False)
 
 

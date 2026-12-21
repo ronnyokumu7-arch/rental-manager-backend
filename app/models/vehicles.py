@@ -19,8 +19,6 @@ class Vehicle(Base, AuditMixin):
     id = Column(Integer, primary_key=True, index=True)
     tenant_id = Column(Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
     
-    # ✅ NEW: Investor Ownership Link
-    owner_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)  # legacy investor owner; removed in partner cleanup
     # The partner (vehicle owner) this car belongs to, if any.
     partner_id = Column(Integer, ForeignKey("partners.id", ondelete="RESTRICT"), nullable=True)
     
@@ -41,12 +39,6 @@ class Vehicle(Base, AuditMixin):
     # Financial & Operational Metrics
     daily_rate = Column(Numeric(10, 2), nullable=False, default=0, server_default="0")
     
-    # ✅ NEW: Investor Lease Agreement Fields
-    expected_lease_rate = Column(Numeric(10, 2), nullable=True)
-    investor_lease_rate = Column(Numeric(10, 2), nullable=True)
-    lease_rate_type = Column(String(20), nullable=True, default="daily")
-    lease_rate_locked = Column(Boolean, nullable=False, default=False, server_default="false")
-
     current_mileage = Column(Integer, nullable=False, default=0, server_default="0")
     next_service_km = Column(Integer, nullable=True)
     mileage_due = Column(Boolean, nullable=False, default=False, server_default="false")
@@ -78,10 +70,6 @@ class Vehicle(Base, AuditMixin):
     # Relationships
     tenant = relationship("Tenant", back_populates="vehicles", foreign_keys=[tenant_id])
     
-    # ✅ CORRECTED: Use simple class name string "InvestorContract"
-    investor_contracts = relationship("InvestorContract", back_populates="vehicle", cascade="all, delete-orphan")
-    
-    owner = relationship("User", foreign_keys=[owner_id])
     partner = relationship("Partner", foreign_keys=[partner_id])
     bookings = relationship("Booking", back_populates="vehicle")
 
@@ -102,5 +90,4 @@ class Vehicle(Base, AuditMixin):
         Index("ix_vehicles_tenant_mileage_due", "tenant_id", "mileage_due"),
         Index("ix_vehicles_tenant_airport_transfer", "tenant_id", "supports_airport_transfer"),
         Index("ix_vehicles_tenant_wedding_service", "tenant_id", "supports_wedding_service"),
-        Index("ix_vehicles_owner_id", "owner_id"),
     )

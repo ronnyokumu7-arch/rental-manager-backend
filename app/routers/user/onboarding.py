@@ -164,12 +164,6 @@ async def accept_invite(
     user.dl_image_url = payload.dl_image_url
     user.dl_expiry = payload.dl_expiry
 
-    # ✅ NEW: Map Financial / Payout Details (For Investors)
-    user.mpesa_phone = payload.mpesa_phone
-    user.bank_name = payload.bank_name
-    user.bank_account_number = payload.bank_account_number
-    user.bank_account_name = payload.bank_account_name
-
     # ✅ SECURITY FIX: Handle email updates safely
     normalized_email = normalize_email(payload.email)
     if normalized_email != user.email:
@@ -255,7 +249,6 @@ async def preview_user_invite(
     
     # Derive flags for the frontend
     is_driver = bool(user.job_title and user.job_title.lower() == "driver")
-    is_investor = user.role.value == "investor"  # ✅ NEW: Check if role is investor
 
     return UserInvitePreviewOut(
         tenant_name=tenant.name if tenant else "the platform",
@@ -269,5 +262,4 @@ async def preview_user_invite(
         job_title=user.job_title,
         role=user.role,
         is_driver=is_driver,
-        is_investor=is_investor,  # ✅ NEW: Pass flag to frontend
     )

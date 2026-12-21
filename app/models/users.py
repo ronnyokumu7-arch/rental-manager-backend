@@ -8,7 +8,6 @@ class UserRole(str, enum.Enum):
     super_admin = "super_admin"
     tenant_admin = "tenant_admin"
     tenant_staff = "tenant_staff"
-    investor = "investor"  # ✅ NEW: Host/Investor role
 
 class User(Base, AuditMixin):
     __tablename__ = "users"
@@ -30,12 +29,6 @@ class User(Base, AuditMixin):
     phone_number = Column(String(30), nullable=True)
     department = Column(String(100), nullable=True)
     job_title = Column(String(100), nullable=True)
-    
-    # ✅ NEW: Financial / Payout Details (For Investors)
-    mpesa_phone = Column(String(50), nullable=True)
-    bank_name = Column(String(100), nullable=True)
-    bank_account_number = Column(String(100), nullable=True)
-    bank_account_name = Column(String(100), nullable=True)
     
     # Security & Access
     permissions = Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"), default=list)

@@ -84,9 +84,6 @@ class Tenant(Base, AuditMixin):
     policies = relationship("TenantPolicy", back_populates="tenant", cascade="all, delete-orphan")
     contracts = relationship("Contract", back_populates="tenant", cascade="all, delete-orphan")
     
-    # ✅ CORRECTED: Use simple class name string
-    investor_contracts = relationship("InvestorContract", back_populates="tenant", cascade="all, delete-orphan")
-    
     tasks = relationship("Task", back_populates="tenant", cascade="all, delete-orphan")
     activity_logs = relationship("ActivityLog", back_populates="tenant", cascade="all, delete-orphan")
     role_templates = relationship("RoleTemplate", back_populates="tenant", cascade="all, delete-orphan")

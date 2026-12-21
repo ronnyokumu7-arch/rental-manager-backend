@@ -20,7 +20,6 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import FileResponse, RedirectResponse, JSONResponse
-from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AuthorizationError, BadRequestError, NotFoundError
@@ -29,7 +28,6 @@ from app.core.limiter import limiter
 from app.db.database import get_db
 from app.dependencies.auth import get_current_user
 from app.models.users import User, UserRole
-from app.models.vehicles import Vehicle
 from app.services.storage import get_backend
 
 router = APIRouter(prefix="/files", tags=["files"])
@@ -68,31 +66,6 @@ async def _enforce_access(
                 title="Access Denied",
                 message="You do not have access to files from this tenant.",
             )
-        if current_user.role == UserRole.investor:
-            if category != "compliance":
-                raise AuthorizationError(
-                    title="Access Denied",
-                    message="Investors can only access documents for their own vehicles.",
-                )
-            suffix = f"/api/v1/files/tenant_{tenant_id}/{category}/{filename}"
-            owns_document = (
-                await db.execute(
-                    select(Vehicle.id).where(
-                        Vehicle.tenant_id == tenant_id,
-                        Vehicle.owner_id == current_user.id,
-                        or_(
-                            Vehicle.insurance_doc.endswith(suffix),
-                            Vehicle.registration_doc.endswith(suffix),
-                            Vehicle.inspection_doc.endswith(suffix),
-                        ),
-                    ).limit(1)
-                )
-            ).scalar_one_or_none()
-            if owns_document is None:
-                raise AuthorizationError(
-                    title="Access Denied",
-                    message="You do not have access to this vehicle document.",
-                )
 
     if category not in VALID_CATEGORIES:
         raise BadRequestError(

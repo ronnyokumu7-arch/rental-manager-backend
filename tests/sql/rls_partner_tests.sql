@@ -73,7 +73,6 @@ CREATE OR REPLACE FUNCTION pg_temp.as_session(
            set_config('app.partner_tenant_id', partner_tenant_id, true),
            set_config('app.is_system', is_system, true),
            set_config('app.is_super_admin', 'false', true),
-           set_config('app.is_investor', 'false', true),
            set_config('app.public_token', '', true),
            set_config('app.public_token_hash', '', true),
            set_config('app.public_user_id', '', true),

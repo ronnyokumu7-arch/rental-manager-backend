@@ -98,12 +98,6 @@ async def list_users(
     current_user: User = Depends(get_current_user),
 ):
     """List users with optional filtering. Strict tenant isolation enforced."""
-    if current_user.role == UserRole.investor:
-        raise AuthorizationError(
-            title="Access Denied",
-            message="Investors cannot list tenant users.",
-        )
-    
     # Determine the effective tenant_id for caching
     effective_tenant_id = tenant_id if (current_user.role == UserRole.super_admin and tenant_id is not None) else current_user.tenant_id
     
@@ -172,7 +166,7 @@ async def update_my_profile(
 ):
     """
     Allows the current authenticated user to update their own profile.
-    Investors use this to update payout details, name, phone, etc.
+    Used to update name, phone, etc.
     """
     # 1. Get the raw update data, excluding unset fields
     safe_update_data = update_data.model_dump(exclude_unset=True)

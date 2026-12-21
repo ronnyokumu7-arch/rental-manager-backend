@@ -72,8 +72,6 @@ class Booking(Base, AuditMixin):
     pricing_overtime_hourly_rate = Column(Numeric(10, 2), nullable=True)
 
     daily_rate = Column(Numeric(10, 2), nullable=True)
-    investor_lease_rate = Column(Numeric(10, 2), nullable=True)
-    investor_lease_rate_type = Column(String(20), nullable=True)
     total_amount = Column(Numeric(10, 2), nullable=False)
     currency_code = Column(String(3), default="KES", nullable=False)
     
@@ -101,9 +99,6 @@ class Booking(Base, AuditMixin):
     tenant = relationship("Tenant", back_populates="bookings", foreign_keys=[tenant_id])
     client = relationship("Client", back_populates="bookings", foreign_keys=[client_id])
     vehicle = relationship("Vehicle", back_populates="bookings", foreign_keys=[vehicle_id])
-    
-    # ✅ FIXED: Use simple class name "InvestorContract" instead of the module path
-    investor_contracts = relationship("InvestorContract", back_populates="booking")
     
     driver = relationship("Driver", back_populates="bookings", foreign_keys=[driver_id])
     invoices = relationship("Invoice", back_populates="booking")

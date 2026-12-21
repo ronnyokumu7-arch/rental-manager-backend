@@ -26,16 +26,6 @@ from app.models.payment_gateways import (
     PaypalConfig,
     StripeConfig,
 )
-# ✅ NEW: Import Investor Lease models
-from app.models.investor_leases import InvestorLease, LeaseType, LeaseStatus
-
-# ✅ CRITICAL FIX: Import InvestorContract so SQLAlchemy can resolve the string "InvestorContract" in Booking/Vehicle/Tenant
-from app.models.investor_contracts import InvestorContract
-from app.models.investor_ledger import (
-    InvestorLedgerEntry,
-    InvestorLedgerStatus,
-    InvestorLedgerType,
-)
 from app.partners.models import (
     Partner,
     PartnerAgreement,
@@ -82,15 +72,6 @@ __all__ = [
     "ClientInviteStatus",
     "AirtelMoneyConfig",
     "BankAccountConfig",
-    # ✅ NEW: Export Investor Lease models
-    "InvestorLease",
-    "LeaseType",
-    "LeaseStatus",
-    # ✅ CRITICAL FIX: Export InvestorContract
-    "InvestorContract",
-    "InvestorLedgerEntry",
-    "InvestorLedgerStatus",
-    "InvestorLedgerType",
     "Quotation",
     "QuotationStatus",
 ]

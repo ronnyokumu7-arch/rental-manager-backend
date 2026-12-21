@@ -58,7 +58,6 @@ async def set_rls_context(
     user_id: int | None = None,
     tenant_id: int | None = None,
     is_super_admin: bool = False,
-    is_investor: bool = False,
     is_system: bool = False,
     public_token: str | None = None,
     public_token_hash: str | None = None,
@@ -80,14 +79,13 @@ async def set_rls_context(
         other_identity = (
             user_id, tenant_id, public_token, public_token_hash, public_user_id, public_email,
         )
-        if any(value is not None for value in other_identity) or is_super_admin or is_investor or is_system:
+        if any(value is not None for value in other_identity) or is_super_admin or is_system:
             raise ValueError("A partner session cannot carry any staff, tenant, system or public identity.")
 
     values = {
         "app.user_id": "" if user_id is None else str(user_id),
         "app.tenant_id": "" if tenant_id is None else str(tenant_id),
         "app.is_super_admin": "true" if is_super_admin else "false",
-        "app.is_investor": "true" if is_investor else "false",
         "app.is_system": "true" if is_system else "false",
         "app.public_token": "" if public_token is None else public_token,
         "app.public_token_hash": "" if public_token_hash is None else public_token_hash,

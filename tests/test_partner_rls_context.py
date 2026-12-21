@@ -47,7 +47,6 @@ async def test_staff_session_clears_partner_identity():
         {"user_id": 1},
         {"is_system": True},
         {"is_super_admin": True},
-        {"is_investor": True},
         {"public_token": "t"},
         {"public_email": "a@b.c"},
     ],

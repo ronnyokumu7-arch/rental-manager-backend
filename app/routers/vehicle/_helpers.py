@@ -1,11 +1,11 @@
 # app/routers/vehicle/_helpers.py
 """
-✅ Shared tenant/investor-isolation guards for vehicle endpoints.
+✅ Shared tenant-isolation guards for vehicle endpoints.
 
 ✅ ERROR SYSTEM: typed AppException subclasses (app.core.errors).
 ✅ SECURITY: the 404 copy intentionally conflates "not found" and "no access"
    to prevent vehicle-ID enumeration — preserved as-is.
-✅ SCOPING: investors see ONLY their own vehicles (owner_id); super admins see all.
+✅ SCOPING: staff see their own agency's vehicles; super admins see all.
 """
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,13 +26,7 @@ def get_authorized_vehicle(vehicle_id: int, user: User, db: Session) -> Vehicle:
     Super admins can access any vehicle.
     """
     # Build query with tenant isolation
-    if user.role == UserRole.investor:
-        stmt = select(Vehicle).where(
-            Vehicle.id == vehicle_id,
-            Vehicle.tenant_id == user.tenant_id,
-            Vehicle.owner_id == user.id,
-        )
-    elif user.role == UserRole.super_admin:
+    if user.role == UserRole.super_admin:
         # Super admins can access any vehicle
         stmt = select(Vehicle).where(Vehicle.id == vehicle_id)
     else:
@@ -68,13 +62,7 @@ async def get_authorized_vehicle_async(vehicle_id: int, user: User, db: AsyncSes
     Super admins can access any vehicle.
     """
     # Build query with tenant isolation
-    if user.role == UserRole.investor:
-        stmt = select(Vehicle).where(
-            Vehicle.id == vehicle_id,
-            Vehicle.tenant_id == user.tenant_id,
-            Vehicle.owner_id == user.id,
-        )
-    elif user.role == UserRole.super_admin:
+    if user.role == UserRole.super_admin:
         # Super admins can access any vehicle
         stmt = select(Vehicle).where(Vehicle.id == vehicle_id)
     else:

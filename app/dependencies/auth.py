@@ -122,7 +122,6 @@ async def _authenticate_user(
         user_id=user.id,
         tenant_id=user.tenant_id,
         is_super_admin=user.role == UserRole.super_admin,
-        is_investor=user.role == UserRole.investor,
     )
 
     return user

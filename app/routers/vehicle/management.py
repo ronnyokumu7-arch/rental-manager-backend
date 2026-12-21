@@ -1,5 +1,5 @@
 """
-✅ VEHICLE CRUD — tenant/investor-scoped, cached lists, lifecycle tasks.
+✅ VEHICLE CRUD — tenant-scoped, cached lists, lifecycle tasks.
 
 ✅ ERROR SYSTEM: typed AppException subclasses (app.core.errors).
 ✅ AUDIT (Phase B):
@@ -23,7 +23,7 @@ from app.dependencies.subscription import require_active_subscription
 from app.dependencies.commission_lock import require_not_commission_locked
 from app.dependencies.tenant import TenantScope, get_tenant_scope, require_mutation_tenant_scope
 from app.models.bookings import Booking, BookingStatus
-from app.models.users import User, UserRole
+from app.models.users import User
 from app.models.vehicles import Vehicle, VehicleStatus
 from app.schemas.pagination import PaginatedResponse, paginate_items
 from app.schemas.vehicle import VehicleCreate, VehicleOut, VehicleUpdate
@@ -37,56 +37,6 @@ router = APIRouter()
 
 # ✅ Logger for proper production error tracking (replaces bare print())
 logger = logging.getLogger(__name__)
-
-INVESTOR_AGENCY_UPDATE_FIELDS = {
-    "daily_rate",
-    "current_mileage",
-    "next_service_km",
-    "notes",
-    "supports_airport_transfer",
-    "airport_transfer_base_rate",
-    "supports_wedding_service",
-    "wedding_base_rate",
-    "features",
-}
-INVESTOR_OWNER_UPDATE_FIELDS = {
-    "make",
-    "model",
-    "year",
-    "plate_number",
-    "vin",
-    "current_mileage",
-    "next_service_km",
-    "insurance_number",
-    "insurance_expiry",
-    "notes",
-    "features",
-}
-
-
-def _validate_investor_vehicle_update_fields(
-    current_user: User,
-    update_data: dict,
-) -> None:
-    allowed_fields = (
-        INVESTOR_OWNER_UPDATE_FIELDS
-        if current_user.role == UserRole.investor
-        else INVESTOR_AGENCY_UPDATE_FIELDS
-    )
-    forbidden_fields = update_data.keys() - allowed_fields
-    if forbidden_fields:
-        raise BadRequestError(
-            title="Restricted Vehicle Update",
-            message=(
-                "Investor-owned vehicle identity and compliance details can only be "
-                "updated by the investor. Use the investor vehicle pricing workflow "
-                "to update agency rental pricing."
-                if current_user.role != UserRole.investor
-                else "Only the agency can update client pricing and rental service settings."
-            ),
-            field_errors={field: "This field cannot be changed here." for field in forbidden_fields},
-        )
-
 
 # ✅ LIVE STATUSES that block archive/delete (pending counts — quotation in flight)
 ACTIVE_BLOCKING_STATUSES = [
@@ -131,8 +81,6 @@ async def create_vehicle(
     vehicle: VehicleCreate,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_not_commission_locked),
-    # ✅ CHANGED: Use get_tenant_scope instead of require_mutation_tenant_scope
-    # This allows Investors (non-admins) to create vehicles as long as they have a tenant_id.
     scope: TenantScope = Depends(get_tenant_scope), 
 ):
     data = vehicle.model_dump()
@@ -141,11 +89,8 @@ async def create_vehicle(
     # ✅ Phase B: reject expired insurance at creation (parity with update)
     _assert_future_insurance(data.get("insurance_expiry"))
     
-    # ✅ If an investor is adding this, tag them as the owner
-    owner_id = current_user.id if current_user.role.value == "investor" else None
-    
     # ✅ SECURE: scope.tenant_id is guaranteed to be valid by the dependency
-    db_vehicle = Vehicle(**data, tenant_id=scope.tenant_id, owner_id=owner_id)
+    db_vehicle = Vehicle(**data, tenant_id=scope.tenant_id)
     db.add(db_vehicle)
 
     # ✅ CRITICAL FIX: Flush to generate db_vehicle.id BEFORE firing the notification trigger.
@@ -203,10 +148,7 @@ async def read_vehicles(
     ✅ SECURITY: Manual tenant-scoped caching.
     Default @cache decorator does NOT include tenant context, causing cross-tenant leaks.
     """
-    is_investor = current_user.role == UserRole.investor
-
-    # Investor vehicle results are private to the owner, so skip tenant-shared cache entries.
-    cached = None if is_investor else await get_cached_vehicle_list(scope.tenant_id, archived=False, status_filter=status_filter)
+    cached = await get_cached_vehicle_list(scope.tenant_id, archived=False, status_filter=status_filter)
     if cached is not None:
         return paginate_items(cached, total=len(cached), page=page, page_size=page_size)
     
@@ -214,8 +156,6 @@ async def read_vehicles(
     stmt = select(Vehicle).where(Vehicle.is_archived == False)
     if scope.tenant_id is not None:
         stmt = stmt.where(Vehicle.tenant_id == scope.tenant_id)
-    if is_investor:
-        stmt = stmt.where(Vehicle.owner_id == current_user.id)
     if status_filter:
         stmt = stmt.where(Vehicle.status == status_filter)
         
@@ -223,8 +163,7 @@ async def read_vehicles(
     vehicles = result.scalars().all()
     
     # Write to cache (5-minute TTL)
-    if not is_investor:
-        await set_cached_vehicle_list(scope.tenant_id, archived=False, status_filter=status_filter, vehicles=vehicles)
+    await set_cached_vehicle_list(scope.tenant_id, archived=False, status_filter=status_filter, vehicles=vehicles)
     
     return paginate_items(vehicles, total=len(vehicles), page=page, page_size=page_size)
 
@@ -242,10 +181,7 @@ async def read_archived_vehicles(
     """
     ✅ SECURITY: Manual tenant-scoped caching.
     """
-    is_investor = current_user.role == UserRole.investor
-
-    # Investor vehicle results are private to the owner, so skip tenant-shared cache entries.
-    cached = None if is_investor else await get_cached_vehicle_list(scope.tenant_id, archived=True, status_filter=status_filter)
+    cached = await get_cached_vehicle_list(scope.tenant_id, archived=True, status_filter=status_filter)
     if cached is not None:
         return paginate_items(cached, total=len(cached), page=page, page_size=page_size)
     
@@ -253,8 +189,6 @@ async def read_archived_vehicles(
     stmt = select(Vehicle).where(Vehicle.is_archived == True)
     if scope.tenant_id is not None:
         stmt = stmt.where(Vehicle.tenant_id == scope.tenant_id)
-    if is_investor:
-        stmt = stmt.where(Vehicle.owner_id == current_user.id)
     if status_filter:
         stmt = stmt.where(Vehicle.status == status_filter)
         
@@ -262,8 +196,7 @@ async def read_archived_vehicles(
     vehicles = result.scalars().all()
     
     # Write to cache
-    if not is_investor:
-        await set_cached_vehicle_list(scope.tenant_id, archived=True, status_filter=status_filter, vehicles=vehicles)
+    await set_cached_vehicle_list(scope.tenant_id, archived=True, status_filter=status_filter, vehicles=vehicles)
     
     return paginate_items(vehicles, total=len(vehicles), page=page, page_size=page_size)
 
@@ -300,20 +233,6 @@ async def update_vehicle(
 
     update_data = updates.model_dump(exclude_unset=True)
 
-    if vehicle.owner_id is not None:
-        _validate_investor_vehicle_update_fields(current_user, update_data)
-        if (
-            current_user.role != UserRole.investor
-            and "daily_rate" in update_data
-            and update_data["daily_rate"] is not None
-            and update_data["daily_rate"] <= 0
-            and vehicle.status != VehicleStatus.pending_activation
-        ):
-            raise BadRequestError(
-                title="Invalid Client Rate",
-                message="A bookable investor vehicle must have a positive client daily rate.",
-            )
-    
     # ✅ SIMPLIFIED: Only validate that insurance is not expired
     if "insurance_expiry" in update_data:
         _assert_future_insurance(update_data["insurance_expiry"])
