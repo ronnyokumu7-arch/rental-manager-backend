@@ -17,6 +17,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile, status
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -52,6 +53,7 @@ from app.partners.models import (
     PartnerAgreementStatus,
     PartnerContract,
     PartnerNotification,
+    PartnerVehicleAssignment,
 )
 from app.partners.security import utcnow
 from app.schemas.standard_response import success_with_data
@@ -107,7 +109,8 @@ async def _frozen_terms(db: AsyncSession, user: User, partner: Partner, starts_o
             )
         check_start_date(starts_on, local_today(utcnow()), agreement)
         start, payout_day = starts_on, None
-    assignments = await open_assignments(db, user.tenant_id, partner.id) if is_live(agreement) else []
+    # Every car the partner has now, including cars waiting for this contract.
+    assignments = await open_assignments(db, user.tenant_id, partner.id)
     terms = await build_terms(
         db, tenant_id=user.tenant_id, partner=partner, starts_on=start, payout_day=payout_day, assignments=assignments
     )
@@ -231,6 +234,19 @@ async def _start_partnership(db: AsyncSession, user: User, partner: Partner, sta
         await db.rollback()
         raise ConflictError(title="Agreement already active", message="This partner already has an active agreement.")
     await db.refresh(agreement)
+    # Cars that were waiting for this contract join the partnership now. They earn
+    # from their next trip only: nothing from before the signature moves over.
+    await db.execute(
+        update(PartnerVehicleAssignment)
+        .where(
+            PartnerVehicleAssignment.tenant_id == user.tenant_id,
+            PartnerVehicleAssignment.partner_id == partner.id,
+            PartnerVehicleAssignment.agreement_id.is_(None),
+            PartnerVehicleAssignment.unassigned_at.is_(None),
+        )
+        .values(agreement_id=agreement.id)
+        .execution_options(synchronize_session=False)
+    )
     await ActivityLogService.log(
         db=db, tenant_id=user.tenant_id, user_id=user.id, action="partner_agreement_activated",
         label="Partner Agreement Activated", target_type="partner", target_id=partner.id,

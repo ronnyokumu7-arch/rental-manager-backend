@@ -82,7 +82,12 @@ async def request_time_off(
     partner: Partner = Depends(get_current_partner),
     db: AsyncSession = Depends(get_db),
 ):
-    vehicle, _ = await _own_car(db, partner, payload.vehicle_id)
+    vehicle, assignment = await _own_car(db, partner, payload.vehicle_id)
+    if assignment.agreement_id is None:
+        raise BadRequestError(
+            title="Sign your contract first",
+            message="You can ask for time off once your partnership contract is signed by both sides.",
+        )
     check_request_dates(payload.starts_on, payload.ends_on, local_today(utcnow()))
 
     overlapping = (

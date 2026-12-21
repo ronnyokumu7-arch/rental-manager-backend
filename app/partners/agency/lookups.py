@@ -73,14 +73,20 @@ async def current_agreement(
     return (await db.execute(stmt)).scalar_one_or_none()
 
 
+async def live_agreement(db: AsyncSession, tenant_id: int, partner_id: int) -> Optional[PartnerAgreement]:
+    """The running partnership, or None before the contract is signed (or after it ended)."""
+    agreement = await current_agreement(db, tenant_id, partner_id)
+    return agreement if agreement is not None and agreement.status == PartnerAgreementStatus.active else None
+
+
 async def require_active_agreement(
     db: AsyncSession, tenant_id: int, partner_id: int, *, for_update: bool = False
 ) -> PartnerAgreement:
     agreement = await current_agreement(db, tenant_id, partner_id, for_update=for_update)
     if agreement is None or agreement.status != PartnerAgreementStatus.active:
         raise BadRequestError(
-            title="No Active Agreement",
-            message="Activate this partner's agreement first.",
+            title="No Live Partnership",
+            message="This partner's contract needs to be signed by both sides first.",
         )
     return agreement
 

@@ -77,6 +77,7 @@ async def _detail(db: AsyncSession, partner: Partner, vehicle: Vehicle, assignme
         state=car_state(status, running is not None),
         daily_rate=assignment.daily_rate,
         with_partner_since=assignment.assigned_at,
+        waiting_for_contract=assignment.agreement_id is None,
         current_mileage=vehicle.current_mileage or 0,
         next_service_km=vehicle.next_service_km,
         service_status=service_status(vehicle.current_mileage, vehicle.next_service_km),

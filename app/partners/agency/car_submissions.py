@@ -23,9 +23,10 @@ from app.dependencies.commission_lock import require_not_commission_locked
 from app.models.users import User
 from app.models.vehicles import Vehicle, VehicleStatus
 from app.partners.agency.deps import require_partner_admin
-from app.partners.agency.lookups import get_partner, local_today, require_active_agreement
+from app.partners.agency.lookups import get_partner, live_agreement, local_today
 from app.partners.agency.schemas import MAX_AMOUNT
 from app.partners.car_submissions import CarSubmissionOut, clean_text, plate_key, submission_out
+from app.partners.contracts import ensure_cars_can_change
 from app.partners.documents import document_response
 from app.partners.models import PartnerCarSubmission, PartnerNotification, PartnerVehicleAssignment
 from app.partners.portal.schemas import DocumentKind
@@ -149,7 +150,9 @@ async def approve_car_submission(
     db: AsyncSession = Depends(get_db),
 ):
     partner = await get_partner(db, user.tenant_id, partner_id)
-    agreement = await require_active_agreement(db, user.tenant_id, partner_id)
+    await ensure_cars_can_change(db, user.tenant_id, partner_id)
+    # Before the contract is signed the car waits (no agreement) and earns nothing.
+    agreement = await live_agreement(db, user.tenant_id, partner_id)
     s = await _submission(db, user.tenant_id, partner_id, submission_id, lock=True)
     _require_submitted(s)
     if s.insurance_expiry is None or s.insurance_expiry <= local_today(utcnow()):
@@ -206,7 +209,7 @@ async def approve_car_submission(
         tenant_id=user.tenant_id,
         partner_id=partner.id,
         vehicle_id=vehicle.id,
-        agreement_id=agreement.id,
+        agreement_id=agreement.id if agreement else None,
         daily_rate=payload.partner_daily_rate,
         assigned_at=utcnow(),
         created_by=user.id,
@@ -218,7 +221,8 @@ async def approve_car_submission(
         title=f"{s.plate_number} accepted",
         message=(
             f"Your agency accepted your {s.make} {s.model} ({s.plate_number}). You'll earn "
-            f"{payload.partner_daily_rate:,.2f} a day from its first trip, once it's ready for clients."
+            f"{payload.partner_daily_rate:,.2f} a day from its first trip, once it's ready for clients"
+            + ("." if agreement else " and your contract is signed.")
             + (f" {note}" if note else "")
         ),
         action="partner_car_approved",

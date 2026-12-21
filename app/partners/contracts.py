@@ -173,6 +173,17 @@ async def open_contract(db: AsyncSession, tenant_id: int, partner_id: int) -> Op
     ).scalar_one_or_none()
 
 
+async def ensure_cars_can_change(db: AsyncSession, tenant_id: int, partner_id: int) -> None:
+    """Cars and rates can't change while a contract listing them is out for signature."""
+    contract = await open_contract(db, tenant_id, partner_id)
+    if contract is not None and contract.status in ("sent", "partner_signed"):
+        raise BadRequestError(
+            title="Contract waiting for signatures",
+            message=f"{reference(contract)} lists this partner's cars and rates. "
+            "Cancel it first, make the change, then send a new contract.",
+        )
+
+
 async def list_contracts(db: AsyncSession, tenant_id: int, partner_id: int) -> list[PartnerContract]:
     return list(
         (

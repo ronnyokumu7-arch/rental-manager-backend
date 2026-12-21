@@ -314,7 +314,8 @@ class PartnerVehicleAssignment(Base, AuditMixin):
     tenant_id = Column(Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
     partner_id = Column(Integer, ForeignKey("partners.id", ondelete="RESTRICT"), nullable=False)
     vehicle_id = Column(Integer, ForeignKey("vehicles.id", ondelete="RESTRICT"), nullable=False)
-    agreement_id = Column(Integer, ForeignKey("partner_agreements.id", ondelete="RESTRICT"), nullable=False)
+    # NULL while the car waits for the partnership contract to be signed; it earns nothing until then.
+    agreement_id = Column(Integer, ForeignKey("partner_agreements.id", ondelete="RESTRICT"), nullable=True)
     daily_rate = Column(Numeric(10, 2), nullable=False)
     assigned_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
     unassigned_at = Column(DateTime(timezone=True), nullable=True)

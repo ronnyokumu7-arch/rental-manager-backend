@@ -20,8 +20,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ConflictError
 from app.models.bookings import Booking, BookingStatus
-from app.partners.earnings import DAILY_RATE_TYPE
-from app.partners.models import PartnerTrip, PartnerTripStatus, PartnerVehicleAssignment
+from app.partners.earnings import DAILY_RATE_TYPE, PLATFORM_TZ
+from app.partners.models import (
+    PartnerAgreement,
+    PartnerAgreementStatus,
+    PartnerTrip,
+    PartnerTripStatus,
+    PartnerVehicleAssignment,
+)
 
 _TRACKED = (BookingStatus.active, BookingStatus.completed, BookingStatus.cancelled)
 
@@ -51,13 +57,21 @@ async def sync_trip(db: AsyncSession, booking: Booking, *, starting: bool = Fals
         # transition creates it. Bookings cancelled before starting never earn.
         if not starting or booking.status != BookingStatus.active:
             return None
-        # The car's open partner assignment decides who earns and at what rate.
+        # The car's open partner assignment decides who earns and at what rate, but
+        # only inside a signed, running partnership: a car waiting for its contract,
+        # or a partnership that hasn't reached its start date, earns nothing.
+        now = _now()
         assignment = (
             await db.execute(
-                select(PartnerVehicleAssignment.partner_id, PartnerVehicleAssignment.daily_rate).where(
+                select(PartnerVehicleAssignment.partner_id, PartnerVehicleAssignment.daily_rate)
+                .join(PartnerAgreement, PartnerAgreement.id == PartnerVehicleAssignment.agreement_id)
+                .where(
                     PartnerVehicleAssignment.vehicle_id == booking.vehicle_id,
                     PartnerVehicleAssignment.tenant_id == booking.tenant_id,
                     PartnerVehicleAssignment.unassigned_at.is_(None),
+                    PartnerAgreement.tenant_id == booking.tenant_id,
+                    PartnerAgreement.status == PartnerAgreementStatus.active,
+                    PartnerAgreement.starts_on <= now.astimezone(PLATFORM_TZ).date(),
                 )
             )
         ).first()
@@ -69,7 +83,7 @@ async def sync_trip(db: AsyncSession, booking: Booking, *, starting: bool = Fals
             vehicle_id=booking.vehicle_id,
             booking_id=booking.id,
             status=PartnerTripStatus.active,
-            started_at=_now(),
+            started_at=now,
             # Frozen at the start: later rate changes never touch running trips.
             rate=assignment.daily_rate,
             rate_type=DAILY_RATE_TYPE,
