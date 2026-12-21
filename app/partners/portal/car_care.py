@@ -88,6 +88,8 @@ async def _detail(db: AsyncSession, partner: Partner, vehicle: Vehicle, assignme
         has_inspection_doc=bool(vehicle.inspection_doc),
         has_service_doc=bool(vehicle.service_doc),
         features=list(vehicle.features or []),
+        body_type=vehicle.body_type,
+        seats=vehicle.seats,
     )
 
 

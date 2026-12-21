@@ -196,6 +196,8 @@ async def approve_car_submission(
         inspection_doc=s.inspection_doc,
         service_doc=s.service_doc,
         next_service_km=next_service,
+        body_type=s.body_type,
+        seats=s.seats,
         features=list(s.features or []),
     )
     db.add(vehicle)

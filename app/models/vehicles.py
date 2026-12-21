@@ -13,6 +13,14 @@ class VehicleStatus(str, enum.Enum):
     maintenance = "maintenance"
     retired = "retired"
 
+# Body types a car can have (stored as these keys; labels live in the frontend).
+BODY_TYPES = (
+    "hatchback", "sedan", "station_wagon", "mid_suv", "suv",
+    "pickup", "van", "minibus", "coupe", "convertible",
+)
+MAX_SEATS = 60
+
+
 class Vehicle(Base, AuditMixin):
     __tablename__ = "vehicles"
     
@@ -59,6 +67,10 @@ class Vehicle(Base, AuditMixin):
     inspection_doc = Column(String(500), nullable=True)
     service_doc = Column(String(500), nullable=True)  # latest service record (optional)
     
+    # Body type (one of BODY_TYPES) and seats. Required for new cars; older cars may not have them yet.
+    body_type = Column(String(30), nullable=True)
+    seats = Column(Integer, nullable=True)
+
     # ✅ NEW: Vehicle Features/Equipment List (JSON array of strings)
     # e.g., ["Spare Wheel", "Car Jack", "First Aid Kit", "Radio/Infotainment"]
     features = Column(JSON, nullable=True, default=list, server_default="[]")

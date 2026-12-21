@@ -9,8 +9,10 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
 
+from app.models.vehicles import MAX_SEATS
 from app.partners.models import PartnerCarSubmission
 from app.partners.portal.wording import car_name
+from app.schemas.vehicle import BodyType
 
 SubmissionStatus = Literal["draft", "submitted", "changes_requested", "approved", "declined", "withdrawn"]
 EDITABLE = ("draft", "changes_requested")
@@ -36,6 +38,10 @@ def plate_key(value: str) -> str:
 def missing_items(s: PartnerCarSubmission, today: date) -> list[str]:
     """What still has to be filled in before the car can be sent for review."""
     missing = []
+    if not s.body_type:
+        missing.append("Body type")
+    if not s.seats:
+        missing.append("Number of seats")
     if s.current_mileage is None:
         missing.append("Mileage now")
     if not s.insurance_number:
@@ -66,6 +72,8 @@ class CarSubmissionOut(BaseModel):
     has_inspection_doc: bool
     has_service_doc: bool
     next_service_km: Optional[int]
+    body_type: Optional[str]
+    seats: Optional[int]
     features: list[str]
     partner_note: Optional[str]
     agency_note: Optional[str]
@@ -92,6 +100,8 @@ def submission_out(s: PartnerCarSubmission, today: date) -> CarSubmissionOut:
         has_inspection_doc=bool(s.inspection_doc),
         has_service_doc=bool(s.service_doc),
         next_service_km=s.next_service_km,
+        body_type=s.body_type,
+        seats=s.seats,
         features=list(s.features or []),
         partner_note=s.partner_note,
         agency_note=s.agency_note,
@@ -110,6 +120,8 @@ class _CarFields(BaseModel):
     insurance_number: Optional[str] = Field(default=None, max_length=100)
     insurance_expiry: Optional[date] = None
     next_service_km: Optional[int] = Field(default=None, ge=0, le=5_000_000)
+    body_type: Optional[BodyType] = None
+    seats: Optional[int] = Field(default=None, ge=1, le=MAX_SEATS)
     features: Optional[list[str]] = Field(default=None, max_length=30)
     note: Optional[str] = Field(default=None, max_length=500)
 

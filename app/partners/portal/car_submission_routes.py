@@ -98,6 +98,10 @@ def _apply(s: PartnerCarSubmission, data: dict, today: date) -> None:
         s.insurance_expiry = expiry
     if "next_service_km" in data:
         s.next_service_km = data["next_service_km"]
+    if "body_type" in data:
+        s.body_type = data["body_type"]
+    if "seats" in data:
+        s.seats = data["seats"]
     if "features" in data:
         s.features = clean_features(data["features"])
     if "note" in data:

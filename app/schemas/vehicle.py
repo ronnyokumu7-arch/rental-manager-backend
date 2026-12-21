@@ -1,8 +1,14 @@
 from datetime import datetime
 from decimal import Decimal
-from typing import Optional, List
+from typing import Literal, Optional, List
 from pydantic import BaseModel, Field, field_validator, ConfigDict
-from app.models.vehicles import VehicleStatus
+from app.models.vehicles import MAX_SEATS, VehicleStatus
+
+# Must match app.models.vehicles.BODY_TYPES (checked in tests).
+BodyType = Literal[
+    "hatchback", "sedan", "station_wagon", "mid_suv", "suv",
+    "pickup", "van", "minibus", "coupe", "convertible",
+]
 
 
 class VehicleBase(BaseModel):
@@ -15,6 +21,8 @@ class VehicleBase(BaseModel):
     year: int = Field(..., ge=1900, le=datetime.now().year + 1)
     plate_number: str = Field(..., min_length=1, max_length=50)
     vin: Optional[str] = Field(default=None, max_length=50)
+    body_type: Optional[BodyType] = None
+    seats: Optional[int] = Field(default=None, ge=1, le=MAX_SEATS)
     
     # ✅ AGENCY PRICING: What the end-client pays per day.
     daily_rate: Decimal = Field(..., ge=0, decimal_places=2)
@@ -55,7 +63,9 @@ class VehicleBase(BaseModel):
 
 
 class VehicleCreate(VehicleBase):
-    pass
+    # Every new car is classified when it's added.
+    body_type: BodyType
+    seats: int = Field(..., ge=1, le=MAX_SEATS)
 
 
 class VehicleUpdate(BaseModel):
@@ -68,6 +78,8 @@ class VehicleUpdate(BaseModel):
     year: Optional[int] = Field(default=None, ge=1900, le=datetime.now().year + 1)
     plate_number: Optional[str] = Field(default=None, min_length=1, max_length=50)
     vin: Optional[str] = Field(default=None, max_length=50)
+    body_type: Optional[BodyType] = None
+    seats: Optional[int] = Field(default=None, ge=1, le=MAX_SEATS)
     daily_rate: Optional[Decimal] = Field(default=None, ge=0, decimal_places=2)
     current_mileage: Optional[int] = Field(default=None, ge=0)
     next_service_km: Optional[int] = Field(default=None, ge=0)
@@ -83,6 +95,14 @@ class VehicleUpdate(BaseModel):
 
     # ✅ NEW: Agency can update features
     features: Optional[List[str]] = None
+
+    @field_validator("body_type", "seats", mode="before")
+    @classmethod
+    def no_clearing(cls, v):
+        # Once set, body type and seats can be changed but not removed.
+        if v is None:
+            raise ValueError("Choose a value")
+        return v
 
     @field_validator("plate_number")
     @classmethod

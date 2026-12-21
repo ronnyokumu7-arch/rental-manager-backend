@@ -411,6 +411,8 @@ class PartnerCarSubmission(Base, AuditMixin):
     inspection_doc = Column(String(500), nullable=True)
     service_doc = Column(String(500), nullable=True)  # optional
     next_service_km = Column(Integer, nullable=True)
+    body_type = Column(String(30), nullable=True)  # one of app.models.vehicles.BODY_TYPES
+    seats = Column(Integer, nullable=True)
     features = Column(JSON, nullable=False, default=list, server_default="[]")
     partner_note = Column(String(500), nullable=True)
 

@@ -17,7 +17,7 @@ TODAY = date(2027, 1, 10)
 
 def _complete(**over) -> PartnerCarSubmission:
     s = PartnerCarSubmission(
-        make="Mazda", model="CX-5", year=2020, plate_number="KAA 1", current_mileage=1000,
+        make="Mazda", model="CX-5", year=2020, plate_number="KAA 1", current_mileage=1000, body_type="mid_suv", seats=5,
         insurance_number="P1", insurance_expiry=date(2027, 6, 1),
         insurance_doc="/api/v1/files/tenant_1/compliance/a.pdf", inspection_doc="/api/v1/files/tenant_1/compliance/b.pdf",
     )
@@ -38,6 +38,8 @@ def test_complete_car_has_nothing_missing():
 @pytest.mark.parametrize(
     "over, expected",
     [
+        ({"body_type": None}, "Body type"),
+        ({"seats": None}, "Number of seats"),
         ({"current_mileage": None}, "Mileage now"),
         ({"insurance_number": None}, "Insurance policy number"),
         ({"insurance_expiry": None}, "Insurance expiry date"),

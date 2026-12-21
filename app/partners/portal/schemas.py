@@ -128,6 +128,8 @@ class PortalCarDetailOut(BaseModel):
     has_inspection_doc: bool
     has_service_doc: bool
     features: list[str]
+    body_type: Optional[str] = None  # set by the agency
+    seats: Optional[int] = None
 
 
 class PortalCarUpdateIn(BaseModel):
