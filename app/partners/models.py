@@ -431,3 +431,116 @@ class PartnerCarSubmission(Base, AuditMixin):
         Index("ix_partner_car_submissions_partner", "tenant_id", "partner_id", "created_at"),
         Index("ix_partner_car_submissions_status", "tenant_id", "status"),
     )
+
+
+class PartnerContractClause(Base, AuditMixin):
+    """One clause of an agency's partner contract template.
+
+    An agency with no rows uses the platform's default clauses
+    (``app.partners.contract_terms.DEFAULT_CLAUSES``). Once the agency saves its
+    own version, these rows ARE its template, in ``display_order``.
+    ``clause_key`` names the default clause a row came from (NULL for the
+    agency's own additions); ``is_active=False`` hides a clause.
+    """
+
+    __tablename__ = "partner_contract_clauses"
+
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
+    clause_key = Column(String(50), nullable=True)
+    title = Column(String(200), nullable=False)
+    content = Column(Text, nullable=False)
+    display_order = Column(Integer, nullable=False)
+    is_active = Column(Boolean, nullable=False, default=True, server_default="true")
+
+    __table_args__ = (
+        Index("ix_partner_contract_clauses_tenant", "tenant_id", "display_order"),
+        Index(
+            "uq_partner_contract_clauses_key",
+            "tenant_id",
+            "clause_key",
+            unique=True,
+            postgresql_where=text("clause_key IS NOT NULL"),
+        ),
+    )
+
+
+class PartnerContract(Base, AuditMixin):
+    """The signed (or to-be-signed) contract between an agency and a partner.
+
+    Digital: sent → (changes_requested → sent …) → partner_signed → signed,
+    or cancelled before it is signed. The partner signs first; the agency's
+    countersignature makes it ``signed`` and starts (or confirms) the
+    partnership. ``terms`` is the exact text both sides saw, frozen when sent,
+    with ``terms_hash`` as its fingerprint.
+
+    Paper: a copy both sides signed by hand, uploaded by the agency. It is
+    ``signed`` from the start and ``document_url`` holds the scan.
+    """
+
+    __tablename__ = "partner_contracts"
+
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
+    partner_id = Column(Integer, ForeignKey("partners.id", ondelete="RESTRICT"), nullable=False)
+    method = Column(String(10), nullable=False)
+    status = Column(String(20), nullable=False)
+    starts_on = Column(Date, nullable=False)
+
+    terms = Column(JSON, nullable=True)
+    terms_hash = Column(String(64), nullable=True)
+    document_url = Column(String(500), nullable=True)
+    sent_at = Column(DateTime(timezone=True), nullable=True)
+    sent_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+
+    partner_note = Column(String(1000), nullable=True)  # the partner's "please change" note
+    changes_requested_at = Column(DateTime(timezone=True), nullable=True)
+
+    partner_signed_at = Column(DateTime(timezone=True), nullable=True)
+    partner_signer_name = Column(String(255), nullable=True)
+    partner_signature_url = Column(String(500), nullable=True)
+    partner_sign_ip = Column(String(64), nullable=True)
+
+    agency_signed_at = Column(DateTime(timezone=True), nullable=True)
+    agency_signed_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    agency_signer_name = Column(String(255), nullable=True)
+    agency_signature_url = Column(String(500), nullable=True)
+
+    agreement_id = Column(Integer, ForeignKey("partner_agreements.id", ondelete="RESTRICT"), nullable=True)
+    cancelled_at = Column(DateTime(timezone=True), nullable=True)
+    cancelled_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    cancel_reason = Column(String(500), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("method IN ('digital', 'paper')", name="ck_partner_contracts_method"),
+        CheckConstraint(
+            "status IN ('sent', 'changes_requested', 'partner_signed', 'signed', 'cancelled')",
+            name="ck_partner_contracts_status",
+        ),
+        CheckConstraint(
+            "method = 'digital' OR (status = 'signed' AND document_url IS NOT NULL)",
+            name="ck_partner_contracts_paper",
+        ),
+        CheckConstraint(
+            "method = 'paper' OR (terms IS NOT NULL AND terms_hash IS NOT NULL)",
+            name="ck_partner_contracts_digital_terms",
+        ),
+        CheckConstraint(
+            "(status = 'signed') = (agreement_id IS NOT NULL)", name="ck_partner_contracts_signed_agreement"
+        ),
+        CheckConstraint(
+            "method = 'paper' OR status NOT IN ('partner_signed', 'signed') OR partner_signed_at IS NOT NULL",
+            name="ck_partner_contracts_partner_signed",
+        ),
+        CheckConstraint(
+            "method = 'paper' OR status <> 'signed' OR agency_signed_at IS NOT NULL",
+            name="ck_partner_contracts_agency_signed",
+        ),
+        Index("ix_partner_contracts_partner", "tenant_id", "partner_id", "created_at"),
+        Index(
+            "uq_partner_contracts_one_open",
+            "partner_id",
+            unique=True,
+            postgresql_where=text("status IN ('sent', 'changes_requested', 'partner_signed')"),
+        ),
+    )

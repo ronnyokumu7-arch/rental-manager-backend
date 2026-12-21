@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>{{ reference }} · {{ terms.title }}</title>
+<style>
+  @page { size: A4; margin: 16mm 16mm 18mm; }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+    font-size: 10pt; line-height: 1.55; color: #0f172a; background: #ffffff;
+    -webkit-print-color-adjust: exact; print-color-adjust: exact;
+  }
+  .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2pt solid #0f172a; padding-bottom: 10pt; margin-bottom: 14pt; }
+  .header h1 { font-size: 17pt; letter-spacing: -0.01em; }
+  .header .meta { text-align: right; font-size: 8.5pt; color: #475569; }
+  .header .meta strong { color: #0f172a; font-size: 10pt; }
+  .status { display: inline-block; margin-top: 4pt; padding: 2pt 8pt; border-radius: 10pt; font-size: 7.5pt; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; background: #ecfdf5; color: #065f46; border: 1pt solid #a7f3d0; }
+  .status.pending { background: #fffbeb; color: #92400e; border-color: #fde68a; }
+  .section-title { font-size: 8pt; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: #64748b; margin: 14pt 0 6pt; }
+  .parties { display: grid; grid-template-columns: 1fr 1fr; gap: 10pt; }
+  .box { border: 1pt solid #e2e8f0; border-radius: 6pt; padding: 8pt 10pt; break-inside: avoid; }
+  .box .role { font-size: 7.5pt; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: #64748b; }
+  .box .name { font-size: 11pt; font-weight: 700; margin: 2pt 0; }
+  .box .line { font-size: 8.5pt; color: #475569; }
+  .key-terms { display: grid; grid-template-columns: 1fr 1fr; gap: 10pt; }
+  .key-terms .value { font-size: 10.5pt; font-weight: 700; }
+  table { width: 100%; border-collapse: collapse; font-size: 9pt; }
+  th { text-align: left; background: #f1f5f9; padding: 5pt 8pt; font-size: 7.5pt; text-transform: uppercase; letter-spacing: 0.06em; color: #475569; }
+  td { padding: 6pt 8pt; border-bottom: 1pt solid #e2e8f0; }
+  td.rate { text-align: right; font-weight: 700; white-space: nowrap; }
+  .muted { color: #64748b; font-size: 8.5pt; }
+  .clause { margin-bottom: 9pt; break-inside: avoid; }
+  .clause h3 { font-size: 10pt; margin-bottom: 2pt; }
+  .clause p { color: #1e293b; white-space: pre-line; }
+  .signatures { display: grid; grid-template-columns: 1fr 1fr; gap: 14pt; margin-top: 6pt; break-inside: avoid; }
+  .sig { border: 1pt solid #e2e8f0; border-radius: 6pt; padding: 10pt; min-height: 110pt; }
+  .sig img { max-height: 54pt; max-width: 100%; display: block; margin: 4pt 0; }
+  .sig .who { font-family: Georgia, serif; font-style: italic; font-size: 11pt; font-weight: 700; }
+  .sig .when { font-size: 8pt; color: #64748b; font-family: monospace; }
+  .sig .empty { height: 54pt; border-bottom: 1pt dashed #cbd5e1; margin: 4pt 0 6pt; }
+  .signing { break-inside: avoid; page-break-inside: avoid; }
+  .footer { margin-top: 16pt; padding-top: 8pt; border-top: 1pt solid #e2e8f0; font-size: 7.5pt; color: #94a3b8; }
+  .footer code { font-family: monospace; color: #475569; }
+</style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <h1>{{ terms.title }}</h1>
+      <div class="muted">{{ terms.agency.name }} and {{ terms.partner.name }}</div>
+    </div>
+    <div class="meta">
+      <strong>{{ reference }}</strong><br>
+      {% if signed %}<span class="status">Signed by both sides</span>{% else %}<span class="status pending">{{ status_label }}</span>{% endif %}
+    </div>
+  </div>
+
+  <div class="section-title">The parties</div>
+  <div class="parties">
+    <div class="box">
+      <div class="role">The Agency</div>
+      <div class="name">{{ terms.agency.name }}</div>
+      {% if terms.agency.address %}<div class="line">{{ terms.agency.address }}</div>{% endif %}
+      {% if terms.agency.phone %}<div class="line">{{ terms.agency.phone }}</div>{% endif %}
+      {% if terms.agency.email %}<div class="line">{{ terms.agency.email }}</div>{% endif %}
+    </div>
+    <div class="box">
+      <div class="role">The Partner (car owner)</div>
+      <div class="name">{{ terms.partner.name }}</div>
+      {% if terms.partner.id_number %}<div class="line">ID {{ terms.partner.id_number }}</div>{% endif %}
+      {% if terms.partner.phone %}<div class="line">{{ terms.partner.phone }}</div>{% endif %}
+      {% if terms.partner.email %}<div class="line">{{ terms.partner.email }}</div>{% endif %}
+    </div>
+  </div>
+
+  <div class="section-title">Key terms</div>
+  <div class="key-terms">
+    <div class="box"><div class="role">Starts on</div><div class="value">{{ starts_on }}</div></div>
+    <div class="box"><div class="role">Payday</div><div class="value">{{ terms.payday }}</div></div>
+  </div>
+
+  <div class="section-title">Cars and the Partner's daily rates</div>
+  {% if terms.cars %}
+  <table>
+    <thead><tr><th>Car</th><th>Number plate</th><th style="text-align:right">Daily rate (KES)</th></tr></thead>
+    <tbody>
+      {% for car in terms.cars %}
+      <tr><td>{{ car.name }}</td><td>{{ car.plate }}</td><td class="rate">{{ car.daily_rate }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">No cars yet. Each car the Partner places with the Agency is added with its daily rate, agreed in writing by both sides.</p>
+  {% endif %}
+
+  <div class="section-title">The agreement</div>
+  {% for clause in terms.clauses %}
+  <div class="clause">
+    <h3>{{ loop.index }}. {{ clause.title }}</h3>
+    <p>{{ clause.content }}</p>
+  </div>
+  {% endfor %}
+
+  <div class="signing">
+  <div class="section-title">Signatures</div>
+  <div class="signatures">
+    <div class="sig">
+      <div class="role muted">For the Partner</div>
+      {% if partner_signature %}<img src="{{ partner_signature }}" alt="">{% else %}<div class="empty"></div>{% endif %}
+      <div class="who">{{ partner_signer or "Not signed yet" }}</div>
+      {% if partner_signed_at %}<div class="when">Signed {{ partner_signed_at }}</div>{% endif %}
+    </div>
+    <div class="sig">
+      <div class="role muted">For {{ terms.agency.name }}</div>
+      {% if agency_signature %}<img src="{{ agency_signature }}" alt="">{% else %}<div class="empty"></div>{% endif %}
+      <div class="who">{{ agency_signer or "Not signed yet" }}</div>
+      {% if agency_signed_at %}<div class="when">Signed {{ agency_signed_at }}</div>{% endif %}
+    </div>
+  </div>
+  </div>
+
+  <div class="footer">
+    Signed electronically in Rental Garage. Contract fingerprint <code>{{ fingerprint }}</code>.
+    Any change to the wording changes the fingerprint.
+  </div>
+</body>
+</html>

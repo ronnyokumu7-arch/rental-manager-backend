@@ -143,3 +143,43 @@ async def send_partner_email_changed_email(to_old: str, full_name: str, agency_n
             preview_text="The email on your partner account was changed.",
         ),
     )
+
+
+_CONTRACT_EMAIL = {
+    "ready": (
+        "Your partnership contract from {agency} is ready",
+        "Your contract is ready",
+        "<p><strong>{agency}</strong> sent you your partnership contract. It sets out how the partnership works: "
+        "your cars and daily rates, when you're paid, and what each side looks after.</p>"
+        "<p>Read it in your partner account. If you're happy, sign it there. If something needs changing, "
+        "ask for changes and {agency} will send an updated version.</p>",
+        "Read and Sign",
+    ),
+    "updated": (
+        "{agency} updated your partnership contract",
+        "Your contract was updated",
+        "<p><strong>{agency}</strong> sent your contract again with changes. Please read it once more, "
+        "then sign it or ask for further changes.</p>",
+        "Read the New Version",
+    ),
+    "signed": (
+        "Your partnership contract with {agency} is signed",
+        "Signed by both sides",
+        "<p><strong>{agency}</strong> countersigned your contract, so it is now signed by both sides. "
+        "You can read it or download a PDF copy in your partner account at any time.</p>",
+        "View My Contract",
+    ),
+}
+
+
+async def send_partner_contract_email(to: str, full_name: str, agency_name: str, kind: str) -> bool:
+    """Contract ready to sign, updated, or signed by both sides. Links to the portal, never to the contract text."""
+    subject, title, paragraph, cta = _CONTRACT_EMAIL[kind]
+    agency = escape(agency_name)
+    link = f"{settings.frontend_url}/partner/contract"
+    body = f"<p>Dear {escape(full_name)},</p>{paragraph.format(agency=agency)}"
+    return await _send(
+        to,
+        subject.format(agency=agency_name),
+        _premium_template(title=title, body=body, cta_text=cta, cta_url=link, preview_text=subject.format(agency=agency_name)),
+    )
