@@ -7,7 +7,7 @@ from pydantic import ValidationError
 
 from app.core.errors import BadRequestError
 from app.partners.contract_terms import DEFAULT_CLAUSES, payday_text, terms_hash
-from app.partners.contracts import SignIn, check_start_date, decode_signature
+from app.partners.contracts import SignIn, check_start_date, decode_signature, signer_name
 from app.partners.models import PartnerAgreement
 
 PNG = base64.b64encode(
@@ -61,10 +61,11 @@ def test_bad_signatures_refused(value):
         decode_signature(value)
 
 
-def test_signer_name_is_tidied_and_required():
-    assert SignIn(signer_name="  Jane   Wanjiru ", signature="x" * 30, agree=True).signer_name == "Jane Wanjiru"
+def test_signer_name_comes_from_the_account_not_the_form():
+    assert signer_name("  Jane   Wanjiru ") == "Jane Wanjiru"
+    assert SignIn(signature="x" * 30, agree=True).agree is True
     with pytest.raises(ValidationError):
-        SignIn(signer_name="  ", signature="x" * 30, agree=True)
+        SignIn(signer_name="Someone Else", signature="x" * 30, agree=True)
 
 
 def test_start_date_window():

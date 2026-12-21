@@ -13,7 +13,7 @@ from typing import Optional
 
 from fastapi import Request, UploadFile
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -40,17 +40,15 @@ class _Strict(BaseModel):
 
 
 class SignIn(_Strict):
-    signer_name: str = Field(..., min_length=3, max_length=255)
+    """No name in here: the signer's name always comes from the logged-in account."""
+
     signature: str = Field(..., min_length=20, max_length=1_500_000)  # data:image/png;base64,...
     agree: bool
 
-    @field_validator("signer_name")
-    @classmethod
-    def _tidy(cls, value: str) -> str:
-        value = " ".join(value.split())
-        if len(value) < 3:
-            raise ValueError("Type your full name")
-        return value
+
+def signer_name(full_name: str) -> str:
+    """The name printed under a signature, taken from the signer's own account."""
+    return " ".join((full_name or "").split())[:255]
 
 
 class ContractOut(BaseModel):

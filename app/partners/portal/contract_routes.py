@@ -21,6 +21,7 @@ from app.partners.contract_pdf import contract_pdf
 from app.partners.contracts import (
     ContractOut,
     SignIn,
+    signer_name,
     check_intact,
     client_ip,
     contract_out,
@@ -84,7 +85,7 @@ async def sign_contract(
     check_intact(contract)
     signature = decode_signature(payload.signature)
     contract.partner_signature_url = await store_signature(signature, partner.tenant_id, f"partner_contract_{contract.id}_partner")
-    contract.partner_signer_name = payload.signer_name
+    contract.partner_signer_name = signer_name(partner.full_name)
     contract.partner_signed_at = utcnow()
     contract.partner_sign_ip = client_ip(request)
     contract.status = "partner_signed"

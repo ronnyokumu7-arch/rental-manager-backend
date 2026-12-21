@@ -31,6 +31,7 @@ from app.partners.contract_terms import build_terms, terms_hash
 from app.partners.contracts import (
     ContractOut,
     SignIn,
+    signer_name,
     check_intact,
     check_start_date,
     contract_out,
@@ -260,7 +261,7 @@ async def countersign_contract(
     was_live = is_live(await current_agreement(db, user.tenant_id, partner_id))
     agreement = await _start_partnership(db, user, partner, contract.starts_on)
     contract.agency_signature_url = await store_signature(signature, user.tenant_id, f"partner_contract_{contract.id}_agency")
-    contract.agency_signer_name = payload.signer_name
+    contract.agency_signer_name = signer_name(user.full_name)
     contract.agency_signed_at = utcnow()
     contract.agency_signed_by = user.id
     contract.agreement_id = agreement.id
