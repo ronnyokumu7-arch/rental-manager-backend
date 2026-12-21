@@ -160,6 +160,7 @@ class AssignedVehicleOut(BaseModel):
     daily_rate: Decimal
     assigned_at: datetime
     waiting_for_contract: bool = False  # assigned before the contract is signed; earns nothing yet
+    proposed_daily_rate: Optional[Decimal] = None  # a new rate waiting for the partner to sign an add-on
 
 
 class CycleStatementOut(BaseModel):

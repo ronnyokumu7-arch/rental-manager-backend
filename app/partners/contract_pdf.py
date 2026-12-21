@@ -1,4 +1,4 @@
-"""The PDF of a digital partner contract: its frozen wording plus both signatures."""
+"""The PDF of a digital partner contract, add-on or notice: its frozen wording plus the signatures."""
 import asyncio
 import logging
 from datetime import date, datetime
@@ -29,6 +29,7 @@ async def contract_pdf(contract: PartnerContract) -> bytes:
         raise BadRequestError(title="No PDF for paper contracts", message="Open the signed copy instead.")
     html = template_env.get_template("partner_contract.html").render(
         reference=reference(contract),
+        kind=contract.kind or "contract",
         terms=contract.terms,
         starts_on=date.fromisoformat(contract.terms["starts_on"]).strftime("%d %b %Y"),
         signed=contract.status == "signed",

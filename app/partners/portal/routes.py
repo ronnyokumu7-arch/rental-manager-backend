@@ -138,6 +138,7 @@ async def cars(partner: Partner = Depends(get_current_partner), db: AsyncSession
                 PartnerVehicleAssignment.daily_rate,
                 PartnerVehicleAssignment.assigned_at,
                 PartnerVehicleAssignment.agreement_id,
+                PartnerVehicleAssignment.proposed_daily_rate,
                 Vehicle.make,
                 Vehicle.model,
                 Vehicle.year,
@@ -212,6 +213,7 @@ async def cars(partner: Partner = Depends(get_current_partner), db: AsyncSession
                 daily_rate=r.daily_rate,
                 with_partner_since=r.assigned_at,
                 waiting_for_contract=r.agreement_id is None,
+                proposed_daily_rate=r.proposed_daily_rate,
                 current_trip=(
                     PortalRunningTripOut(
                         destination=trip.destination, started_at=trip.started_at, due_back_at=trip.scheduled_return_at

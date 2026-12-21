@@ -26,6 +26,7 @@ from app.partners.contracts import (
     client_ip,
     contract_out,
     decode_signature,
+    doc_name,
     get_contract,
     list_contracts,
     reference,
@@ -81,7 +82,7 @@ async def sign_contract(
         raise BadRequestError(title="Please confirm", message="Tick the box to confirm you have read and agree to this contract.")
     contract = await get_contract(db, partner.tenant_id, partner.id, contract_id, for_update=True)
     if contract.status != "sent":
-        raise BadRequestError(title="Nothing to sign", message="This contract isn't waiting for your signature.")
+        raise BadRequestError(title="Nothing to sign", message=f"This {doc_name(contract)} isn't waiting for your signature.")
     check_intact(contract)
     signature = decode_signature(payload.signature)
     contract.partner_signature_url = await store_signature(signature, partner.tenant_id, f"partner_contract_{contract.id}_partner")
@@ -91,8 +92,9 @@ async def sign_contract(
     contract.status = "partner_signed"
     await _tell_agency(
         db, partner, contract,
-        f"{partner.full_name} signed their contract",
-        f"{partner.full_name} signed contract {reference(contract)}. Countersign it to confirm the partnership.",
+        f"{partner.full_name} signed their {doc_name(contract)}",
+        f"{partner.full_name} signed {doc_name(contract)} {reference(contract)}. "
+        + ("Countersign it to make its changes apply." if contract.kind == "addendum" else "Countersign it to confirm the partnership."),
         "Countersign",
     )
     await db.commit()
@@ -116,7 +118,7 @@ async def request_changes(
     contract.partner_note, contract.changes_requested_at, contract.status = note, utcnow(), "changes_requested"
     await _tell_agency(
         db, partner, contract,
-        f"{partner.full_name} asked for contract changes",
+        f"{partner.full_name} asked for changes to their {doc_name(contract)}",
         f"{partner.full_name} wrote: {note}",
         "Review",
     )

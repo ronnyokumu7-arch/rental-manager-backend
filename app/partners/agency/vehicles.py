@@ -17,8 +17,9 @@ from app.partners.agency.deps import require_partner_admin
 from app.partners.agency.lookups import get_partner, live_agreement
 from app.partners.agency.presenters import vehicle_out
 from app.partners.agency.schemas import VehicleAssignIn, VehicleRateIn
-from app.partners.contracts import ensure_cars_can_change
-from app.partners.models import PartnerTrip, PartnerTripStatus, PartnerVehicleAssignment
+from app.partners.addendums import record_take_back, replace_rate
+from app.partners.contracts import ensure_cars_can_change, reference as contract_reference, signed_contract, signer_name
+from app.partners.models import PartnerNotification, PartnerTrip, PartnerTripStatus, PartnerVehicleAssignment
 from app.partners.security import utcnow
 from app.schemas.standard_response import success_with_data
 from app.services.activity_logs.service import ActivityLogService
@@ -107,8 +108,12 @@ async def assign_vehicle(
     if not partner.is_active or partner.is_suspended:
         raise BadRequestError(title="Partner Unavailable", message=f"{partner.full_name}'s account is suspended or inactive.")
     await ensure_cars_can_change(db, user.tenant_id, partner_id)
-    # Before the contract is signed the car waits (no agreement) and earns nothing.
     agreement = await live_agreement(db, user.tenant_id, partner_id)
+    signed = await signed_contract(db, user.tenant_id, partner_id)
+    # The car waits (no agreement, earns nothing) until a signature covers it: the contract,
+    # or an add-on once a contract is signed. Only a partnership that went live before
+    # contracts existed (live, no signed contract) takes cars at once.
+    link_now = agreement is not None and signed is None
     vehicle = await _agency_vehicle(db, user.tenant_id, payload.vehicle_id)
     if vehicle.is_archived or vehicle.status == VehicleStatus.retired:
         raise BadRequestError(title="Vehicle Unavailable", message="Archived or retired cars can't be assigned.")
@@ -122,7 +127,7 @@ async def assign_vehicle(
         tenant_id=user.tenant_id,
         partner_id=partner.id,
         vehicle_id=vehicle.id,
-        agreement_id=agreement.id if agreement else None,
+        agreement_id=agreement.id if link_now else None,
         daily_rate=payload.daily_rate,
         assigned_at=utcnow(),
         created_by=user.id,
@@ -139,7 +144,8 @@ async def assign_vehicle(
     return success_with_data(
         "Car Assigned",
         f"{vehicle.plate_number} now belongs to {partner.full_name} at {payload.daily_rate:,.2f} a day. "
-        + ("It earns from the next trip that starts." if agreement else
+        + ("It earns from the next trip that starts." if link_now else
+           "It earns once the partner signs an add-on for it. Send the add-on from the contract card." if signed else
            "It will be listed in their contract and earns from its first trip after the contract is signed."),
         {"vehicle": vehicle_out(assignment, vehicle).model_dump(mode="json")},
     )
@@ -159,24 +165,33 @@ async def change_vehicle_rate(
     await ensure_cars_can_change(db, user.tenant_id, partner_id)
     vehicle = await _agency_vehicle(db, user.tenant_id, vehicle_id)
     current = await _open_assignment(db, user.tenant_id, partner_id, vehicle_id)
+
+    if current.agreement_id is not None and await signed_contract(db, user.tenant_id, partner_id) is not None:
+        # Under a signed contract a new rate waits for the partner's signature on an add-on.
+        if payload.daily_rate == current.daily_rate:
+            if current.proposed_daily_rate is None:
+                raise BadRequestError(title="Same Rate", message="That's already this car's partner rate.")
+            current.proposed_daily_rate = None
+            message = f"The proposed new rate for {vehicle.plate_number} is withdrawn. It keeps earning {current.daily_rate:,.2f} a day."
+        elif payload.daily_rate == current.proposed_daily_rate:
+            raise BadRequestError(title="Same Rate", message="That new rate is already waiting for the partner's signature.")
+        else:
+            current.proposed_daily_rate = payload.daily_rate
+            message = (
+                f"{payload.daily_rate:,.2f} a day for {vehicle.plate_number} waits for the partner to sign an add-on. "
+                f"Until then it earns {current.daily_rate:,.2f}. Send the add-on from the contract card."
+            )
+        await db.flush()
+        await _log(
+            db, user, "partner_vehicle_rate_proposed", "Partner Car Rate Proposed", partner.id, vehicle,
+            current_rate=str(current.daily_rate), proposed_rate=str(current.proposed_daily_rate),
+        )
+        await db.commit()
+        return success_with_data("Rate Waiting For Signature", message, {"vehicle": vehicle_out(current, vehicle).model_dump(mode="json")})
+
     if current.daily_rate == payload.daily_rate:
         raise BadRequestError(title="Same Rate", message="That's already this car's partner rate.")
-
-    now = utcnow()
-    current.unassigned_at = now
-    current.unassigned_by = user.id
-    await db.flush()  # free the one-open-row slot before opening the new row
-    replacement = PartnerVehicleAssignment(
-        tenant_id=user.tenant_id,
-        partner_id=partner.id,
-        vehicle_id=vehicle.id,
-        agreement_id=current.agreement_id,
-        daily_rate=payload.daily_rate,
-        assigned_at=now,
-        created_by=user.id,
-    )
-    db.add(replacement)
-    await db.flush()
+    replacement = await replace_rate(db, current, payload.daily_rate, user.id, current.agreement_id)
     await _log(
         db, user, "partner_vehicle_rate_changed", "Partner Car Rate Changed", partner.id, vehicle,
         old_rate=str(current.daily_rate), new_rate=str(payload.daily_rate),
@@ -222,7 +237,22 @@ async def remove_vehicle(
     assignment.unassigned_at = utcnow()
     assignment.unassigned_by = user.id
     vehicle.partner_id = None
-    await _log(db, user, "partner_vehicle_removed", "Partner Car Removed", partner.id, vehicle)
+    # A car that was part of a signed contract leaves a notice in the partner's contract history.
+    signed = await signed_contract(db, user.tenant_id, partner_id) if assignment.agreement_id else None
+    agreement = await live_agreement(db, user.tenant_id, partner_id) if signed else None
+    if signed and agreement:
+        notice = await record_take_back(
+            db, user_id=user.id, signer=signer_name(user.full_name), partner=partner, parent=signed,
+            agreement=agreement, vehicle=vehicle, rate=assignment.daily_rate,
+        )
+        db.add(PartnerNotification(
+            tenant_id=partner.tenant_id, partner_id=partner.id, type="contract",
+            title=f"{vehicle.plate_number} was taken back",
+            message=f"Your agency took back {vehicle.plate_number}. The notice is in your contract history.",
+            action_url=f"/partner/contract/{notice.id}",
+        ))
+    await _log(db, user, "partner_vehicle_removed", "Partner Car Removed", partner.id, vehicle,
+               **({"notice": contract_reference(notice)} if signed and agreement else {}))
     await db.commit()
     return success_with_data(
         "Car Removed",

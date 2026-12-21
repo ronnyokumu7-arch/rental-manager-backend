@@ -49,7 +49,8 @@ class PortalCarOut(BaseModel):
     state: CarState
     daily_rate: Decimal  # what the partner earns per day, never the client price
     with_partner_since: datetime
-    waiting_for_contract: bool = False  # earns once the partnership contract is signed
+    waiting_for_contract: bool = False  # earns once the partnership contract (or an add-on) is signed
+    proposed_daily_rate: Optional[Decimal] = None  # a new rate in an add-on waiting for signatures
     current_trip: Optional[PortalRunningTripOut]
     earned_this_cycle: Decimal
     earned_total: Decimal
@@ -118,6 +119,7 @@ class PortalCarDetailOut(BaseModel):
     daily_rate: Decimal  # what the partner earns per day
     with_partner_since: datetime
     waiting_for_contract: bool = False
+    proposed_daily_rate: Optional[Decimal] = None
     current_mileage: int
     next_service_km: Optional[int]
     service_status: ServiceStatus

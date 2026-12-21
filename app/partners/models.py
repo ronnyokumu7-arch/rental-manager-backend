@@ -317,6 +317,8 @@ class PartnerVehicleAssignment(Base, AuditMixin):
     # NULL while the car waits for the partnership contract to be signed; it earns nothing until then.
     agreement_id = Column(Integer, ForeignKey("partner_agreements.id", ondelete="RESTRICT"), nullable=True)
     daily_rate = Column(Numeric(10, 2), nullable=False)
+    # A new rate waiting for the partner to sign an add-on; the car earns at daily_rate until then.
+    proposed_daily_rate = Column(Numeric(10, 2), nullable=True)
     assigned_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
     unassigned_at = Column(DateTime(timezone=True), nullable=True)
     unassigned_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
@@ -479,6 +481,11 @@ class PartnerContract(Base, AuditMixin):
 
     Paper: a copy both sides signed by hand, uploaded by the agency. It is
     ``signed`` from the start and ``document_url`` holds the scan.
+
+    ``kind``: ``contract`` (the partnership contract), ``addendum`` (an add-on
+    to a signed contract: new cars and new rates, signed the same way) or
+    ``notice`` (a record for the partner, e.g. a car taken back; never signed by
+    the partner). Add-ons and notices point at their contract via ``parent_id``.
     """
 
     __tablename__ = "partner_contracts"
@@ -486,6 +493,8 @@ class PartnerContract(Base, AuditMixin):
     id = Column(Integer, primary_key=True)
     tenant_id = Column(Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
     partner_id = Column(Integer, ForeignKey("partners.id", ondelete="RESTRICT"), nullable=False)
+    kind = Column(String(20), nullable=False, default="contract", server_default="contract")
+    parent_id = Column(Integer, ForeignKey("partner_contracts.id", ondelete="RESTRICT"), nullable=True)
     method = Column(String(10), nullable=False)
     status = Column(String(20), nullable=False)
     starts_on = Column(Date, nullable=False)

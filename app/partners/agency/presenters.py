@@ -39,6 +39,7 @@ def vehicle_out(assignment: PartnerVehicleAssignment, vehicle: Vehicle) -> Assig
         daily_rate=assignment.daily_rate,
         assigned_at=assignment.assigned_at,
         waiting_for_contract=assignment.agreement_id is None,
+        proposed_daily_rate=assignment.proposed_daily_rate,
     )
 
 

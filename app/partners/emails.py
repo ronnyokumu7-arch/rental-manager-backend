@@ -169,6 +169,28 @@ _CONTRACT_EMAIL = {
         "You can read it or download a PDF copy in your partner account at any time.</p>",
         "View My Contract",
     ),
+    "addendum_ready": (
+        "{agency} sent you an add-on to your contract",
+        "An add-on is ready to sign",
+        "<p><strong>{agency}</strong> sent you an add-on to your partnership contract. It lists new cars or "
+        "new daily rates. Nothing changes until you both sign it.</p>"
+        "<p>Read it in your partner account, then sign it or ask for changes.</p>",
+        "Read and Sign",
+    ),
+    "addendum_updated": (
+        "{agency} updated the add-on to your contract",
+        "The add-on was updated",
+        "<p><strong>{agency}</strong> sent the add-on again with changes. Please read it once more, "
+        "then sign it or ask for further changes.</p>",
+        "Read the New Version",
+    ),
+    "addendum_signed": (
+        "The add-on to your contract with {agency} is signed",
+        "Add-on signed by both sides",
+        "<p><strong>{agency}</strong> countersigned the add-on, so its changes now apply. "
+        "You can read it or download a PDF copy in your partner account at any time.</p>",
+        "View My Contract",
+    ),
 }
 
 

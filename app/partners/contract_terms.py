@@ -146,24 +146,13 @@ def _money(value: Decimal) -> str:
     return f"{Decimal(value).quantize(Decimal('0.01'))}"
 
 
-async def build_terms(
-    db: AsyncSession,
-    *,
-    tenant_id: int,
-    partner: Partner,
-    starts_on: date,
-    payout_day: Optional[int],
-    assignments: list[tuple],
-) -> dict:
-    """The full contract as both sides will read it. ``assignments`` are (assignment, vehicle) pairs."""
+async def parties(db: AsyncSession, tenant_id: int, partner: Partner) -> dict:
+    """The agency and the partner, as printed at the top of every contract document."""
     tenant = (await db.execute(select(Tenant).where(Tenant.id == tenant_id))).scalar_one()
     profile = (
         await db.execute(select(TenantProfile).where(TenantProfile.tenant_id == tenant_id))
     ).scalar_one_or_none()
-    clauses, _ = await template_clauses(db, tenant_id)
     return {
-        "version": TERMS_VERSION,
-        "title": "Car partnership agreement",
         "agency": {
             "name": (profile.company_name if profile and profile.company_name else tenant.name),
             "address": profile.address if profile else None,
@@ -176,6 +165,29 @@ async def build_terms(
             "phone": partner.phone_number,
             "id_number": partner.id_number,
         },
+    }
+
+
+def money_text(value: Decimal) -> str:
+    return _money(value)
+
+
+async def build_terms(
+    db: AsyncSession,
+    *,
+    tenant_id: int,
+    partner: Partner,
+    starts_on: date,
+    payout_day: Optional[int],
+    assignments: list[tuple],
+) -> dict:
+    """The full contract as both sides will read it. ``assignments`` are (assignment, vehicle) pairs."""
+    clauses, _ = await template_clauses(db, tenant_id)
+    return {
+        "version": TERMS_VERSION,
+        "kind": "contract",
+        "title": "Car partnership agreement",
+        **await parties(db, tenant_id, partner),
         "starts_on": starts_on.isoformat(),
         "payday": payday_text(payout_day or starts_on.day),
         "cars": [

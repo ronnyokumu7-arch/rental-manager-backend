@@ -52,7 +52,7 @@
     </div>
     <div class="meta">
       <strong>{{ reference }}</strong><br>
-      {% if signed %}<span class="status">Signed by both sides</span>{% else %}<span class="status pending">{{ status_label }}</span>{% endif %}
+      {% if kind == "notice" %}<span class="status">Notice on record</span>{% elif signed %}<span class="status">Signed by both sides</span>{% else %}<span class="status pending">{{ status_label }}</span>{% endif %}
     </div>
   </div>
 
@@ -74,13 +74,51 @@
     </div>
   </div>
 
+  {% if kind == "contract" %}
   <div class="section-title">Key terms</div>
   <div class="key-terms">
     <div class="box"><div class="role">Starts on</div><div class="value">{{ starts_on }}</div></div>
     <div class="box"><div class="role">Payday</div><div class="value">{{ terms.payday }}</div></div>
   </div>
+  {% else %}
+  <div class="section-title">Key terms</div>
+  <div class="key-terms">
+    <div class="box"><div class="role">Changes contract</div><div class="value">{{ terms.parent_reference }}</div></div>
+    {% if kind == "notice" %}
+    <div class="box"><div class="role">Date</div><div class="value">{{ starts_on }}</div></div>
+    {% else %}
+    <div class="box"><div class="role">Takes effect</div><div class="value">{% if signed %}{{ agency_signed_at }}{% else %}Once both sides sign{% endif %}</div></div>
+    {% endif %}
+  </div>
+  {% endif %}
 
-  <div class="section-title">Cars and the Partner's daily rates</div>
+  {% if kind == "notice" %}
+  <div class="section-title">Car taken back</div>
+  <table>
+    <thead><tr><th>Car</th><th>Number plate</th><th style="text-align:right">Last daily rate (KES)</th></tr></thead>
+    <tbody>
+      {% for car in terms.removed_cars %}
+      <tr><td>{{ car.name }}</td><td>{{ car.plate }}</td><td class="rate">{{ car.daily_rate }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+
+  {% if kind == "addendum" and terms.rate_changes %}
+  <div class="section-title">New daily rates</div>
+  <table>
+    <thead><tr><th>Car</th><th>Number plate</th><th style="text-align:right">Old rate (KES)</th><th style="text-align:right">New rate (KES)</th></tr></thead>
+    <tbody>
+      {% for car in terms.rate_changes %}
+      <tr><td>{{ car.name }}</td><td>{{ car.plate }}</td><td class="rate muted">{{ car.old_rate }}</td><td class="rate">{{ car.new_rate }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+
+  {% if kind == "contract" or terms.cars %}
+  <div class="section-title">{% if kind == "addendum" %}Cars joining the partnership{% else %}Cars and the Partner's daily rates{% endif %}</div>
+  {% endif %}
   {% if terms.cars %}
   <table>
     <thead><tr><th>Car</th><th>Number plate</th><th style="text-align:right">Daily rate (KES)</th></tr></thead>
@@ -90,11 +128,11 @@
       {% endfor %}
     </tbody>
   </table>
-  {% else %}
+  {% elif kind == "contract" %}
   <p class="muted">No cars yet. Each car the Partner places with the Agency is added with its daily rate, agreed in writing by both sides.</p>
   {% endif %}
 
-  <div class="section-title">The agreement</div>
+  <div class="section-title">{% if kind == "notice" %}The notice{% else %}The agreement{% endif %}</div>
   {% for clause in terms.clauses %}
   <div class="clause">
     <h3>{{ loop.index }}. {{ clause.title }}</h3>
@@ -102,6 +140,12 @@
   </div>
   {% endfor %}
 
+  {% if kind == "notice" %}
+  <div class="footer">
+    Recorded in Rental Garage by {{ agency_signer }} for {{ terms.agency.name }} on {{ agency_signed_at }}.
+    No signature is needed. Fingerprint <code>{{ fingerprint }}</code>.
+  </div>
+  {% else %}
   <div class="signing">
   <div class="section-title">Signatures</div>
   <div class="signatures">
@@ -124,5 +168,6 @@
     Signed electronically in Rental Garage. Contract fingerprint <code>{{ fingerprint }}</code>.
     Any change to the wording changes the fingerprint.
   </div>
+  {% endif %}
 </body>
 </html>

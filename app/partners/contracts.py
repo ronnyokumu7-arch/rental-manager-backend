@@ -56,6 +56,8 @@ class ContractOut(BaseModel):
 
     id: int
     reference: str
+    kind: str = "contract"  # contract | addendum | notice
+    parent_reference: Optional[str] = None  # the contract an add-on or notice belongs to
     method: str
     status: str
     starts_on: date
@@ -78,10 +80,17 @@ def reference(contract: PartnerContract) -> str:
     return f"PC-{contract.id:05d}"
 
 
+def doc_name(contract: PartnerContract) -> str:
+    """How to call this document in messages."""
+    return {"addendum": "add-on", "notice": "notice"}.get(contract.kind, "contract")
+
+
 def contract_out(contract: PartnerContract) -> ContractOut:
     return ContractOut(
         id=contract.id,
         reference=reference(contract),
+        kind=contract.kind or "contract",
+        parent_reference=f"PC-{contract.parent_id:05d}" if contract.parent_id else None,
         method=contract.method,
         status=contract.status,
         starts_on=contract.starts_on,
@@ -173,14 +182,39 @@ async def open_contract(db: AsyncSession, tenant_id: int, partner_id: int) -> Op
     ).scalar_one_or_none()
 
 
+async def signed_contract(db: AsyncSession, tenant_id: int, partner_id: int) -> Optional[PartnerContract]:
+    """The signed contract (not an add-on or notice) behind the running partnership, if any.
+
+    A partnership that went live before contracts existed has none: its cars and
+    rates still change straight away. One with a signed contract changes only
+    through add-ons.
+    """
+    return (
+        await db.execute(
+            select(PartnerContract)
+            .join(PartnerAgreement, PartnerAgreement.id == PartnerContract.agreement_id)
+            .where(
+                PartnerContract.tenant_id == tenant_id,
+                PartnerContract.partner_id == partner_id,
+                PartnerContract.kind == "contract",
+                PartnerContract.status == "signed",
+                PartnerAgreement.tenant_id == tenant_id,
+                PartnerAgreement.status == PartnerAgreementStatus.active,
+            )
+            .order_by(PartnerContract.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+
 async def ensure_cars_can_change(db: AsyncSession, tenant_id: int, partner_id: int) -> None:
     """Cars and rates can't change while a contract listing them is out for signature."""
     contract = await open_contract(db, tenant_id, partner_id)
     if contract is not None and contract.status in ("sent", "partner_signed"):
         raise BadRequestError(
-            title="Contract waiting for signatures",
+            title="Waiting for signatures",
             message=f"{reference(contract)} lists this partner's cars and rates. "
-            "Cancel it first, make the change, then send a new contract.",
+            f"Cancel that {doc_name(contract)} first, make the change, then send it again.",
         )
 
 
