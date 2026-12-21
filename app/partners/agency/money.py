@@ -4,7 +4,8 @@ The ledger is append-only. A mistake is corrected by reversing the entry:
 a new entry of the same type and amount that points at the original, so the
 pair nets to zero and the history shows exactly what happened.
 """
-from typing import Optional
+from datetime import date
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, Query, Request, status
 from sqlalchemy import select
@@ -16,9 +17,25 @@ from app.core.limiter import limiter
 from app.db.database import get_db
 from app.models.users import User
 from app.partners.agency.deps import require_partner_admin
-from app.partners.agency.lookups import current_agreement, get_partner, local_today, statement_for, cycle_for
+from app.models.vehicles import Vehicle
+from app.partners.agency.lookups import (
+    agreement_cycles,
+    current_agreement,
+    cycle_for,
+    get_partner,
+    local_today,
+    statement_for,
+)
 from app.partners.agency.presenters import statement_out
-from app.partners.agency.schemas import DeductionIn, LedgerEntryOut, PayoutIn, ReasonIn
+from app.partners.agency.schemas import (
+    DeductionIn,
+    LedgerCycleOut,
+    LedgerEntryOut,
+    LedgerFiltersOut,
+    LedgerVehicleOut,
+    PayoutIn,
+    ReasonIn,
+)
 from app.partners.models import (
     Partner,
     PartnerLedgerEntry,
@@ -73,15 +90,32 @@ async def list_ledger(
     partner_id: int,
     limit: int = Query(100, ge=1, le=500),
     before_id: Optional[int] = Query(None, ge=1),
+    entry_type: Optional[Literal["earning", "deduction", "payout"]] = Query(None),
+    vehicle_id: Optional[int] = Query(None, ge=1),
+    period_from: Optional[date] = Query(None, description="First day included (a cycle's start)."),
+    period_to: Optional[date] = Query(None, description="First day NOT included (a cycle's payday)."),
     user: User = Depends(require_partner_admin),
     db: AsyncSession = Depends(get_db),
 ):
+    """Newest first. Filters match the statement: an entry belongs to the cycle
+    its period_date falls in, and a reversal shares its original's type,
+    car and period_date, so it is listed alongside it."""
+    if period_from is not None and period_to is not None and period_to <= period_from:
+        raise BadRequestError(title="Invalid Period", message="The period must end after it starts.")
     await get_partner(db, user.tenant_id, partner_id)
     stmt = select(PartnerLedgerEntry).where(
         PartnerLedgerEntry.tenant_id == user.tenant_id, PartnerLedgerEntry.partner_id == partner_id
     )
     if before_id is not None:
         stmt = stmt.where(PartnerLedgerEntry.id < before_id)
+    if entry_type is not None:
+        stmt = stmt.where(PartnerLedgerEntry.entry_type == PartnerLedgerEntryType(entry_type))
+    if vehicle_id is not None:
+        stmt = stmt.where(PartnerLedgerEntry.vehicle_id == vehicle_id)
+    if period_from is not None:
+        stmt = stmt.where(PartnerLedgerEntry.period_date >= period_from)
+    if period_to is not None:
+        stmt = stmt.where(PartnerLedgerEntry.period_date < period_to)
     entries = (await db.execute(stmt.order_by(PartnerLedgerEntry.id.desc()).limit(limit))).scalars().all()
 
     reversed_ids = set(
@@ -102,6 +136,39 @@ async def list_ledger(
         out.reversed = e.id in reversed_ids
         result.append(out)
     return result
+
+
+@router.get("/{partner_id}/ledger/filters", response_model=LedgerFiltersOut)
+async def ledger_filters(
+    partner_id: int,
+    user: User = Depends(require_partner_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """The payout cycles and cars the partner's transactions can be filtered by."""
+    await get_partner(db, user.tenant_id, partner_id)
+    agreement = await current_agreement(db, user.tenant_id, partner_id)
+    today = local_today(utcnow())
+    cycles = agreement_cycles(agreement, today) if agreement is not None else []
+    vehicles = (
+        await db.execute(
+            select(Vehicle.id, Vehicle.plate_number)
+            .where(
+                Vehicle.tenant_id == user.tenant_id,
+                Vehicle.id.in_(
+                    select(PartnerLedgerEntry.vehicle_id).where(
+                        PartnerLedgerEntry.tenant_id == user.tenant_id,
+                        PartnerLedgerEntry.partner_id == partner_id,
+                        PartnerLedgerEntry.vehicle_id.is_not(None),
+                    )
+                ),
+            )
+            .order_by(Vehicle.plate_number)
+        )
+    ).all()
+    return LedgerFiltersOut(
+        cycles=[LedgerCycleOut(start=c.start, end=c.end, current=c.contains(today)) for c in cycles],
+        vehicles=[LedgerVehicleOut(id=v.id, plate_number=v.plate_number) for v in vehicles],
+    )
 
 
 @router.post("/{partner_id}/payouts", status_code=status.HTTP_201_CREATED)

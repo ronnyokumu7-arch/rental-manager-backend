@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import BadRequestError, NotFoundError
 from app.models.tenants import Tenant
 from app.models.vehicles import Vehicle
-from app.partners.cycles import PayoutCycle, cycle_containing
+from app.partners.cycles import PayoutCycle, cycle_containing, cycles_between
 from app.partners.earnings import PLATFORM_TZ
 from app.partners.models import (
     Partner,
@@ -122,6 +122,11 @@ def cycle_for(agreement: PartnerAgreement, on: date, requested_start: Optional[d
             message=f"Payout cycles start on {cycle.start:%d %b %Y}. Choose a cycle's first day.",
         )
     return cycle
+
+
+def agreement_cycles(agreement: PartnerAgreement, today: date) -> list[PayoutCycle]:
+    """Every payout cycle of the agreement up to the one containing today, newest first."""
+    return list(cycles_between(agreement.starts_on, today, agreement.payout_day, agreement.ended_on))[::-1]
 
 
 async def statement_for(

@@ -195,6 +195,24 @@ class LedgerEntryOut(BaseModel):
     created_by: Optional[int]
 
 
+class LedgerCycleOut(BaseModel):
+    start: date
+    end: date  # payday; not included in the cycle
+    current: bool
+
+
+class LedgerVehicleOut(BaseModel):
+    id: int
+    plate_number: str
+
+
+class LedgerFiltersOut(BaseModel):
+    """What the agency can filter a partner's transactions by."""
+
+    cycles: list[LedgerCycleOut]  # newest first
+    vehicles: list[LedgerVehicleOut]
+
+
 class PartnerListItemOut(BaseModel):
     id: int
     full_name: str
