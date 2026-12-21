@@ -37,11 +37,12 @@ from app.partners.portal.schemas import (
     PortalAgreementOut,
     PortalCarOut,
     PortalEntryOut,
+    PortalPayoutDetailsOut,
     PortalRunningTripOut,
     PortalSummaryOut,
     PortalTripOut,
 )
-from app.partners.portal.wording import car_name, car_state, end_note
+from app.partners.portal.wording import car_name, car_state, end_note, last4
 from app.partners.security import utcnow
 
 router = APIRouter(prefix="/partner", tags=["partner-portal"])
@@ -114,6 +115,16 @@ async def summary(partner: Partner = Depends(get_current_partner), db: AsyncSess
         cars_total=cars_total,
         cars_on_trip=cars_on_trip,
         earned_total=_sum(a for _, _, a in await kept_earnings(db, tid, pid)),
+    )
+
+
+@router.get("/payout-details", response_model=PortalPayoutDetailsOut)
+async def payout_details(partner: Partner = Depends(get_current_partner)):
+    return PortalPayoutDetailsOut(
+        mpesa_phone=partner.mpesa_phone,
+        bank_name=partner.bank_name,
+        bank_account_name=partner.bank_account_name,
+        bank_account_last4=last4(partner.bank_account_number),
     )
 
 

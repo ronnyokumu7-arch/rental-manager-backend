@@ -44,3 +44,15 @@ def test_portal_shapes_never_carry_client_or_staff_fields():
     for model in (schemas.PortalCarOut, schemas.PortalTripOut, schemas.PortalEntryOut,
                   schemas.PortalSummaryOut, schemas.PortalAgreementOut, schemas.PortalAgencyOut):
         assert not forbidden & set(model.model_fields), model.__name__
+
+
+def test_account_numbers_are_cut_to_last_four():
+    from app.partners.portal.wording import last4
+
+    assert last4("0123 4567 8901") == "8901"
+    assert last4("12") == "12"
+    assert last4(None) is None and last4("   ") is None
+
+
+def test_payout_details_never_carry_the_full_account_number():
+    assert "bank_account_number" not in schemas.PortalPayoutDetailsOut.model_fields

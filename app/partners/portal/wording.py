@@ -31,6 +31,14 @@ def car_state(vehicle_status: str, has_running_trip: bool) -> str:
     return _STATE_BY_VEHICLE_STATUS.get(vehicle_status, "not_ready")
 
 
+def last4(value: Optional[str]) -> Optional[str]:
+    """The last four digits or characters of an account number, ignoring spaces."""
+    if not value:
+        return None
+    compact = "".join(value.split())
+    return compact[-4:] if compact else None
+
+
 def car_name(make: Optional[str], model: Optional[str], year: Optional[int]) -> Optional[str]:
     parts = [str(year) if year else None, make, model]
     name = " ".join(p for p in parts if p)

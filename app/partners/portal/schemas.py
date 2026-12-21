@@ -72,6 +72,16 @@ class PortalTripOut(BaseModel):
     earned: Decimal
 
 
+class PortalPayoutDetailsOut(BaseModel):
+    """Where the agency sends the partner's money. Read-only in the portal:
+    only the agency changes it, so a stolen login can't redirect payouts."""
+
+    mpesa_phone: Optional[str]
+    bank_name: Optional[str]
+    bank_account_name: Optional[str]
+    bank_account_last4: Optional[str]  # the full number is never sent
+
+
 class PortalEntryOut(BaseModel):
     id: int
     entry_type: Literal["earning", "deduction", "payout"]
