@@ -11,12 +11,9 @@ Defence in depth:
 - a database trigger (vehicles_partner_update_guard) refuses any change by a
   partner session outside the insurance, document and feature columns.
 """
-import re
 from datetime import datetime, timezone
-from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Query, UploadFile
-from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,21 +23,16 @@ from app.models.notifications import NotificationPriority, NotificationType
 from app.models.tenants import Tenant
 from app.models.vehicles import Vehicle
 from app.partners.dependencies import get_current_partner
+from app.partners.documents import DOCUMENT_LABEL, document_response, store_document
 from app.partners.models import Partner, PartnerTrip, PartnerTripStatus, PartnerVehicleAssignment
 from app.partners.portal.schemas import DocumentKind, PortalCarDetailOut, PortalCarUpdateIn
 from app.partners.portal.wording import car_state, clean_features, insurance_status, service_status
 from app.partners.security import utcnow
-from app.routers.files import SIGNED_URL_TTL_SECONDS, stored_file_response
 from app.services.cache import invalidate_vehicle_cache
 from app.services.notification import NotificationService
-from app.services.storage import get_backend, upload_file
 
 router = APIRouter(prefix="/partner/cars", tags=["partner-portal"])
 
-MAX_DOCUMENT_BYTES = 10 * 1024 * 1024
-DOCUMENT_TYPES = {"application/pdf", "image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"}
-DOCUMENT_LABEL = {"insurance": "insurance document", "inspection": "inspection report"}
-_STORED = re.compile(r"/api/v1/files/tenant_(\d+)/(compliance)/([A-Za-z0-9_.-]+)$")
 
 
 async def _own_car(db: AsyncSession, partner: Partner, vehicle_id: int) -> tuple[Vehicle, PartnerVehicleAssignment]:
@@ -178,12 +170,7 @@ async def upload_document(
     db: AsyncSession = Depends(get_db),
 ):
     vehicle, assignment = await _own_car(db, partner, vehicle_id)
-    if file.content_type not in DOCUMENT_TYPES:
-        raise BadRequestError(title="File type not supported", message="Upload a PDF or a photo (JPG, PNG, WebP or HEIC).")
-    if file.size is not None and file.size > MAX_DOCUMENT_BYTES:
-        raise BadRequestError(title="File too large", message="The file is over 10 MB. Please upload a smaller copy.")
-
-    url = await upload_file(file, partner.tenant_id, "compliance")
+    url = await store_document(file, partner.tenant_id)
     setattr(vehicle, f"{kind}_doc", url)
     await _tell_agency(db, partner, vehicle, f"uploaded a new {DOCUMENT_LABEL[kind]}")
     await db.commit()
@@ -201,17 +188,4 @@ async def open_document(
     db: AsyncSession = Depends(get_db),
 ):
     vehicle, _ = await _own_car(db, partner, vehicle_id)
-    stored: Optional[str] = getattr(vehicle, f"{kind}_doc")
-    match = _STORED.search(stored or "")
-    # Only this agency's compliance files, and only the one stored on this car.
-    if match is None or int(match.group(1)) != partner.tenant_id:
-        raise NotFoundError(title="No document yet", message="There is no document here yet.")
-    tenant_id, category, filename = int(match.group(1)), match.group(2), match.group(3)
-
-    if link:
-        signed = get_backend().signed_url(f"tenant_{tenant_id}/{category}/{filename}", ttl_seconds=SIGNED_URL_TTL_SECONDS)
-        return JSONResponse(
-            content={"url": signed},
-            headers={"Cache-Control": "no-store, private", "Pragma": "no-cache"},
-        )
-    return stored_file_response(tenant_id, category, filename)
+    return document_response(getattr(vehicle, f"{kind}_doc"), partner.tenant_id, link)

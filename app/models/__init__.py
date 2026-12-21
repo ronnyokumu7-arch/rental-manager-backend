@@ -30,6 +30,7 @@ from app.partners.models import (
     Partner,
     PartnerAgreement,
     PartnerAgreementStatus,
+    PartnerCarSubmission,
     PartnerLedgerEntry,
     PartnerLedgerEntryType,
     PartnerNotification,

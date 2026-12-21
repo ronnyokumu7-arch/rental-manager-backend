@@ -19,6 +19,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    JSON,
     Numeric,
     String,
     Text,
@@ -375,4 +376,55 @@ class PartnerTimeOff(Base, AuditMixin):
         CheckConstraint("ends_on >= starts_on", name="ck_partner_time_off_dates"),
         Index("ix_partner_time_off_vehicle_dates", "tenant_id", "vehicle_id", "status", "starts_on", "ends_on"),
         Index("ix_partner_time_off_partner", "tenant_id", "partner_id", "created_at"),
+    )
+
+
+CAR_SUBMISSION_STATUSES = ("draft", "submitted", "changes_requested", "approved", "declined", "withdrawn")
+
+
+class PartnerCarSubmission(Base, AuditMixin):
+    """A partner offers a new car to their agency.
+
+    draft → submitted → (changes_requested → submitted …) → approved | declined.
+    The partner may withdraw any time before a decision. Approving creates the
+    fleet car (awaiting activation), links it to the partner at the agreed daily
+    rate, and records it in ``vehicle_id``. Insurance and inspection documents
+    are required; logbooks are not collected.
+    """
+
+    __tablename__ = "partner_car_submissions"
+
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
+    partner_id = Column(Integer, ForeignKey("partners.id", ondelete="RESTRICT"), nullable=False)
+    status = Column(String(20), nullable=False, default="draft", server_default="draft")
+
+    make = Column(String(100), nullable=False)
+    model = Column(String(100), nullable=False)
+    year = Column(Integer, nullable=False)
+    plate_number = Column(String(50), nullable=False)
+    current_mileage = Column(Integer, nullable=True)  # as reported by the owner
+    insurance_number = Column(String(100), nullable=True)
+    insurance_expiry = Column(Date, nullable=True)
+    insurance_doc = Column(String(500), nullable=True)
+    inspection_doc = Column(String(500), nullable=True)
+    features = Column(JSON, nullable=False, default=list, server_default="[]")
+    partner_note = Column(String(500), nullable=True)
+
+    agency_note = Column(String(500), nullable=True)  # shown to the partner
+    submitted_at = Column(DateTime(timezone=True), nullable=True)
+    decided_at = Column(DateTime(timezone=True), nullable=True)
+    decided_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    vehicle_id = Column(Integer, ForeignKey("vehicles.id", ondelete="RESTRICT"), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('draft', 'submitted', 'changes_requested', 'approved', 'declined', 'withdrawn')",
+            name="ck_partner_car_submissions_status",
+        ),
+        CheckConstraint("year >= 1900", name="ck_partner_car_submissions_year"),
+        CheckConstraint("current_mileage IS NULL OR current_mileage >= 0", name="ck_partner_car_submissions_mileage"),
+        CheckConstraint("(status = 'approved') = (vehicle_id IS NOT NULL)", name="ck_partner_car_submissions_vehicle"),
+        Index("ix_partner_car_submissions_partner", "tenant_id", "partner_id", "created_at"),
+        Index("ix_partner_car_submissions_status", "tenant_id", "status"),
     )
