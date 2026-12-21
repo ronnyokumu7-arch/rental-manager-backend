@@ -43,3 +43,39 @@ def car_name(make: Optional[str], model: Optional[str], year: Optional[int]) -> 
     parts = [str(year) if year else None, make, model]
     name = " ".join(p for p in parts if p)
     return name or None
+
+
+SERVICE_SOON_KM = 1000
+INSURANCE_SOON_DAYS = 30
+
+
+def service_status(current_mileage: Optional[int], next_service_km: Optional[int]) -> str:
+    """'due' at or past the service mark, 'soon' within 1,000 km, else 'ok'; 'unknown' with no mark."""
+    if not next_service_km:
+        return "unknown"
+    left = next_service_km - (current_mileage or 0)
+    if left <= 0:
+        return "due"
+    return "soon" if left <= SERVICE_SOON_KM else "ok"
+
+
+def insurance_status(expiry, today) -> str:
+    """'missing', 'expired', 'expiring' (within 30 days) or 'ok'. ``expiry`` may be a date or datetime."""
+    if expiry is None:
+        return "missing"
+    day = expiry.date() if hasattr(expiry, "date") else expiry
+    left = (day - today).days
+    if left < 0:
+        return "expired"
+    return "expiring" if left <= INSURANCE_SOON_DAYS else "ok"
+
+
+def clean_features(features) -> list[str]:
+    """Trimmed, non-empty, de-duplicated (case-insensitive), at most 30 items of 60 characters."""
+    seen, out = set(), []
+    for item in features or []:
+        text = " ".join(str(item).split())[:60]
+        if text and text.lower() not in seen:
+            seen.add(text.lower())
+            out.append(text)
+    return out[:30]

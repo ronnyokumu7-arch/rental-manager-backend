@@ -5,7 +5,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Literal, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.partners.agency.schemas import CycleStatementOut
 
@@ -98,3 +98,40 @@ class PortalEntryOut(BaseModel):
     reversed: bool
     trip_destination: Optional[str]
     created_at: datetime
+
+
+ServiceStatus = Literal["due", "soon", "ok", "unknown"]
+InsuranceStatus = Literal["missing", "expired", "expiring", "ok"]
+DocumentKind = Literal["insurance", "inspection"]
+
+
+class PortalCarDetailOut(BaseModel):
+    """One car, for its owner. Never the client price or agency notes."""
+
+    vehicle_id: int
+    make: str
+    model: str
+    year: int
+    plate_number: str
+    state: CarState
+    daily_rate: Decimal  # what the partner earns per day
+    with_partner_since: datetime
+    current_mileage: int
+    next_service_km: Optional[int]
+    service_status: ServiceStatus
+    insurance_number: Optional[str]
+    insurance_expiry: Optional[datetime]
+    insurance_status: InsuranceStatus
+    has_insurance_doc: bool
+    has_inspection_doc: bool
+    features: list[str]
+
+
+class PortalCarUpdateIn(BaseModel):
+    """What a partner may change on their own car. Identity stays with the agency."""
+
+    model_config = {"extra": "forbid"}
+
+    insurance_number: Optional[str] = Field(default=None, max_length=100)
+    insurance_expiry: Optional[date] = None
+    features: Optional[list[str]] = Field(default=None, max_length=30)

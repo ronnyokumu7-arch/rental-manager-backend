@@ -80,28 +80,13 @@ async def _enforce_access(
         )
 
 
-@router.get("/tenant_{tenant_id}/{category}/{filename}")
-@limiter.limit("120/minute")
-async def serve_secure_file(
-    request: Request,
-    tenant_id: int,
-    category: str,
-    filename: str,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    """
-    Serve a file ONLY if the authenticated user has access to the tenant that owns it.
+def stored_file_response(tenant_id: int, category: str, filename: str):
+    """Send a stored file. Callers MUST check access first; this only serves it.
 
-    Access rules:
-    - Super admins: can access any tenant's files
-    - Tenant users: can ONLY access their own tenant's files
-    - Unauthenticated: blocked (enforced by get_current_user dependency)
+    Cloudinary: redirect to a short-lived signed URL. Local disk: stream the file,
+    refusing any path that resolves outside the upload folder.
     """
-    await _enforce_access(current_user, tenant_id, category, filename, db)
-
     # ✅ CLOUDINARY PATH: redirect to a short-lived signed URL.
-    # The tenant check above already ran, so the redirect inherits it.
     relative_path = f"tenant_{tenant_id}/{category}/{filename}"
     signed = get_backend().signed_url(relative_path, ttl_seconds=SIGNED_URL_TTL_SECONDS)
     if signed:
@@ -146,6 +131,29 @@ async def serve_secure_file(
             "X-Content-Type-Options": "nosniff",
         }
     )
+
+
+@router.get("/tenant_{tenant_id}/{category}/{filename}")
+@limiter.limit("120/minute")
+async def serve_secure_file(
+    request: Request,
+    tenant_id: int,
+    category: str,
+    filename: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Serve a file ONLY if the authenticated user has access to the tenant that owns it.
+
+    Access rules:
+    - Super admins: can access any tenant's files
+    - Tenant users: can ONLY access their own tenant's files
+    - Unauthenticated: blocked (enforced by get_current_user dependency)
+    """
+    await _enforce_access(current_user, tenant_id, category, filename, db)
+
+    return stored_file_response(tenant_id, category, filename)
 
 
 @router.get("/tenant_{tenant_id}/{category}/{filename}/signed")
