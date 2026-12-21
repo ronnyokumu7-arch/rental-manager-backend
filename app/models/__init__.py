@@ -34,6 +34,7 @@ from app.partners.models import (
     PartnerLedgerEntryType,
     PartnerNotification,
     PartnerRefreshToken,
+    PartnerTimeOff,
     PartnerTrip,
     PartnerTripStatus,
     PartnerVehicleAssignment,

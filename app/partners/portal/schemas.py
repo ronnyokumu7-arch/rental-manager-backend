@@ -135,3 +135,33 @@ class PortalCarUpdateIn(BaseModel):
     insurance_number: Optional[str] = Field(default=None, max_length=100)
     insurance_expiry: Optional[date] = None
     features: Optional[list[str]] = Field(default=None, max_length=30)
+
+
+TimeOffKind = Literal["personal", "service"]
+TimeOffStatus = Literal["pending", "approved", "declined", "cancelled"]
+
+
+class PortalTimeOffIn(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    vehicle_id: int
+    kind: TimeOffKind
+    starts_on: date
+    ends_on: date
+    note: Optional[str] = Field(default=None, max_length=500)
+
+
+class PortalTimeOffOut(BaseModel):
+    id: int
+    vehicle_id: int
+    plate_number: Optional[str]  # None once the car is no longer the partner's
+    car_name: Optional[str]
+    kind: TimeOffKind
+    starts_on: date
+    ends_on: date
+    days: int
+    note: Optional[str]
+    status: TimeOffStatus
+    agency_note: Optional[str]
+    decided_at: Optional[datetime]
+    created_at: datetime

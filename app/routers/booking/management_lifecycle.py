@@ -44,6 +44,7 @@ from .management_create import validate_driver_assignment
 # ✅ NEW: Activity Logger for booking updates/archives
 from app.services.activity_logs.booking import BookingActivityLogger
 from app.partners.trips import sync_trip
+from app.partners.time_off import assert_no_time_off
 
 router = APIRouter()
 
@@ -164,6 +165,11 @@ async def update_booking(
                 title="Vehicle Already Booked",
                 message="This vehicle is already booked for those dates. Choose another vehicle or change the dates.",
             )
+        # Days the car's owner (a partner) has off, approved by the agency.
+        await assert_no_time_off(
+            db, tenant_id=current_user.tenant_id, vehicle_id=target_vehicle_id,
+            pickup=target_pickup, ret=target_return, plate="This vehicle",
+        )
 
     # ✅ MILESTONE 2 & 3: Re-price when schedule, rate, add-ons, OR service_details change
     reprice_needed = (

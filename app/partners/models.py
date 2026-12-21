@@ -341,3 +341,38 @@ class PartnerVehicleAssignment(Base, AuditMixin):
 # at another agency's partner, car, agreement, trip or ledger entry. They are
 # not declared here because a second foreign-key path to `partners` would make
 # Vehicle.partner's join ambiguous.
+
+
+class PartnerTimeOff(Base, AuditMixin):
+    """A partner asks the agency to keep one of their cars free for some days.
+
+    ``kind`` is 'personal' (the owner uses the car) or 'service' (servicing).
+    Dates are whole local days, both inclusive. Only APPROVED time off blocks
+    bookings. The partner may cancel a pending request; the agency approves,
+    declines (with a note the partner sees) or cancels an approved one.
+    """
+
+    __tablename__ = "partner_time_off"
+
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
+    partner_id = Column(Integer, ForeignKey("partners.id", ondelete="RESTRICT"), nullable=False)
+    vehicle_id = Column(Integer, ForeignKey("vehicles.id", ondelete="RESTRICT"), nullable=False)
+    kind = Column(String(20), nullable=False)
+    starts_on = Column(Date, nullable=False)
+    ends_on = Column(Date, nullable=False)
+    partner_note = Column(String(500), nullable=True)
+    status = Column(String(20), nullable=False, default="pending", server_default="pending")
+    agency_note = Column(String(500), nullable=True)  # shown to the partner
+    decided_at = Column(DateTime(timezone=True), nullable=True)
+    decided_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("kind IN ('personal', 'service')", name="ck_partner_time_off_kind"),
+        CheckConstraint(
+            "status IN ('pending', 'approved', 'declined', 'cancelled')", name="ck_partner_time_off_status"
+        ),
+        CheckConstraint("ends_on >= starts_on", name="ck_partner_time_off_dates"),
+        Index("ix_partner_time_off_vehicle_dates", "tenant_id", "vehicle_id", "status", "starts_on", "ends_on"),
+        Index("ix_partner_time_off_partner", "tenant_id", "partner_id", "created_at"),
+    )

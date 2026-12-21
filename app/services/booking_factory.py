@@ -61,6 +61,7 @@ from app.services.pricing_wedding import quote_wedding
 from app.services.activity_logs.booking import BookingActivityLogger
 from app.services.activity_logs.client import ClientActivityLogger
 from app.services.activity_logs.vehicle import VehicleActivityLogger
+from app.partners.time_off import assert_no_time_off
 
 SELFDRIVE = "selfdrive"
 AIRPORT_TRANSFER = "airport_transfer"
@@ -167,6 +168,8 @@ async def _assert_vehicle_free(
             title="Vehicle Already Booked",
             message=f"{plate} is already booked for those dates. Choose another vehicle or adjust the booking dates.",
         )
+    # Days the car's owner (a partner) has off, approved by the agency.
+    await assert_no_time_off(db, tenant_id=tenant_id, vehicle_id=vehicle_id, pickup=pickup, ret=ret, plate=plate)
 
 
 def _price(
