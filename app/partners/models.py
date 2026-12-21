@@ -159,11 +159,20 @@ class PartnerTrip(Base, AuditMixin):
     rate = Column(Numeric(10, 2), nullable=True)
     rate_type = Column(String(20), nullable=True)
 
+    # Why the agency ended the trip early (copied from the booking); None when
+    # it ended normally. "vehicle_fault" changes how the last day earns.
+    end_reason = Column(String(30), nullable=True)
+
     __table_args__ = (
         UniqueConstraint("tenant_id", "booking_id", name="uq_partner_trips_tenant_booking"),
         CheckConstraint("ended_at IS NULL OR ended_at >= started_at", name="ck_partner_trips_end_after_start"),
         CheckConstraint("(status = 'active') = (ended_at IS NULL)", name="ck_partner_trips_status_matches_end"),
         CheckConstraint("rate IS NULL OR rate >= 0", name="ck_partner_trips_rate_non_negative"),
+        CheckConstraint(
+            "end_reason IS NULL OR end_reason IN "
+            "('vehicle_change', 'client_ended_early', 'vehicle_fault', 'other')",
+            name="ck_partner_trips_end_reason",
+        ),
         Index("ix_partner_trips_tenant_partner_started", "tenant_id", "partner_id", "started_at"),
         Index("ix_partner_trips_vehicle_started", "vehicle_id", "started_at"),
         Index(

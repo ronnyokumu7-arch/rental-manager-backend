@@ -388,6 +388,12 @@ async def cancel_booking_public(
             message="Completed bookings can't be cancelled online. Contact the agency for help.",
             action=_PUBLIC_HOME,
         )
+    if booking.status == BookingStatus.active:
+        raise BadRequestError(
+            title="Trip Already Started",
+            message="Active trips can't be cancelled online. Contact the agency to end your trip.",
+            action=_PUBLIC_HOME,
+        )
 
     await BookingLifecycleService.cancel_client(db, booking, CancellationReason.client_cancelled)
     if invoice.status != InvoiceStatus.void:

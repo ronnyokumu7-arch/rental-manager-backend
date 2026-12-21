@@ -43,6 +43,7 @@ from app.models.users import User
 from app.models.vehicles import Vehicle, VehicleStatus
 from app.schemas.booking import BookingCreate
 from app.services.activity_log import ActivityLogService
+from app.partners.trips import sync_trip
 from app.services.booking_tasks import BookingTaskService
 from app.services.cache import invalidate_booking_cache, invalidate_invoice_cache, invalidate_vehicle_cache
 from app.services.number_generator import generate_booking_number
@@ -747,6 +748,10 @@ async def apply_change(
         )
     except Exception as e:
         print(f"⚠️ Warning: Failed to log booking change: {e}")
+
+    # ✅ Partner car on a running trip: keep its expected return in step (display only)
+    if booking.status == BookingStatus.active:
+        await sync_trip(db, booking)
 
     await db.commit()
     await db.refresh(booking)

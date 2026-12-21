@@ -104,7 +104,10 @@ async def auto_start_signed_trips(db: AsyncSession, tenant_id: int) -> int:
             continue  # not yet due — scheduler retries at pickup time
 
         try:
-            await BookingLifecycleService.start_trip_auto(db, booking)
+            # SAVEPOINT: a failure leaves this booking exactly as it was, so a
+            # half-started trip (e.g. no partner trip) can never be committed.
+            async with db.begin_nested():
+                await BookingLifecycleService.start_trip_auto(db, booking)
             started += 1
         except Exception:
             continue  # preconditions unmet → operator starts manually

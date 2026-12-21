@@ -27,6 +27,7 @@ from typing import Iterable, Optional
 
 from app.partners.cycles import PayoutCycle
 from app.partners.earnings import DAILY_RATE_TYPE, earning_blocks
+from app.partners.end_reasons import is_fault_end
 
 ZERO = Decimal("0.00")
 
@@ -38,6 +39,7 @@ class TripFacts:
     ended_at: Optional[datetime]
     rate: Optional[Decimal]
     rate_type: Optional[str]
+    end_reason: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -97,7 +99,10 @@ def _earnings(trips: Iterable[TripFacts], entries: list[EntryFacts], now: dateti
         if trip.rate is None or (trip.rate_type or DAILY_RATE_TYPE) != DAILY_RATE_TYPE:
             without_rate.append(trip.trip_id)
             continue
-        for block in earning_blocks(trip.started_at, trip.ended_at, now):
+        blocks = earning_blocks(
+            trip.started_at, trip.ended_at, now, ended_for_fault=is_fault_end(trip.end_reason)
+        )
+        for block in blocks:
             if (trip.trip_id, block.index) in recorded_slots:
                 continue
             result.append(_Earning(on=block.local_date, amount=Decimal(trip.rate), cleared=block.cleared))

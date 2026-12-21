@@ -152,7 +152,7 @@ async def statement_for(
 
     return cycle_statement(
         cycle,
-        trips=[TripFacts(t.id, t.started_at, t.ended_at, t.rate, t.rate_type) for t in trips],
+        trips=[TripFacts(t.id, t.started_at, t.ended_at, t.rate, t.rate_type, t.end_reason) for t in trips],
         entries=[
             EntryFacts(
                 id=e.id,

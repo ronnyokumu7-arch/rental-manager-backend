@@ -4,6 +4,7 @@ import pytest
 
 from app.models.bookings import BookingStatus
 from app.models.vehicles import VehicleStatus
+from app.services import booking_lifecycle
 from app.services.booking_lifecycle import BookingLifecycleService
 from app.services.notification import NotificationService
 from app.services.notification_triggers import NotificationTriggers
@@ -26,6 +27,10 @@ async def test_auto_completion_releases_vehicle_and_notifies(monkeypatch):
     )
     vehicle = SimpleNamespace(status=VehicleStatus.rented, mileage_due=False)
     notified = []
+    synced = []
+
+    async def sync_trip(_db, synced_booking, **kwargs):
+        synced.append((synced_booking.id, synced_booking.status, kwargs))
 
     async def load_vehicle(*_args, **_kwargs):
         return vehicle
@@ -39,6 +44,7 @@ async def test_auto_completion_releases_vehicle_and_notifies(monkeypatch):
         staticmethod(load_vehicle),
     )
     monkeypatch.setattr(BookingLifecycleService, "_notify_auto_completed", notify)
+    monkeypatch.setattr(booking_lifecycle, "sync_trip", sync_trip)
     monkeypatch.setattr(
         BookingLifecycleService,
         "_invalidate",
@@ -53,6 +59,8 @@ async def test_auto_completion_releases_vehicle_and_notifies(monkeypatch):
     assert vehicle.status == VehicleStatus.available
     assert vehicle.mileage_due is True
     assert notified == [42]
+    # The partner trip (if the car has a partner) ends in the same transaction.
+    assert synced == [(42, BookingStatus.completed, {})]
 
 
 @pytest.mark.asyncio

@@ -43,6 +43,7 @@ from ._helpers import get_authorized_booking_async
 from .management_create import validate_driver_assignment
 # ✅ NEW: Activity Logger for booking updates/archives
 from app.services.activity_logs.booking import BookingActivityLogger
+from app.partners.trips import sync_trip
 
 router = APIRouter()
 
@@ -97,6 +98,19 @@ async def update_booking(
     if "driver_id" in update_data and update_data["driver_id"] is not None:
         await validate_driver_assignment(
             db, current_user.tenant_id, update_data["driver_id"]
+        )
+
+    # A running trip keeps its car: the client has it, its status is "rented",
+    # and a partner's earnings are tied to it. Changing cars mid-trip means
+    # ending this trip (with a reason) and starting a new booking.
+    if (
+        booking.status == BookingStatus.active
+        and "vehicle_id" in update_data
+        and update_data["vehicle_id"] != booking.vehicle_id
+    ):
+        raise ConflictError(
+            title="Trip Already Started",
+            message="This trip has started, so its car can't be changed. End the trip early with a reason, then start a new booking with the other car.",
         )
 
     if "vehicle_id" in update_data:
@@ -354,6 +368,10 @@ async def update_booking(
 
     for field, value in update_data.items():
         setattr(booking, field, value)
+
+    # ✅ Partner car on a running trip: keep its return date and destination in step
+    if booking.status == BookingStatus.active:
+        await sync_trip(db, booking)
 
     await db.commit()
 

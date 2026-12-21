@@ -25,7 +25,7 @@ from app.dependencies.subscription import require_active_subscription
 from app.dependencies.commission_lock import require_not_commission_locked
 from app.models.bookings import CancellationReason
 from app.models.users import User
-from app.schemas.booking import BookingOut, CancelBookingPayload, ActivateBookingPayload
+from app.schemas.booking import BookingOut, CancelBookingPayload, ActivateBookingPayload, EndTripEarlyPayload
 from app.services.booking_lifecycle import BookingLifecycleService
 
 router = APIRouter()
@@ -67,6 +67,23 @@ async def complete_booking(
 ):
     """Complete the trip. Sets actual_return_at; vehicle→available + mileage_due."""
     return await BookingLifecycleService.complete(db, booking_id, current_user)
+
+
+@router.post("/{booking_id}/end-early", response_model=BookingOut)
+@limiter.limit("20/minute")
+async def end_trip_early(
+    request: Request,
+    booking_id: int,
+    payload: EndTripEarlyPayload,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_active_subscription),
+):
+    """End a running trip before its scheduled return, with a required reason.
+    Same as complete otherwise. A partner car ended for a car fault earns its
+    last unfinished day only if 12+ hours of it had passed."""
+    return await BookingLifecycleService.complete(
+        db, booking_id, current_user, early_end_reason=payload.reason, note=payload.note,
+    )
 
 
 @router.post("/{booking_id}/cancel", response_model=BookingOut)

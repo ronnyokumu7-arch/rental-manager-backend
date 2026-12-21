@@ -168,6 +168,9 @@ async def run_auto_end_trips():
                 tenant_ids = set()
 
                 for booking in candidates:
+                    # Read the id up front: a rolled-back savepoint expires the
+                    # booking, and reading it again here would fail the batch.
+                    booking_id = booking.id
                     try:
                         # Row-lock reload to avoid racing a manual complete/extend
                         locked_stmt = (
@@ -177,7 +180,7 @@ async def run_auto_end_trips():
                                 selectinload(Booking.vehicle),
                                 selectinload(Booking.driver),
                             )
-                            .where(Booking.id == booking.id)
+                            .where(Booking.id == booking_id)
                             .with_for_update()
                         )
                         locked = (await db.execute(locked_stmt)).scalars().unique().first()
@@ -190,12 +193,14 @@ async def run_auto_end_trips():
                         if effective_return is None or effective_return > cutoff:
                             continue
 
-                        await BookingLifecycleService.end_trip_auto(db, locked)
+                        # SAVEPOINT: a failure leaves this booking exactly as it was.
+                        async with db.begin_nested():
+                            await BookingLifecycleService.end_trip_auto(db, locked)
                         ended_count += 1
                         tenant_ids.add(locked.tenant_id)
                     except Exception as e:
                         # Per-booking failure must NOT kill the batch
-                        logger.error(f"❌ Failed to auto-end booking {booking.id}: {e}", exc_info=True)
+                        logger.error(f"❌ Failed to auto-end booking {booking_id}: {e}", exc_info=True)
 
                 if ended_count > 0:
                     await db.commit()

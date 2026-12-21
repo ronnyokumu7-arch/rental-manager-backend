@@ -10,6 +10,12 @@ Earnings rule (agreed with product, 2026-12-20):
   24 hours have passed or when the trip ends, whichever comes first.
 * Only daily-rate trips earn here. Monthly-rate agreements are handled by
   partner agreements (a later stage).
+
+Car-fault exception (agreed with product, 2026-12-21):
+
+* If the agency ends a trip early because the car broke down or is faulty,
+  the last, unfinished block counts only when at least 12 hours of it had
+  passed. Under 12 hours it earns nothing. Finished blocks always count.
 """
 from __future__ import annotations
 
@@ -22,6 +28,8 @@ from zoneinfo import ZoneInfo
 PLATFORM_TZ = ZoneInfo("Africa/Nairobi")
 DAY = timedelta(hours=24)
 DAILY_RATE_TYPE = "daily"
+# The last unfinished block of a trip ended for a car fault needs this much time.
+FAULT_MIN_LAST_BLOCK = timedelta(hours=12)
 CENT = Decimal("0.01")
 
 
@@ -69,8 +77,14 @@ def earning_blocks(
     started_at: datetime,
     ended_at: Optional[datetime],
     now: datetime,
+    *,
+    ended_for_fault: bool = False,
 ) -> list[EarningBlock]:
-    """Return every block the trip has earned so far, in order."""
+    """Return every block the trip has earned so far, in order.
+
+    ``ended_for_fault``: the trip was ended early because the car was faulty;
+    see the car-fault exception in the module docstring.
+    """
     _require_aware(started_at, "started_at")
     _require_aware(now, "now")
     if ended_at is not None:
@@ -84,7 +98,11 @@ def earning_blocks(
         return []
 
     # Integer ceiling: any started block counts in full.
-    count = elapsed // DAY + (1 if elapsed % DAY else 0)
+    partial = elapsed % DAY
+    count = elapsed // DAY + (1 if partial else 0)
+    # Car-fault exception: a short unfinished last block earns nothing.
+    if has_ended and ended_for_fault and partial and partial < FAULT_MIN_LAST_BLOCK:
+        count -= 1
 
     blocks = []
     for offset in range(count):

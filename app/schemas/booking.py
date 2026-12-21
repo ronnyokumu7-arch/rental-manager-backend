@@ -4,7 +4,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Optional, Dict, Any, List
 from pydantic import BaseModel, Field, model_validator
-from app.models.bookings import BookingStatus, CancellationReason
+from app.models.bookings import BookingStatus, CancellationReason, EarlyEndReason
 
 # 💡 Import nested schemas so Pydantic serializes joined relations
 from app.schemas.client import ClientOut
@@ -90,6 +90,20 @@ class CancelBookingPayload(BaseModel):
     note: Optional[str] = Field(default=None, max_length=500)
 
 
+class EndTripEarlyPayload(BaseModel):
+    """End a running trip early. The reason is required: vehicle_fault changes
+    how a partner's car earns for the last, unfinished day."""
+    reason: EarlyEndReason
+    note: Optional[str] = Field(default=None, max_length=500)
+
+    @model_validator(mode="after")
+    def _other_needs_note(self):
+        self.note = (self.note or "").strip() or None
+        if self.reason == EarlyEndReason.other and not self.note:
+            raise ValueError("Add a note explaining why the trip is ending early.")
+        return self
+
+
 # ✅ NEW: Payload for activating a booking with an optional handover bypass
 class ActivateBookingPayload(BaseModel):
     """
@@ -139,6 +153,7 @@ class BookingOut(BaseModel):
     delivery_fee: Decimal = Field(default=0.00, ge=0, decimal_places=2)  # NEW
 
     cancellation_reason: Optional[CancellationReason] = None
+    early_end_reason: Optional[EarlyEndReason] = None
     cancelled_at: Optional[datetime] = None
     cancelled_by: Optional[int] = None
 

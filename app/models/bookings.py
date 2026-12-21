@@ -29,6 +29,15 @@ class CancellationReason(str, enum.Enum):
     expired_unpaid = "expired_unpaid"
 
 
+class EarlyEndReason(str, enum.Enum):
+    """Why the agency ended a running trip early. Values mirror
+    app.partners.end_reasons; vehicle_fault changes how a partner's car earns."""
+    vehicle_change = "vehicle_change"          # client wants a different car
+    client_ended_early = "client_ended_early"  # client returned the car early
+    vehicle_fault = "vehicle_fault"            # car broke down / can't continue
+    other = "other"
+
+
 class Booking(Base, AuditMixin):
     __tablename__ = "bookings"
 
@@ -80,6 +89,8 @@ class Booking(Base, AuditMixin):
     status = Column(Enum(BookingStatus), default=BookingStatus.pending, nullable=False, index=True)
 
     cancellation_reason = Column(String(30), nullable=True)
+    # Set only when the agency ended a running trip early (EarlyEndReason value).
+    early_end_reason = Column(String(30), nullable=True)
     cancelled_at = Column(DateTime(timezone=True), nullable=True)
     cancelled_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
 
@@ -102,6 +113,11 @@ class Booking(Base, AuditMixin):
     __table_args__ = (
         UniqueConstraint("tenant_id", "booking_number", name="uq_bookings_tenant_booking_number"),
         CheckConstraint("end_date > start_date", name="ck_bookings_valid_date_range"),
+        CheckConstraint(
+            "early_end_reason IS NULL OR early_end_reason IN "
+            "('vehicle_change', 'client_ended_early', 'vehicle_fault', 'other')",
+            name="ck_bookings_early_end_reason",
+        ),
         CheckConstraint("total_amount >= 0", name="ck_bookings_total_amount_non_negative"),
         CheckConstraint("daily_rate >= 0", name="ck_bookings_daily_rate_non_negative"),
         CheckConstraint("toll_fees >= 0", name="ck_bookings_toll_fees_non_negative"),

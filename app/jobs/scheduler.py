@@ -173,6 +173,19 @@ def start_scheduler():
     except Exception as e:
         logger.error(f"❌ Could not import run_auto_end_trips: {e}", exc_info=True)
 
+    # ✅ PARTNER EARNINGS: hourly, records each finished 24-hour earning day.
+    # Idempotent (one row per trip day); statements show unrecorded days live.
+    try:
+        from app.partners.jobs import run_record_partner_earnings
+        jobs_to_register.append((
+            run_record_partner_earnings,
+            IntervalTrigger(hours=1),
+            "partner_earnings",
+            "Record finished partner earning days (hourly)",
+        ))
+    except Exception as e:
+        logger.error(f"❌ Could not import run_record_partner_earnings: {e}", exc_info=True)
+
     # 3. Register each job independently
     for func, trigger, job_id, name in jobs_to_register:
         _register_job(func, trigger, job_id, name)

@@ -27,7 +27,7 @@ from app.core.errors import (
     ConflictError,
     NotFoundError,
 )
-from app.models.bookings import Booking, BookingStatus, CancellationReason
+from app.models.bookings import Booking, BookingStatus, CancellationReason, EarlyEndReason
 from app.models.clients import Client, ClientStatus
 from app.models.commission import CommissionEvent, CommissionStatus
 from app.models.contracts import Contract
@@ -37,8 +37,11 @@ from app.models.tenants import Tenant
 from app.models.users import User, UserRole
 from app.models.vehicles import Vehicle, VehicleStatus
 from app.services.cache import invalidate_booking_cache, invalidate_vehicle_cache
+from app.partners.end_reasons import END_REASON_LABELS
+from app.partners.trips import sync_trip
 
 # ✅ NEW: Activity Loggers
+from app.services.activity_logs.service import ActivityLogService
 from app.services.activity_logs.booking import BookingActivityLogger
 from app.services.activity_logs.vehicle import VehicleActivityLogger
 from app.services.notification_triggers import NotificationTriggers
@@ -260,6 +263,9 @@ class BookingLifecycleService:
         booking.status = BookingStatus.active
         vehicle.status = VehicleStatus.rented   # ✅ owned exclusively by this transition
 
+        # ✅ Partner car: its trip starts now (same transaction)
+        await sync_trip(db, booking, starting=True)
+
         # ✅ Commission (trial-exempt, operator-triggered)
         await cls._create_commission_event(db, booking, current_user.tenant_id, current_user.id)
 
@@ -295,7 +301,16 @@ class BookingLifecycleService:
 
     # ─── COMPLETE (return) ─────────────────────────────────────────────────
     @classmethod
-    async def complete(cls, db: AsyncSession, booking_id: int, current_user: User) -> Booking:
+    async def complete(
+        cls,
+        db: AsyncSession,
+        booking_id: int,
+        current_user: User,
+        early_end_reason: Optional[EarlyEndReason] = None,
+        note: Optional[str] = None,
+    ) -> Booking:
+        """Return the car. With ``early_end_reason`` the agency is ending the
+        trip early (reason required by the End Trip Early action)."""
         booking = await cls._load_booking_locked(db, booking_id, current_user.tenant_id)
 
         if booking.status == BookingStatus.completed:
@@ -310,10 +325,31 @@ class BookingLifecycleService:
 
         booking.status = BookingStatus.completed
         booking.actual_return_at = datetime.now(timezone.utc)
+        if early_end_reason is not None:
+            booking.early_end_reason = early_end_reason.value
 
         # ✅ Vehicle returns to the rentable pool immediately; mileage tracked as a flag.
         vehicle.status = VehicleStatus.available
         vehicle.mileage_due = True
+
+        # ✅ Partner car: its trip ends now, with the early-end reason if any
+        await sync_trip(db, booking)
+
+        if early_end_reason is not None:
+            await ActivityLogService.log(
+                db=db,
+                tenant_id=current_user.tenant_id,
+                user_id=current_user.id,
+                action="booking_ended_early",
+                label="Trip Ended Early",
+                target_type="booking",
+                target_id=booking.id,
+                summary={
+                    "booking_number": booking.booking_number,
+                    "reason": END_REASON_LABELS[early_end_reason.value],
+                },
+                details={"reason": early_end_reason.value, "note": note},
+            )
 
         # ✅ Log BEFORE commit (atomic; rich snapshots)
         try:
@@ -391,6 +427,9 @@ class BookingLifecycleService:
                 )
             except Exception as e:
                 print(f"⚠️ Warning: Failed to log vehicle return on cancel: {e}")
+
+            # ✅ Partner car: a cancelled running trip ends now (started day counts)
+            await sync_trip(db, booking)
 
         # ✅ Log BEFORE commit
         try:
@@ -500,6 +539,12 @@ class BookingLifecycleService:
                 title="Booking Already Complete",
                 message="This booking is complete and can no longer be cancelled.",
             )
+        # A running trip means the client has the car: only the agency can end it.
+        if booking.status == BookingStatus.active:
+            raise BadRequestError(
+                title="Trip Already Started",
+                message="Active trips can't be cancelled online. Contact the agency to end your trip.",
+            )
 
         old_status = booking.status
         was_active = booking.status == BookingStatus.active
@@ -584,6 +629,9 @@ class BookingLifecycleService:
         booking.status = BookingStatus.active
         vehicle.status = VehicleStatus.rented
 
+        # ✅ Partner car: its trip starts now (same transaction)
+        await sync_trip(db, booking, starting=True)
+
         # ✅ Commission (trial-exempt); system-triggered → created_by=None
         await cls._create_commission_event(db, booking, booking.tenant_id, None)
 
@@ -639,6 +687,9 @@ class BookingLifecycleService:
         # ✅ Vehicle returns to the rentable pool; mileage flagged for operator logging
         vehicle.status = VehicleStatus.available
         vehicle.mileage_due = True
+
+        # ✅ Partner car: its trip ends now
+        await sync_trip(db, booking)
 
         try:
             await VehicleActivityLogger.on_returned(

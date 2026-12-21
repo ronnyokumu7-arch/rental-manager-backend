@@ -1,8 +1,12 @@
 """The single entry point from the core booking system into the partner module.
 
 Core code calls ``sync_trip(db, booking)`` after every trip transition (start,
-complete, cancel, extend, destination change), inside the same transaction.
-It is a no-op for cars that have no partner.
+complete, cancel, end early, extend, destination change), inside the same
+transaction. It is a no-op for cars that have no partner.
+
+A partner trip is created only by the start transition (``starting=True``).
+A car assigned to a partner while it is already out on a rental earns from
+its next trip, never from the middle of one.
 
 Writes go through RLS as the calling session: an agency user or a system job.
 Sessions without a logged-in agency user (client portal, public links) are
@@ -26,7 +30,7 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-async def sync_trip(db: AsyncSession, booking: Booking) -> Optional[PartnerTrip]:
+async def sync_trip(db: AsyncSession, booking: Booking, *, starting: bool = False) -> Optional[PartnerTrip]:
     """Create or update the partner trip for ``booking``. Flushes, never commits."""
     if booking.status not in _TRACKED:
         return None
@@ -43,9 +47,9 @@ async def sync_trip(db: AsyncSession, booking: Booking) -> Optional[PartnerTrip]
     ).scalars().first()
 
     if trip is None:
-        # A trip exists only once it has actually started. Bookings cancelled
-        # before starting never earn and are never copied here.
-        if booking.status != BookingStatus.active:
+        # A trip exists only once it has actually started, and only the start
+        # transition creates it. Bookings cancelled before starting never earn.
+        if not starting or booking.status != BookingStatus.active:
             return None
         # The car's open partner assignment decides who earns and at what rate.
         assignment = (
@@ -83,6 +87,9 @@ async def sync_trip(db: AsyncSession, booking: Booking) -> Optional[PartnerTrip]
     trip.destination = booking.destination
 
     if trip.ended_at is None:
+        if booking.status in (BookingStatus.completed, BookingStatus.cancelled):
+            # Why the agency ended it early, if it did (vehicle_fault changes the last day).
+            trip.end_reason = booking.early_end_reason
         if booking.status == BookingStatus.completed:
             trip.status = PartnerTripStatus.completed
             trip.ended_at = max(booking.actual_return_at or _now(), trip.started_at)
