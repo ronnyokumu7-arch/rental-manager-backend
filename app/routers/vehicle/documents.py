@@ -1,4 +1,4 @@
-"""Agency uploads of a car's documents: insurance, registration, inspection, service record.
+"""Agency uploads of a car's documents: insurance, inspection report, service record.
 
 The fleet screens (new car form and the car's Documents tab) call these. Files
 go to the agency's compliance folder; the car stores the file's link.
@@ -19,7 +19,7 @@ from ._helpers import get_authorized_vehicle_async
 
 router = APIRouter()
 
-VehicleDocument = Literal["insurance", "registration", "inspection", "service"]
+VehicleDocument = Literal["insurance", "inspection", "service"]
 
 
 @router.post("/{vehicle_id}/upload-{kind}", response_model=VehicleOut)

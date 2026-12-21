@@ -17,7 +17,8 @@ class VehicleTaskService:
         missing_fields = []
         if not vehicle.insurance_number: missing_fields.append("Insurance Policy Number")
         if not vehicle.insurance_expiry: missing_fields.append("Insurance Expiry Date")
-        if not vehicle.registration_doc: missing_fields.append("Registration Document")
+        if not vehicle.insurance_doc: missing_fields.append("Insurance Document")
+        if not vehicle.inspection_doc: missing_fields.append("Inspection Report")
         
         if missing_fields:
             missing_list = ", ".join(missing_fields)
@@ -44,7 +45,7 @@ class VehicleTaskService:
             await TaskCoreService.smart_create_task(
                 db=db, tenant_id=tenant_id, target_role="Fleet Manager",
                 title=f"Verify Documents & Inspect {plate}",
-                description=f"New vehicle added. Verify VIN, upload registration/insurance, and conduct physical inspection.",
+                description=f"New vehicle added. Verify VIN, upload the insurance document and inspection report, and conduct physical inspection.",
                 category="fleet", priority=TaskPriority.high,
                 due_date=now + timedelta(hours=24),
                 target_type="vehicle", target_id=vehicle.id
