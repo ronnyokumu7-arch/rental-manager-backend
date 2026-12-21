@@ -31,7 +31,7 @@ from app.partners.car_submissions import (
     submission_out,
 )
 from app.partners.dependencies import get_current_partner
-from app.partners.documents import document_response, store_document
+from app.partners.documents import check_next_service, document_response, store_document
 from app.partners.models import Partner, PartnerCarSubmission
 from app.partners.portal.schemas import DocumentKind
 from app.partners.portal.wording import clean_features
@@ -96,10 +96,14 @@ def _apply(s: PartnerCarSubmission, data: dict, today: date) -> None:
                 field_errors={"insurance_expiry": "Choose a future date"},
             )
         s.insurance_expiry = expiry
+    if "next_service_km" in data:
+        s.next_service_km = data["next_service_km"]
     if "features" in data:
         s.features = clean_features(data["features"])
     if "note" in data:
         s.partner_note = clean_text(data["note"])
+    if "next_service_km" in data or "current_mileage" in data:
+        check_next_service(s.next_service_km, s.current_mileage)
 
 
 async def _assert_plate_free(db: AsyncSession, partner: Partner, s: PartnerCarSubmission) -> None:

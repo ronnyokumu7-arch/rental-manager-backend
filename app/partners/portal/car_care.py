@@ -1,4 +1,4 @@
-"""A partner looking after their own car: insurance, documents, features.
+"""A partner looking after their own car: insurance, documents, next service, features.
 
 Changes go live at once and the agency is notified. Identity (make, model,
 year, plate, VIN), pricing, mileage and status stay with the agency.
@@ -23,7 +23,7 @@ from app.models.notifications import NotificationPriority, NotificationType
 from app.models.tenants import Tenant
 from app.models.vehicles import Vehicle
 from app.partners.dependencies import get_current_partner
-from app.partners.documents import DOCUMENT_LABEL, document_response, store_document
+from app.partners.documents import DOCUMENT_LABEL, check_next_service, document_response, store_document
 from app.partners.models import Partner, PartnerTrip, PartnerTripStatus, PartnerVehicleAssignment
 from app.partners.portal.schemas import DocumentKind, PortalCarDetailOut, PortalCarUpdateIn
 from app.partners.portal.wording import car_state, clean_features, insurance_status, service_status
@@ -85,6 +85,7 @@ async def _detail(db: AsyncSession, partner: Partner, vehicle: Vehicle, assignme
         insurance_status=insurance_status(vehicle.insurance_expiry, utcnow().date()),
         has_insurance_doc=bool(vehicle.insurance_doc),
         has_inspection_doc=bool(vehicle.inspection_doc),
+        has_service_doc=bool(vehicle.service_doc),
         features=list(vehicle.features or []),
     )
 
@@ -147,6 +148,12 @@ async def update_car(
                 datetime(expiry.year, expiry.month, expiry.day, 12, tzinfo=timezone.utc) if expiry else None
             )
             changed.append("insurance expiry date")
+    if "next_service_km" in changes:
+        next_km = changes["next_service_km"]
+        check_next_service(next_km, vehicle.current_mileage)
+        if next_km != vehicle.next_service_km:
+            vehicle.next_service_km = next_km
+            changed.append("next service mileage")
     if "features" in changes:
         features = clean_features(changes["features"])
         if features != list(vehicle.features or []):

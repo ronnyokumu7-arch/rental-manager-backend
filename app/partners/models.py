@@ -389,7 +389,7 @@ class PartnerCarSubmission(Base, AuditMixin):
     The partner may withdraw any time before a decision. Approving creates the
     fleet car (awaiting activation), links it to the partner at the agreed daily
     rate, and records it in ``vehicle_id``. Insurance and inspection documents
-    are required; logbooks are not collected.
+    are required, a service record is optional; logbooks are not collected.
     """
 
     __tablename__ = "partner_car_submissions"
@@ -408,6 +408,8 @@ class PartnerCarSubmission(Base, AuditMixin):
     insurance_expiry = Column(Date, nullable=True)
     insurance_doc = Column(String(500), nullable=True)
     inspection_doc = Column(String(500), nullable=True)
+    service_doc = Column(String(500), nullable=True)  # optional
+    next_service_km = Column(Integer, nullable=True)
     features = Column(JSON, nullable=False, default=list, server_default="[]")
     partner_note = Column(String(500), nullable=True)
 
@@ -424,6 +426,7 @@ class PartnerCarSubmission(Base, AuditMixin):
         ),
         CheckConstraint("year >= 1900", name="ck_partner_car_submissions_year"),
         CheckConstraint("current_mileage IS NULL OR current_mileage >= 0", name="ck_partner_car_submissions_mileage"),
+        CheckConstraint("next_service_km IS NULL OR next_service_km >= 0", name="ck_partner_car_submissions_next_service"),
         CheckConstraint("(status = 'approved') = (vehicle_id IS NOT NULL)", name="ck_partner_car_submissions_vehicle"),
         Index("ix_partner_car_submissions_partner", "tenant_id", "partner_id", "created_at"),
         Index("ix_partner_car_submissions_status", "tenant_id", "status"),

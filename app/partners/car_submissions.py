@@ -2,7 +2,7 @@
 
 draft → submitted → (changes_requested → submitted …) → approved | declined,
 or withdrawn by the partner before a decision. Insurance and an inspection
-report are required; logbooks are not collected.
+report are required, a service record is optional; logbooks are not collected.
 """
 from datetime import date, datetime
 from typing import Literal, Optional
@@ -64,6 +64,8 @@ class CarSubmissionOut(BaseModel):
     insurance_expiry: Optional[date]
     has_insurance_doc: bool
     has_inspection_doc: bool
+    has_service_doc: bool
+    next_service_km: Optional[int]
     features: list[str]
     partner_note: Optional[str]
     agency_note: Optional[str]
@@ -88,6 +90,8 @@ def submission_out(s: PartnerCarSubmission, today: date) -> CarSubmissionOut:
         insurance_expiry=s.insurance_expiry,
         has_insurance_doc=bool(s.insurance_doc),
         has_inspection_doc=bool(s.inspection_doc),
+        has_service_doc=bool(s.service_doc),
+        next_service_km=s.next_service_km,
         features=list(s.features or []),
         partner_note=s.partner_note,
         agency_note=s.agency_note,
@@ -105,6 +109,7 @@ class _CarFields(BaseModel):
     current_mileage: Optional[int] = Field(default=None, ge=0, le=2_000_000)
     insurance_number: Optional[str] = Field(default=None, max_length=100)
     insurance_expiry: Optional[date] = None
+    next_service_km: Optional[int] = Field(default=None, ge=0, le=5_000_000)
     features: Optional[list[str]] = Field(default=None, max_length=30)
     note: Optional[str] = Field(default=None, max_length=500)
 

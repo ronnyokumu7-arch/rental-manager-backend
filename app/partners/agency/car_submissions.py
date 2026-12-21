@@ -174,6 +174,9 @@ async def approve_car_submission(
         )
 
     expiry = s.insurance_expiry
+    mileage = payload.current_mileage if payload.current_mileage is not None else (s.current_mileage or 0)
+    # A corrected mileage can overtake the owner's next-service figure; drop it rather than store nonsense.
+    next_service = s.next_service_km if s.next_service_km and s.next_service_km > mileage else None
     vehicle = Vehicle(
         tenant_id=user.tenant_id,
         partner_id=partner.id,
@@ -183,11 +186,13 @@ async def approve_car_submission(
         plate_number=s.plate_number,
         status=VehicleStatus.pending_activation,
         daily_rate=payload.client_daily_rate,
-        current_mileage=payload.current_mileage if payload.current_mileage is not None else (s.current_mileage or 0),
+        current_mileage=mileage,
         insurance_number=s.insurance_number,
         insurance_expiry=datetime(expiry.year, expiry.month, expiry.day, 12, tzinfo=timezone.utc),
         insurance_doc=s.insurance_doc,
         inspection_doc=s.inspection_doc,
+        service_doc=s.service_doc,
+        next_service_km=next_service,
         features=list(s.features or []),
     )
     db.add(vehicle)

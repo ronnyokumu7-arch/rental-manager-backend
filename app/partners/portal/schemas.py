@@ -102,7 +102,7 @@ class PortalEntryOut(BaseModel):
 
 ServiceStatus = Literal["due", "soon", "ok", "unknown"]
 InsuranceStatus = Literal["missing", "expired", "expiring", "ok"]
-DocumentKind = Literal["insurance", "inspection"]
+DocumentKind = Literal["insurance", "inspection", "service"]
 
 
 class PortalCarDetailOut(BaseModel):
@@ -124,6 +124,7 @@ class PortalCarDetailOut(BaseModel):
     insurance_status: InsuranceStatus
     has_insurance_doc: bool
     has_inspection_doc: bool
+    has_service_doc: bool
     features: list[str]
 
 
@@ -134,6 +135,7 @@ class PortalCarUpdateIn(BaseModel):
 
     insurance_number: Optional[str] = Field(default=None, max_length=100)
     insurance_expiry: Optional[date] = None
+    next_service_km: Optional[int] = Field(default=None, ge=0, le=5_000_000)
     features: Optional[list[str]] = Field(default=None, max_length=30)
 
 

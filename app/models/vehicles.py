@@ -57,6 +57,7 @@ class Vehicle(Base, AuditMixin):
     insurance_doc = Column(String(500), nullable=True)
     registration_doc = Column(String(500), nullable=True)
     inspection_doc = Column(String(500), nullable=True)
+    service_doc = Column(String(500), nullable=True)  # latest service record (optional)
     
     # ✅ NEW: Vehicle Features/Equipment List (JSON array of strings)
     # e.g., ["Spare Wheel", "Car Jack", "First Aid Kit", "Radio/Infotainment"]

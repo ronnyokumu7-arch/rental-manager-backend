@@ -111,6 +111,7 @@ class VehicleOut(VehicleBase):
     insurance_doc: Optional[str] = None
     registration_doc: Optional[str] = None
     inspection_doc: Optional[str] = None
+    service_doc: Optional[str] = None
     is_archived: bool
     archived_at: Optional[datetime] = None
     created_at: datetime
