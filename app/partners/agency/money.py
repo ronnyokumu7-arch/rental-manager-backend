@@ -40,6 +40,7 @@ from app.partners.models import (
     Partner,
     PartnerLedgerEntry,
     PartnerLedgerEntryType,
+    PartnerTrip,
     PartnerVehicleAssignment,
 )
 from app.partners.security import utcnow
@@ -129,11 +130,28 @@ async def list_ledger(
             )
         ).scalars()
     )
+    trip_ids = {e.trip_id for e in entries if e.trip_id is not None}
+    destinations = (
+        dict(
+            (
+                await db.execute(
+                    select(PartnerTrip.id, PartnerTrip.destination).where(
+                        PartnerTrip.tenant_id == user.tenant_id,
+                        PartnerTrip.partner_id == partner_id,
+                        PartnerTrip.id.in_(trip_ids),
+                    )
+                )
+            ).all()
+        )
+        if trip_ids
+        else {}
+    )
     result = []
     for e in entries:
         out = LedgerEntryOut.model_validate(e)
         out.entry_type = e.entry_type.value
         out.reversed = e.id in reversed_ids
+        out.trip_destination = destinations.get(e.trip_id) if e.trip_id is not None else None
         result.append(out)
     return result
 

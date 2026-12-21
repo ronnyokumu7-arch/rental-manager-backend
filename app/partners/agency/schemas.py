@@ -191,6 +191,7 @@ class LedgerEntryOut(BaseModel):
     payout_reference: Optional[str]
     reverses_entry_id: Optional[int]
     reversed: bool = False
+    trip_destination: Optional[str] = None  # earnings only; filled in by the list endpoint
     created_at: datetime
     created_by: Optional[int]
 
