@@ -1,0 +1,90 @@
+"""What the partner portal returns. Allow-lists only: a field reaches a partner
+only if it is named here. Never: client details, the agency's client price,
+booking references, agency notes, or which staff member did what."""
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Literal, Optional
+
+from pydantic import BaseModel
+
+from app.partners.agency.schemas import CycleStatementOut
+
+CarState = Literal["on_trip", "available", "in_service", "not_ready", "retired"]
+
+
+class PortalAgencyOut(BaseModel):
+    name: str
+    phone: Optional[str]
+    email: Optional[str]
+
+
+class PortalAgreementOut(BaseModel):
+    status: Literal["active", "ended"]
+    starts_on: date
+    ended_on: Optional[date]
+    payout_day: Optional[int]
+
+
+class PortalSummaryOut(BaseModel):
+    agency: PortalAgencyOut
+    agreement: Optional[PortalAgreementOut]
+    statement: Optional[CycleStatementOut]
+    cars_total: int
+    cars_on_trip: int
+    earned_total: Decimal  # every kept earning since the partnership began
+
+
+class PortalRunningTripOut(BaseModel):
+    destination: Optional[str]
+    started_at: datetime
+    due_back_at: Optional[datetime]
+
+
+class PortalCarOut(BaseModel):
+    vehicle_id: int
+    make: str
+    model: str
+    year: int
+    plate_number: str
+    state: CarState
+    daily_rate: Decimal  # what the partner earns per day, never the client price
+    with_partner_since: datetime
+    current_trip: Optional[PortalRunningTripOut]
+    earned_this_cycle: Decimal
+    earned_total: Decimal
+    trips_total: int
+
+
+class PortalTripOut(BaseModel):
+    id: int
+    vehicle_id: Optional[int]
+    plate_number: Optional[str]  # None once the car is no longer with the partner
+    car_name: Optional[str]
+    destination: Optional[str]
+    status: Literal["active", "completed", "cancelled"]
+    started_at: datetime
+    due_back_at: Optional[datetime]
+    ended_at: Optional[datetime]
+    ended_early: bool
+    end_note: Optional[str]  # plain-English reason when it ended early
+    rate: Optional[Decimal]
+    days_earned: int
+    earned: Decimal
+
+
+class PortalEntryOut(BaseModel):
+    id: int
+    entry_type: Literal["earning", "deduction", "payout"]
+    amount: Decimal
+    currency_code: str
+    period_date: Optional[date]
+    vehicle_id: Optional[int]
+    trip_id: Optional[int]
+    day_index: Optional[int]
+    description: str
+    payout_method: Optional[str]
+    payout_reference: Optional[str]
+    reverses_entry_id: Optional[int]
+    reversed: bool
+    trip_destination: Optional[str]
+    created_at: datetime

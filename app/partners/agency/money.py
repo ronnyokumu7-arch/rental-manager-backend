@@ -17,7 +17,6 @@ from app.core.limiter import limiter
 from app.db.database import get_db
 from app.models.users import User
 from app.partners.agency.deps import require_partner_admin
-from app.models.vehicles import Vehicle
 from app.partners.agency.lookups import (
     agreement_cycles,
     current_agreement,
@@ -27,6 +26,7 @@ from app.partners.agency.lookups import (
     statement_for,
 )
 from app.partners.agency.presenters import statement_out
+from app.partners.ledger_queries import LedgerFilter, ledger_rows, ledger_vehicles
 from app.partners.agency.schemas import (
     DeductionIn,
     LedgerCycleOut,
@@ -40,7 +40,6 @@ from app.partners.models import (
     Partner,
     PartnerLedgerEntry,
     PartnerLedgerEntryType,
-    PartnerTrip,
     PartnerVehicleAssignment,
 )
 from app.partners.security import utcnow
@@ -98,60 +97,15 @@ async def list_ledger(
     user: User = Depends(require_partner_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    """Newest first. Filters match the statement: an entry belongs to the cycle
-    its period_date falls in, and a reversal shares its original's type,
-    car and period_date, so it is listed alongside it."""
-    if period_from is not None and period_to is not None and period_to <= period_from:
-        raise BadRequestError(title="Invalid Period", message="The period must end after it starts.")
+    """Newest first. See app.partners.ledger_queries for how filters match the statement."""
+    f = LedgerFilter(limit, before_id, entry_type, vehicle_id, period_from, period_to).validate()
     await get_partner(db, user.tenant_id, partner_id)
-    stmt = select(PartnerLedgerEntry).where(
-        PartnerLedgerEntry.tenant_id == user.tenant_id, PartnerLedgerEntry.partner_id == partner_id
-    )
-    if before_id is not None:
-        stmt = stmt.where(PartnerLedgerEntry.id < before_id)
-    if entry_type is not None:
-        stmt = stmt.where(PartnerLedgerEntry.entry_type == PartnerLedgerEntryType(entry_type))
-    if vehicle_id is not None:
-        stmt = stmt.where(PartnerLedgerEntry.vehicle_id == vehicle_id)
-    if period_from is not None:
-        stmt = stmt.where(PartnerLedgerEntry.period_date >= period_from)
-    if period_to is not None:
-        stmt = stmt.where(PartnerLedgerEntry.period_date < period_to)
-    entries = (await db.execute(stmt.order_by(PartnerLedgerEntry.id.desc()).limit(limit))).scalars().all()
-
-    reversed_ids = set(
-        (
-            await db.execute(
-                select(PartnerLedgerEntry.reverses_entry_id).where(
-                    PartnerLedgerEntry.tenant_id == user.tenant_id,
-                    PartnerLedgerEntry.partner_id == partner_id,
-                    PartnerLedgerEntry.reverses_entry_id.in_([e.id for e in entries]),
-                )
-            )
-        ).scalars()
-    )
-    trip_ids = {e.trip_id for e in entries if e.trip_id is not None}
-    destinations = (
-        dict(
-            (
-                await db.execute(
-                    select(PartnerTrip.id, PartnerTrip.destination).where(
-                        PartnerTrip.tenant_id == user.tenant_id,
-                        PartnerTrip.partner_id == partner_id,
-                        PartnerTrip.id.in_(trip_ids),
-                    )
-                )
-            ).all()
-        )
-        if trip_ids
-        else {}
-    )
     result = []
-    for e in entries:
-        out = LedgerEntryOut.model_validate(e)
-        out.entry_type = e.entry_type.value
-        out.reversed = e.id in reversed_ids
-        out.trip_destination = destinations.get(e.trip_id) if e.trip_id is not None else None
+    for row in await ledger_rows(db, user.tenant_id, partner_id, f):
+        out = LedgerEntryOut.model_validate(row.entry)
+        out.entry_type = row.entry.entry_type.value
+        out.reversed = row.reversed
+        out.trip_destination = row.trip_destination
         result.append(out)
     return result
 
@@ -167,25 +121,10 @@ async def ledger_filters(
     agreement = await current_agreement(db, user.tenant_id, partner_id)
     today = local_today(utcnow())
     cycles = agreement_cycles(agreement, today) if agreement is not None else []
-    vehicles = (
-        await db.execute(
-            select(Vehicle.id, Vehicle.plate_number)
-            .where(
-                Vehicle.tenant_id == user.tenant_id,
-                Vehicle.id.in_(
-                    select(PartnerLedgerEntry.vehicle_id).where(
-                        PartnerLedgerEntry.tenant_id == user.tenant_id,
-                        PartnerLedgerEntry.partner_id == partner_id,
-                        PartnerLedgerEntry.vehicle_id.is_not(None),
-                    )
-                ),
-            )
-            .order_by(Vehicle.plate_number)
-        )
-    ).all()
+    vehicles = await ledger_vehicles(db, user.tenant_id, partner_id)
     return LedgerFiltersOut(
         cycles=[LedgerCycleOut(start=c.start, end=c.end, current=c.contains(today)) for c in cycles],
-        vehicles=[LedgerVehicleOut(id=v.id, plate_number=v.plate_number) for v in vehicles],
+        vehicles=[LedgerVehicleOut(id=vid, plate_number=plate) for vid, plate in vehicles],
     )
 
 

@@ -5,6 +5,7 @@ from app.partners.agency.router import router as agency_router
 from app.partners.auth import router as auth_router
 from app.partners.dependencies import get_current_partner
 from app.partners.models import Partner
+from app.partners.portal.routes import router as portal_router
 from app.partners.schemas import PartnerOut
 
 me_router = APIRouter(prefix="/partner", tags=["partner-portal"])
@@ -18,5 +19,7 @@ async def read_me(partner: Partner = Depends(get_current_partner)) -> Partner:
 router = APIRouter()
 router.include_router(auth_router)
 router.include_router(me_router)
+# The partner's own cars, trips and money (partner tokens, /partner/*).
+router.include_router(portal_router)
 # Agency admins managing their partners (staff tokens, /partners/*).
 router.include_router(agency_router)

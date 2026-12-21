@@ -130,17 +130,24 @@ def agreement_cycles(agreement: PartnerAgreement, today: date) -> list[PayoutCyc
 
 
 async def statement_for(
-    db: AsyncSession, tenant_id: int, partner_id: int, agreement: Optional[PartnerAgreement], now: datetime
+    db: AsyncSession,
+    tenant_id: int,
+    partner_id: int,
+    agreement: Optional[PartnerAgreement],
+    now: datetime,
+    cycle: Optional[PayoutCycle] = None,
 ) -> Optional[CycleStatement]:
-    """The partner's statement for the cycle containing today (or the final
-    cycle of an ended agreement). None before the partnership starts."""
+    """The partner's statement for ``cycle`` (validate it with ``cycle_for``),
+    or by default the cycle containing today (or the final cycle of an ended
+    agreement). None before the partnership starts."""
     if agreement is None:
         return None
-    today = local_today(now)
-    day = min(today, agreement.ended_on) if agreement.ended_on else today
-    if day < agreement.starts_on:
-        return None
-    cycle = cycle_containing(day, agreement.starts_on, agreement.payout_day, agreement.ended_on)
+    if cycle is None:
+        today = local_today(now)
+        day = min(today, agreement.ended_on) if agreement.ended_on else today
+        if day < agreement.starts_on:
+            return None
+        cycle = cycle_containing(day, agreement.starts_on, agreement.payout_day, agreement.ended_on)
 
     trips = (
         await db.execute(
