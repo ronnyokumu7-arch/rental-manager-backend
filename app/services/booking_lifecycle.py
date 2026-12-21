@@ -15,7 +15,7 @@ BookingLifecycleService — SINGLE SOURCE OF TRUTH for booking + vehicle transit
 
 ✅ ERROR SYSTEM: typed AppException subclasses (app.core.errors).
 """
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Optional
 
@@ -45,6 +45,10 @@ from app.services.activity_logs.service import ActivityLogService
 from app.services.activity_logs.booking import BookingActivityLogger
 from app.services.activity_logs.vehicle import VehicleActivityLogger
 from app.services.notification_triggers import NotificationTriggers
+
+# Ending a trip more than this long before its expected return needs a reason
+# (End Trip Early). Within it, Complete Trip works without one.
+EARLY_END_REASON_WINDOW = timedelta(hours=4)
 
 
 def _client_name(booking: Optional[Booking]) -> Optional[str]:
@@ -321,6 +325,19 @@ class BookingLifecycleService:
                 message="Only active bookings can be completed. Start the trip before marking it complete.",
             )
 
+        # Ending well before the expected return needs a reason: a car fault
+        # changes what a partner's car earns, so it must never be skipped.
+        expected_return = booking.scheduled_return_at or booking.end_date
+        if (
+            early_end_reason is None
+            and expected_return is not None
+            and datetime.now(timezone.utc) < expected_return - EARLY_END_REASON_WINDOW
+        ):
+            raise ConflictError(
+                title="Reason Needed",
+                message="This trip isn't due back for more than 4 hours. Use End early and choose why it's ending early.",
+            )
+
         vehicle = await cls._load_vehicle_locked(db, booking.vehicle_id, current_user.tenant_id)
 
         booking.status = BookingStatus.completed
@@ -399,6 +416,13 @@ class BookingLifecycleService:
             raise BadRequestError(
                 title="Booking Already Complete",
                 message="This booking is complete and can no longer be cancelled.",
+            )
+        # A running trip ends through Complete Trip or End Trip Early (with a
+        # reason), never through cancel: the reason decides what a partner earns.
+        if booking.status == BookingStatus.active:
+            raise ConflictError(
+                title="Trip Already Started",
+                message="This trip has started, so it can't be cancelled. Use Complete trip, or End early and choose a reason.",
             )
 
         old_status = booking.status
