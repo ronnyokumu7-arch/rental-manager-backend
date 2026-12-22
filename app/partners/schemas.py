@@ -54,6 +54,21 @@ class PartnerContactIn(BaseModel):
         return value
 
 
+class PartnerEmailChangeRequest(_NormalizedEmail):
+    """Ask to move sign-in to a new email. The current password must be proven;
+    nothing changes until the link sent to the new address is opened."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    current_password: str = Field(..., min_length=1, max_length=128)
+
+
+class PartnerEmailConfirmIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    token: str = Field(..., min_length=20, max_length=2048)
+
+
 class PartnerTokenOut(BaseModel):
     access_token: str
     refresh_token: str

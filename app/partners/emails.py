@@ -145,6 +145,75 @@ async def send_partner_email_changed_email(to_old: str, full_name: str, agency_n
     )
 
 
+async def send_partner_confirm_new_email(to_new: str, full_name: str, raw_token: str) -> bool:
+    """Sent to the NEW address when a partner asks to change their sign-in email."""
+    link = f"{settings.frontend_url}/partner/confirm-email#token={raw_token}"
+    body = f"""
+    <p>Dear {escape(full_name)},</p>
+    <p>You asked to use this address to sign in to your Rental Garage partner account.
+       Confirm it to finish the change. This link expires in <strong>24 hours</strong>.</p>
+    <p style="margin-top: 16px; font-size: 13px; color: #78716C;">
+        If you didn't ask for this, ignore this email. Nothing changes unless the link is opened.
+    </p>
+    <p style="font-size: 12px; color: #A8A39E;">
+        Or copy this link into your browser:<br>
+        <span style="color: {BRAND['primary']}; word-break: break-all;">{escape(link)}</span>
+    </p>
+    """
+    return await _send(
+        to_new,
+        "Confirm your new partner sign-in email",
+        _premium_template(
+            title="Confirm your new email",
+            body=body,
+            cta_text="Confirm New Email",
+            cta_url=link,
+            preview_text="Confirm the new email for your partner account.",
+        ),
+    )
+
+
+async def send_partner_email_change_requested_email(to_old: str, full_name: str, agency_name: str, new_email: str) -> bool:
+    """Sent to the CURRENT address when a partner asks to move to a new email."""
+    agency = escape(agency_name)
+    body = f"""
+    <p>Dear {escape(full_name)},</p>
+    <p>Someone signed in to your Rental Garage partner account asked to change its sign-in email to
+       <strong>{escape(new_email)}</strong>. It only changes once that address confirms it.</p>
+    <p>If this wasn't you, <strong>change your password now</strong> (this cancels the request) and
+       contact {agency}.</p>
+    """
+    return await _send(
+        to_old,
+        "Your partner sign-in email is being changed",
+        _premium_template(
+            title="Email change requested",
+            body=body,
+            preview_text="A change to your partner sign-in email was requested.",
+        ),
+    )
+
+
+async def send_partner_email_now_changed_email(to_old: str, full_name: str, agency_name: str, new_email: str) -> bool:
+    """Sent to the OLD address once the partner confirmed their new email."""
+    agency = escape(agency_name)
+    body = f"""
+    <p>Dear {escape(full_name)},</p>
+    <p>Your Rental Garage partner account now signs in with <strong>{escape(new_email)}</strong>.
+       Emails about your account go there from now on.</p>
+    <p>If this wasn't you, contact {agency} immediately.</p>
+    """
+    return await _send(
+        to_old,
+        "Your partner sign-in email was changed",
+        _premium_template(
+            title="Email changed",
+            body=body,
+            preview_text="Your partner sign-in email was changed.",
+        ),
+    )
+
+
 _CONTRACT_EMAIL = {
     "ready": (
         "Your partnership contract from {agency} is ready",

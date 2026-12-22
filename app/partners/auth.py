@@ -529,6 +529,51 @@ async def reset_password(
     }
 
 
+async def require_current_password(
+    db: AsyncSession, response: Response, partner: Partner, current_password: str, now, action: str
+) -> None:
+    """Prove the signed-in partner knows their password before a sensitive change.
+
+    Wrong guesses count toward the same lock as login; reaching the lock ends
+    every session, so a stolen open session can't be used to guess.
+    """
+    if is_locked(partner.account_locked_until, now):
+        raise RateLimitedError(
+            title="Account Temporarily Locked",
+            message="Too many wrong passwords. Try again in 15 minutes, or reset your password.",
+        )
+
+    current_ok = await asyncio.to_thread(
+        verify_password, current_password, partner.password_hash or _get_dummy_hash()
+    )
+    if not current_ok or not partner.password_hash:
+        # Wrong guesses here count toward the same lock as login, so a stolen
+        # open session can't be used to guess the password.
+        state = after_failed_login(
+            LockoutState(partner.failed_login_attempts, partner.account_locked_until), now
+        )
+        partner.failed_login_attempts = state.failed_login_attempts
+        partner.account_locked_until = state.account_locked_until
+        locked_now = is_locked(state.account_locked_until, now)
+        if locked_now:
+            # Someone is guessing from inside a session: end every session.
+            await db.flush()
+            await _revoke_all_sessions(db, partner.id)
+        await db.commit()
+        logger.warning("partner_%s_wrong_current partner_id=%s locked=%s", action, partner.id, locked_now)
+        if locked_now:
+            _clear_refresh_cookie(response)
+            raise RateLimitedError(
+                title="Account Temporarily Locked",
+                message="Too many wrong passwords. You have been signed out. Try again in 15 minutes, or reset your password.",
+            )
+        raise ValidationFailedError(
+            title="Wrong Password",
+            message="Your current password is incorrect.",
+            field_errors={"current_password": "Incorrect password"},
+        )
+
+
 @router.post("/change-password", response_model=PartnerTokenOut)
 @limiter.limit("5/minute")
 async def change_password(
@@ -547,42 +592,7 @@ async def change_password(
     """
     # get_current_partner has already switched this session to the partner identity.
     now = utcnow()
-
-    if is_locked(partner.account_locked_until, now):
-        raise RateLimitedError(
-            title="Account Temporarily Locked",
-            message="Too many wrong passwords. Try again in 15 minutes, or reset your password.",
-        )
-
-    current_ok = await asyncio.to_thread(
-        verify_password, payload.current_password, partner.password_hash or _get_dummy_hash()
-    )
-    if not current_ok or not partner.password_hash:
-        # Wrong guesses here count toward the same lock as login, so a stolen
-        # open session can't be used to guess the password.
-        state = after_failed_login(
-            LockoutState(partner.failed_login_attempts, partner.account_locked_until), now
-        )
-        partner.failed_login_attempts = state.failed_login_attempts
-        partner.account_locked_until = state.account_locked_until
-        locked_now = is_locked(state.account_locked_until, now)
-        if locked_now:
-            # Someone is guessing from inside a session: end every session.
-            await db.flush()
-            await _revoke_all_sessions(db, partner.id)
-        await db.commit()
-        logger.warning("partner_change_password_wrong_current partner_id=%s locked=%s", partner.id, locked_now)
-        if locked_now:
-            _clear_refresh_cookie(response)
-            raise RateLimitedError(
-                title="Account Temporarily Locked",
-                message="Too many wrong passwords. You have been signed out. Try again in 15 minutes, or reset your password.",
-            )
-        raise ValidationFailedError(
-            title="Wrong Password",
-            message="Your current password is incorrect.",
-            field_errors={"current_password": "Incorrect password"},
-        )
+    await require_current_password(db, response, partner, payload.current_password, now, "change_password")
 
     if await asyncio.to_thread(verify_password, payload.new_password, partner.password_hash):
         raise ValidationFailedError(
