@@ -76,7 +76,7 @@ class PartnerTokenOut(BaseModel):
     refresh_token: str
     token_type: str = "bearer"
     partner: PartnerOut
-    # Only after "Remember me": lets this device skip the sign-in code for 30 days.
+    # Only after "Remember me": this device skips the sign-in code while used at least weekly.
     device_token: Optional[str] = None
 
 
@@ -102,6 +102,8 @@ class PartnerVerifyCodeRequest(BaseModel):
     challenge: str = Field(..., min_length=20, max_length=2048)
     code: str
     remember: bool = False
+    # At the device limit: forget this remembered device to make room for this one.
+    replace_device_id: Optional[int] = Field(default=None, ge=1)
 
     @field_validator("code")
     @classmethod

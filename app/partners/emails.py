@@ -1,5 +1,6 @@
 """Partner emails. Every value inserted into HTML is escaped."""
 from html import escape
+from typing import Optional
 from urllib.parse import urlencode
 
 from app.core.config import get_settings
@@ -107,6 +108,29 @@ async def send_partner_login_code_email(to: str, full_name: str, code: str, minu
             title="Your sign-in code",
             body=body,
             preview_text=f"Your sign-in code is {code}.",
+        ),
+    )
+
+
+async def send_partner_new_device_email(
+    to: str, full_name: str, device: str, when: str, ip: Optional[str]
+) -> bool:
+    where = f" from {escape(ip)}" if ip else ""
+    body = f"""
+    <p>Dear {escape(full_name)},</p>
+    <p><strong>{escape(device)}</strong> was just remembered on your Rental Garage partner account{where}
+       ({escape(when)}). It can sign in without a code for as long as it's used at least once every 7 days.</p>
+    <p>If this was you, there's nothing to do.</p>
+    <p>If it wasn't, change your password from Settings (or use "Forgot password?" on the sign-in page).
+       That forgets every device. Then tell your agency.</p>
+    """
+    return await _send(
+        to,
+        "A new device was remembered on your partner account",
+        _premium_template(
+            title="New device remembered",
+            body=body,
+            preview_text=f"{device} was remembered on your partner account.",
         ),
     )
 

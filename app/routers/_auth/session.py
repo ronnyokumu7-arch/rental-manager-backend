@@ -477,11 +477,7 @@ async def refresh_token(
     device: Optional[UserDevice] = None
     if chosen.device_id is not None:
         device = await db.get(UserDevice, chosen.device_id)
-        if (
-            device is None
-            or device.removed_at is not None
-            or _as_utc(device.last_used_at) <= now - user_devices.DEVICE_IDLE_LIMIT
-        ):
+        if not user_devices.still_usable(device, now):
             chosen.revoked = True
             chosen.revoked_at = now
             await db.commit()

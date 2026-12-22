@@ -13,7 +13,7 @@ identity that is allowed to make it is active:
 """
 import asyncio
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import List, Optional, Union
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Request, Response, status
@@ -34,13 +34,15 @@ from app.core.security import get_password_hash, password_needs_rehash, verify_p
 from app.db.database import get_db, set_rls_context
 from app.models.tenants import Tenant
 from app.partners.dependencies import get_current_partner
+from app.partners import devices as partner_devices
 from app.partners import login_codes
 from app.partners.emails import (
     send_partner_login_code_email,
+    send_partner_new_device_email,
     send_partner_password_changed_email,
     send_partner_password_reset_email,
 )
-from app.partners.models import Partner, PartnerRefreshToken
+from app.partners.models import Partner, PartnerDevice, PartnerRefreshToken
 from app.partners.schemas import (
     PartnerChangePasswordRequest,
     PartnerCodeChallengeOut,
@@ -53,6 +55,8 @@ from app.partners.schemas import (
     PartnerTokenOut,
     PartnerVerifyCodeRequest,
 )
+from app.schemas.auth import DeviceLimitOut, DeviceOut
+from app.services.remembered_devices import MAX_REMEMBERED_DEVICES
 from app.partners.security import (
     PASSWORD_RESET_TTL,
     REFRESH_COOKIE_NAME,
@@ -169,9 +173,32 @@ async def _revoke_all_sessions(db: AsyncSession, partner_id: int) -> int:
     return result.rowcount or 0
 
 
-async def _start_session(db: AsyncSession, request: Request, partner: Partner) -> tuple[str, str]:
+# Same rules as agency staff. "Remember me" ticked: 7 days, renewed on use (the
+# device drops off after 7 days without use). Not ticked: 12 hours, never extended.
+REMEMBERED_SESSION = timedelta(days=7)
+SHORT_SESSION = timedelta(hours=12)
+
+
+def _renewed_expiry(record: PartnerRefreshToken, now: datetime) -> datetime:
+    """A remembered session slides forward on use; a 12-hour one keeps its end time."""
+    lifetime = as_utc(record.expires_at) - as_utc(record.created_at)
+    if lifetime > timedelta(days=1):
+        return now + min(lifetime, REMEMBERED_SESSION)
+    return as_utc(record.expires_at)
+
+
+async def _start_session(
+    db: AsyncSession,
+    request: Request,
+    partner: Partner,
+    remember: bool = False,
+    device: Optional[PartnerDevice] = None,
+    expires_at=None,
+) -> tuple[str, str]:
     """Issue (access token, raw refresh token). Must run inside the partner session."""
     now = utcnow()
+    if expires_at is None:
+        expires_at = now + (REMEMBERED_SESSION if remember else SHORT_SESSION)
     limit = settings.max_concurrent_sessions
     if limit > 0:
         active = (
@@ -199,9 +226,10 @@ async def _start_session(db: AsyncSession, request: Request, partner: Partner) -
             # would date this session before a password change made in the same
             # request and get it refused by _session_outdated().
             created_at=now,
-            expires_at=now + timedelta(days=settings.refresh_token_expire_days),
+            expires_at=expires_at,
             user_agent=(request.headers.get("User-Agent") or "Unknown")[:500],
             ip_address=request.client.host if request.client else None,
+            device_id=device.id if device is not None else None,
         )
     )
     return issue_access_token(partner.id, partner.tenant_id), raw
@@ -298,7 +326,8 @@ async def login(
     if password_needs_rehash(partner.password_hash):
         partner.password_hash = await asyncio.to_thread(get_password_hash, payload.password)
 
-    if not login_codes.device_is_remembered(partner, payload.device_token):
+    device = await partner_devices.find_active(db, partner, payload.device_token, now)
+    if device is None:
         # Second step: a code to the partner's inbox. The wrong-attempt count is
         # NOT reset here, or someone with the password could keep guessing codes.
         code = login_codes.new_code()
@@ -320,10 +349,13 @@ async def login(
     partner.failed_login_attempts = 0
     partner.account_locked_until = None
     partner.last_login_at = now
+    partner_devices.book.touch(
+        device, partner_devices.account_stamp(partner), request.client.host if request.client else None, now
+    )
 
-    access, raw_refresh = await _start_session(db, request, partner)
+    access, raw_refresh = await _start_session(db, request, partner, remember=True, device=device)
     await db.commit()
-    logger.info("partner_login_succeeded partner_id=%s tenant_id=%s", partner.id, partner.tenant_id)
+    logger.info("partner_login_succeeded partner_id=%s tenant_id=%s remembered_device=true", partner.id, partner.tenant_id)
     return _token_response(response, partner, access, raw_refresh)
 
 
@@ -333,12 +365,13 @@ _CODE_EXPIRED = BadRequestError(
 )
 
 
-@router.post("/verify-code", response_model=PartnerTokenOut)
+@router.post("/verify-code", response_model=Union[PartnerTokenOut, DeviceLimitOut])
 @limiter.limit(lambda: f"{settings.login_rate_limit}/{settings.login_rate_window}second")
 async def verify_code(
     request: Request,
     response: Response,
     payload: PartnerVerifyCodeRequest,
+    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
 ):
     """Second sign-in step: the code from the email. Wrong codes count toward the lockout."""
@@ -384,13 +417,42 @@ async def verify_code(
     if not await _agency_is_active(db, partner.tenant_id):
         raise _AGENCY_UNAVAILABLE
 
+    device: Optional[PartnerDevice] = None
+    device_token: Optional[str] = None
+    if payload.remember:
+        ip = request.client.host if request.client else None
+        active = await partner_devices.list_active(db, partner, now)
+        if payload.replace_device_id is not None:
+            gone = next((d for d in active if d.id == payload.replace_device_id), None)
+            if gone is not None:
+                await partner_devices.book.remove(db, gone, now)
+                active = [d for d in active if d.id != gone.id]
+        if len(active) >= MAX_REMEMBERED_DEVICES:
+            # Nothing is used up: the same code works again once a device is chosen.
+            limit = DeviceLimitOut(
+                max_devices=MAX_REMEMBERED_DEVICES,
+                devices=[DeviceOut.model_validate(d) for d in active],
+            )
+            await db.rollback()
+            return limit
+        device, device_token = await partner_devices.remember(
+            db, partner, request.headers.get("User-Agent"), ip, now
+        )
+        background_tasks.add_task(
+            send_partner_new_device_email,
+            partner.email,
+            partner.full_name,
+            device.label,
+            now.strftime("%d %b %Y, %H:%M UTC"),
+            ip,
+        )
+
     partner.failed_login_attempts = 0
     partner.account_locked_until = None
     partner.last_login_at = now  # also makes this code (and any older one) unusable
 
-    access, raw_refresh = await _start_session(db, request, partner)
+    access, raw_refresh = await _start_session(db, request, partner, payload.remember, device)
     await db.commit()
-    device_token = login_codes.issue_device_token(partner, now) if payload.remember else None
     logger.info(
         "partner_login_succeeded partner_id=%s tenant_id=%s remembered=%s",
         partner.id,
@@ -467,12 +529,28 @@ async def refresh(
         _clear_refresh_cookie(response)
         raise AuthenticationError(message="Your account can't be used right now. Please contact your agency.")
 
+    # A session started on a remembered device ends when that device is removed
+    # or has gone 7 days without use.
+    device: Optional[PartnerDevice] = None
+    if chosen.device_id is not None:
+        device = await db.get(PartnerDevice, chosen.device_id)
+        if not partner_devices.book.still_usable(device, now):
+            chosen.revoked = True
+            chosen.revoked_at = now
+            await db.commit()
+            _clear_refresh_cookie(response)
+            raise AuthenticationError(message="This device was signed out. Please sign in again.")
+        device.last_used_at = now
+        device.last_ip = request.client.host if request.client else device.last_ip
+
     if not chosen.revoked:
         chosen.revoked = True
         chosen.revoked_at = now
         chosen.rotated_at = now
 
-    access, raw_refresh = await _start_session(db, request, partner)
+    access, raw_refresh = await _start_session(
+        db, request, partner, device=device, expires_at=_renewed_expiry(chosen, now)
+    )
     await db.commit()
     return _token_response(response, partner, access, raw_refresh)
 

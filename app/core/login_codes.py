@@ -1,7 +1,7 @@
-"""Emailed sign-in codes and remembered devices, shared by every kind of account.
+"""Emailed sign-in codes, shared by every kind of account.
 
 After the right password, the person types a 6-digit code emailed to them,
-unless this device was remembered within the last 30 days.
+unless this device is remembered (app/services/remembered_devices.py).
 
 Nothing here is stored in the database:
 
@@ -10,8 +10,7 @@ Nothing here is stored in the database:
   be brute-forced from the token). It only works while the account keeps the
   same email and password ("stamp"), and only until the account next signs in,
   so each code works once.
-* The *device token* is a signed 30-day token bound to the account's email and
-  password stamp. Changing either one forgets every remembered device.
+* Remembered devices are database rows: app/services/remembered_devices.py.
 
 Each kind of account (partner, staff) uses its own token types, so a token
 issued for one can never be used for the other.
@@ -32,7 +31,6 @@ from app.core.security import ALGORITHM
 settings = get_settings()
 
 CODE_TTL = timedelta(minutes=10)
-REMEMBER_DEVICE_FOR = timedelta(days=30)
 
 
 def _ms(moment: datetime) -> int:
@@ -72,12 +70,11 @@ def secret_stamp(value: Optional[str]) -> str:
 
 
 class LoginCodes:
-    """Challenge and device tokens for one kind of account."""
+    """Sign-in challenges for one kind of account."""
 
     def __init__(self, kind: str):
         self.kind = kind
         self.challenge_type = f"{kind}_login_code"
-        self.device_type = f"{kind}_trusted_device"
 
     def issue_challenge(
         self, account_id: int, tenant_id: Optional[int], email: str, stamp, code: str, now: datetime
@@ -121,25 +118,3 @@ class LoginCodes:
         if not isinstance(expected, str) or not isinstance(claims.get("ms"), int):
             return False
         return hmac.compare_digest(_code_mac(self.kind, account_id, claims["ms"], code), expected)
-
-    def issue_device_token(self, account_id: int, email: str, stamp, now: datetime) -> str:
-        payload = {
-            "type": self.device_type,
-            "sub": str(account_id),
-            "email": email,
-            "pwd": stamp,
-            "iat": int(now.timestamp()),
-            "exp": int((now + REMEMBER_DEVICE_FOR).timestamp()),
-        }
-        return jwt.encode(payload, settings.SECRET_KEY, algorithm=ALGORITHM)
-
-    def device_is_remembered(self, token: Optional[str], account_id: int, email: str, stamp) -> bool:
-        if not token:
-            return False
-        claims = _decode(token, self.device_type)
-        return bool(
-            claims
-            and claims.get("sub") == str(account_id)
-            and claims.get("email") == email
-            and claims.get("pwd") == stamp
-        )

@@ -69,31 +69,24 @@ def test_challenge_dies_after_a_sign_in_or_account_change():
 def test_expired_forged_or_other_tokens_are_not_challenges():
     partner = _partner()
     assert lc.read_challenge(lc.issue_challenge(partner, "123456", NOW - lc.CODE_TTL - timedelta(seconds=5))) is None
-    assert lc.read_challenge(lc.issue_device_token(partner, NOW)) is None
     assert lc.read_challenge("not-a-token") is None
     import jwt
     forged = jwt.encode({"type": lc.CHALLENGE_TYPE, "sub": "7", "tid": 3, "exp": 9999999999}, "wrong", algorithm="HS256")
     assert lc.read_challenge(forged) is None
 
 
-def test_remembered_device_is_bound_to_partner_email_and_password():
-    partner = _partner()
-    token = lc.issue_device_token(partner, NOW)
-    assert lc.device_is_remembered(partner, token)
-    assert not lc.device_is_remembered(partner, None)
-    assert not lc.device_is_remembered(_partner(id=8), token)
-    assert not lc.device_is_remembered(_partner(email="new@example.com"), token)
-    assert not lc.device_is_remembered(_partner(password_changed_at=NOW), token)
-    old = lc.issue_device_token(partner, NOW - lc.REMEMBER_DEVICE_FOR - timedelta(seconds=5))
-    assert not lc.device_is_remembered(partner, old)
-    # A challenge is not a device token.
-    assert not lc.device_is_remembered(partner, lc.issue_challenge(partner, "123456", NOW))
+def test_partner_device_stamp_follows_email_and_password():
+    from app.partners.devices import account_stamp
+
+    assert account_stamp(_partner()) == account_stamp(_partner(email="P@Example.com"))
+    assert account_stamp(_partner()) != account_stamp(_partner(email="new@example.com"))
+    assert account_stamp(_partner()) != account_stamp(_partner(password_changed_at=NOW))
 
 
 @pytest.mark.asyncio
 async def test_new_tokens_never_sign_anyone_in():
     partner = _partner()
-    for token in (lc.issue_challenge(partner, "123456", NOW), lc.issue_device_token(partner, NOW)):
+    for token in (lc.issue_challenge(partner, "123456", NOW),):
         with pytest.raises(AuthenticationError):
             partner_claims(_bearer(token))
         with pytest.raises(AuthenticationError):

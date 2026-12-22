@@ -64,15 +64,10 @@ def test_password_stamp_changes_with_the_password():
 def test_staff_and_partner_tokens_never_mix():
     stamp = secret_stamp("hash")
     staff_challenge = staff.STAFF_CODES.issue_challenge(7, 3, "p@example.com", stamp, "123456", NOW)
-    staff_device = staff.STAFF_CODES.issue_device_token(7, "p@example.com", stamp, NOW)
     assert partner_codes.read_challenge(staff_challenge) is None
     partner = SimpleNamespace(id=7, tenant_id=3, email="p@example.com", password_changed_at=None, last_login_at=None)
-    assert not partner_codes.device_is_remembered(partner, staff_device)
     partner_challenge = partner_codes.issue_challenge(partner, "123456", NOW)
     assert staff.STAFF_CODES.read_challenge(partner_challenge) is None
-    assert not staff.STAFF_CODES.device_is_remembered(
-        partner_codes.issue_device_token(partner, NOW), 7, "p@example.com", stamp
-    )
 
 
 def test_staff_code_rules():
@@ -92,10 +87,7 @@ def test_staff_code_rules():
 @pytest.mark.asyncio
 async def test_new_staff_tokens_never_sign_anyone_in():
     stamp = secret_stamp("hash")
-    for token in (
-        staff.STAFF_CODES.issue_challenge(7, 3, "a@example.com", stamp, "123456", NOW),
-        staff.STAFF_CODES.issue_device_token(7, "a@example.com", stamp, NOW),
-    ):
+    for token in (staff.STAFF_CODES.issue_challenge(7, 3, "a@example.com", stamp, "123456", NOW),):
         with pytest.raises(AuthenticationError):
             await _authenticate_user(_bearer(token), _NoDb())
         with pytest.raises(AuthenticationError):
@@ -137,7 +129,7 @@ def test_verify_route_is_mounted():
     ],
 )
 def test_device_names_people_recognise(ua, label):
-    from app.services.user_devices import device_label
+    from app.services.remembered_devices import device_label
 
     assert device_label(ua) == label
 
@@ -152,7 +144,7 @@ def test_device_account_stamp_follows_email_and_password():
 
 
 def test_devices_drop_after_seven_idle_days():
-    from app.services.user_devices import DEVICE_IDLE_LIMIT, MAX_REMEMBERED_DEVICES
+    from app.services.remembered_devices import DEVICE_IDLE_LIMIT, MAX_REMEMBERED_DEVICES
 
     assert DEVICE_IDLE_LIMIT == timedelta(days=7)
     assert MAX_REMEMBERED_DEVICES == 5
@@ -162,5 +154,11 @@ def test_device_routes_are_mounted():
     from app.main import app
 
     paths = app.openapi()["paths"]
-    for path in ("/api/v1/auth/devices", "/api/v1/auth/devices/{device_id}", "/api/v1/auth/devices/users/{user_id}"):
+    for path in (
+        "/api/v1/auth/devices",
+        "/api/v1/auth/devices/{device_id}",
+        "/api/v1/auth/devices/users/{user_id}",
+        "/api/v1/partner/devices",
+        "/api/v1/partner/devices/{device_id}",
+    ):
         assert path in paths, path

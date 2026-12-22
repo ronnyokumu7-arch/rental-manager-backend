@@ -102,12 +102,36 @@ class PartnerRefreshToken(Base):
     user_agent = Column(String(500), nullable=True)
     ip_address = Column(String(45), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    # The remembered device this session was started on; removing it ends the session.
+    device_id = Column(Integer, ForeignKey("partner_devices.id", ondelete="SET NULL"), nullable=True)
 
     __table_args__ = (
         UniqueConstraint("token_hash", name="uq_partner_refresh_tokens_hash"),
         CheckConstraint("expires_at > created_at", name="ck_partner_refresh_tokens_valid_expiry"),
         Index("ix_partner_refresh_tokens_partner_active", "partner_id", "revoked", "expires_at"),
     )
+
+
+class PartnerDevice(Base):
+    """A browser a partner chose to remember (same rules as agency staff:
+    app/services/remembered_devices.py). Only the partner and the system see it."""
+
+    __tablename__ = "partner_devices"
+
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
+    partner_id = Column(Integer, ForeignKey("partners.id", ondelete="CASCADE"), nullable=False)
+    token_hash = Column(String(64), nullable=False, unique=True)
+    account_stamp = Column(String(32), nullable=False)
+    label = Column(String(100), nullable=False)
+    user_agent = Column(String(500), nullable=True)
+    first_ip = Column(String(45), nullable=True)
+    last_ip = Column(String(45), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    last_used_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    removed_at = Column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (Index("ix_partner_devices_partner_active", "partner_id", "removed_at"),)
 
 
 class PartnerNotification(Base):

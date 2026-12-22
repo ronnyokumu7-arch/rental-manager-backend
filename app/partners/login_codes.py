@@ -1,7 +1,7 @@
 """Partner sign-in codes and remembered devices.
 
 After the right password, a partner must also type a 6-digit code emailed to
-them, unless this device was remembered within the last 30 days.
+them, unless this device is remembered (see app/partners/devices.py).
 
 Nothing here is stored in the database:
 
@@ -10,26 +10,24 @@ Nothing here is stored in the database:
   be brute-forced from the token). It only works while the account keeps the
   same email and password, and only until the partner next signs in, so each
   code works once.
-* The *device token* is a signed 30-day token bound to the partner's email and
-  password. Changing either one forgets every remembered device.
+* Remembered devices live in partner_devices (app/partners/devices.py).
 """
 from __future__ import annotations
 
 from datetime import datetime
 from typing import Optional
 
-from app.core.login_codes import CODE_TTL, REMEMBER_DEVICE_FOR, LoginCodes, mask_email, new_code
+from app.core.login_codes import CODE_TTL, LoginCodes, mask_email, new_code
 
 __all__ = [
-    "CODE_TTL", "REMEMBER_DEVICE_FOR", "mask_email", "new_code", "issue_challenge", "read_challenge",
-    "challenge_still_valid", "code_matches", "issue_device_token", "device_is_remembered",
+    "CODE_TTL", "mask_email", "new_code", "issue_challenge", "read_challenge",
+    "challenge_still_valid", "code_matches",
 ]
 from app.partners.models import Partner
 from app.partners.security import as_utc
 
 _codes = LoginCodes("partner")
 CHALLENGE_TYPE = _codes.challenge_type
-DEVICE_TYPE = _codes.device_type
 
 
 def _password_stamp(partner: Partner) -> int:
@@ -55,11 +53,3 @@ def challenge_still_valid(partner: Partner, claims: dict) -> bool:
 
 def code_matches(partner: Partner, claims: dict, code: str) -> bool:
     return _codes.code_matches(claims, partner.id, code)
-
-
-def issue_device_token(partner: Partner, now: datetime) -> str:
-    return _codes.issue_device_token(partner.id, partner.email, _password_stamp(partner), now)
-
-
-def device_is_remembered(partner: Partner, token: Optional[str]) -> bool:
-    return _codes.device_is_remembered(token, partner.id, partner.email, _password_stamp(partner))
