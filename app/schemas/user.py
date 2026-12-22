@@ -123,13 +123,14 @@ class MyProfileUpdate(BaseModel):
     Email and password are NOT here: they have their own endpoints that prove
     the current password (and the new inbox), so a stolen session can't take
     the account over. Role, permissions and documents are set by the agency.
+    Job title and department too: tasks are routed by job title, so letting
+    people pick their own would let them take or dodge another role's work.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     full_name: Optional[str] = Field(default=None, min_length=1, max_length=255)
     phone_number: Optional[str] = Field(default=None, max_length=30)
-    job_title: Optional[str] = Field(default=None, max_length=100)
     theme_preference: Optional[str] = Field(default=None, max_length=20)
     density_preference: Optional[str] = Field(default=None, max_length=20)
 
@@ -142,12 +143,6 @@ class MyProfileUpdate(BaseModel):
         if not value:
             raise ValueError("Enter your name")
         return value
-
-    @field_validator("job_title")
-    @classmethod
-    def _title(cls, value: Optional[str]) -> Optional[str]:
-        value = " ".join((value or "").split())
-        return value or None
 
     @field_validator("phone_number")
     @classmethod

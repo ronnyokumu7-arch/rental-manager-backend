@@ -9,18 +9,18 @@ from app.schemas.user import MyProfileUpdate
 @pytest.mark.parametrize(
     "field,value",
     [("email", "x@example.com"), ("password", "Hacked#2026"), ("role", "tenant_admin"),
-     ("permissions", []), ("avatar_url", "http://evil"), ("id_number", "1")],
+     ("permissions", []), ("avatar_url", "http://evil"), ("id_number", "1"),
+     ("job_title", "Accountant"), ("department", "Finance")],
 )
 def test_self_edit_refuses_sensitive_fields(field, value):
     with pytest.raises(ValidationError):
         MyProfileUpdate(**{field: value})
 
 
-def test_self_edit_tidies_name_phone_and_title():
-    out = MyProfileUpdate(full_name="  Jane   Doe ", phone_number="0712 345 678", job_title="  ")
+def test_self_edit_tidies_name_and_phone():
+    out = MyProfileUpdate(full_name="  Jane   Doe ", phone_number="0712 345 678")
     assert out.full_name == "Jane Doe"
     assert out.phone_number == "+254712345678"
-    assert out.job_title is None
     with pytest.raises(ValidationError):
         MyProfileUpdate(phone_number="call me")
 
