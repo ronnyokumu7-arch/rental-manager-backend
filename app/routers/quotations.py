@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from app.core.config import get_settings
 from app.core.errors import BadRequestError, GoneError, NotFoundError, ValidationFailedError, navigate_action
+from app.core.phone import phone_variants
 from app.core.limiter import limiter
 from app.db.database import get_db, set_public_rls_context, set_rls_context
 from app.dependencies.subscription import require_active_subscription
@@ -75,7 +76,7 @@ async def create_quotation(request: Request, payload: QuotationCreate, db: Async
     if payload.discount_amount > total:
         raise ValidationFailedError(title="Invalid Discount", message="Discount cannot exceed the quotation total.")
     vehicle = (await db.execute(select(Vehicle).where(Vehicle.id == payload.vehicle_id, Vehicle.tenant_id == current_user.tenant_id))).scalars().first()
-    contact_conditions = [Client.phone == payload.client_phone]
+    contact_conditions = [Client.phone.in_(phone_variants(payload.client_phone) or [payload.client_phone])]
     if payload.client_email:
         contact_conditions.append(Client.email == payload.client_email)
     matched_clients = (await db.execute(select(Client).where(

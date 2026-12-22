@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AuthorizationError, BadRequestError, ConflictError, NotFoundError
 from app.core.limiter import limiter
+from app.core.phone import phone_search_fragment
 from app.db.database import get_db
 from app.dependencies.auth import get_current_user
 from app.models.bookings import Booking, BookingStatus
@@ -152,9 +153,12 @@ async def list_drivers(
         stmt = stmt.where(Driver.client_id == client_id)
     if search:
         like = f"%{search}%"
-        stmt = stmt.where(
-            or_(Driver.full_name.ilike(like), Driver.phone.ilike(like))
-        )
+        matches = [Driver.full_name.ilike(like), Driver.phone.ilike(like)]
+        digits = phone_search_fragment(search)
+        if digits:
+            # 0712 345 finds +254712345…
+            matches.append(Driver.phone.ilike(f"%{digits}%"))
+        stmt = stmt.where(or_(*matches))
     stmt = stmt.order_by(Driver.created_at.desc())
 
     drivers = (await db.execute(stmt)).scalars().all()

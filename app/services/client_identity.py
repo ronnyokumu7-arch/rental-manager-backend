@@ -21,6 +21,7 @@ from typing import Optional
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.phone import normalize_phone as _normalize_phone, phone_variants
 from app.models.clients import Client, IdType
 from app.models.drivers import Driver
 
@@ -33,30 +34,9 @@ class IdentityConflict:
 
 # ─── NORMALIZERS ─────────────────────────────────────────────────────────────
 
-def normalize_phone(value: Optional[str]) -> Optional[str]:
-    """Canonical form: +2547XX... for KE numbers; digits/+ only."""
-    if value is None:
-        return None
-    cleaned = re.sub(r"[^\d+]", "", value.strip())
-    if not cleaned:
-        return None
-    if cleaned.startswith("0"):
-        cleaned = "+254" + cleaned[1:]
-    elif cleaned.startswith("254"):
-        cleaned = "+" + cleaned
-    return cleaned
-
-
-def _phone_variants(value: Optional[str]) -> list[str]:
-    """All raw spellings that normalize to the same canonical number."""
-    canonical = normalize_phone(value)
-    if not canonical:
-        return []
-    variants = {canonical}
-    if canonical.startswith("+254"):
-        variants.add("0" + canonical[4:])   # 07XX...
-        variants.add(canonical[1:])         # 2547XX...
-    return list(variants)
+# Phone numbers: one standard form for the whole system (app/core/phone.py).
+normalize_phone = _normalize_phone
+_phone_variants = phone_variants
 
 
 def normalize_email(value: Optional[str]) -> Optional[str]:

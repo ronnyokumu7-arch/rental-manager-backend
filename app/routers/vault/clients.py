@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import NotFoundError
 from app.core.limiter import limiter
+from app.core.phone import phone_search_fragment
 from app.db.database import get_db
 from app.dependencies.auth import get_current_user
 from app.models.clients import Client
@@ -39,11 +40,16 @@ async def list_vault_clients(
     
     if search:
         search_lower = f"%{search.lower()}%"
-        stmt = stmt.where(
+        matches = (
             Client.full_name.ilike(search_lower) |
             Client.phone.ilike(search_lower) |
             Client.id_number.ilike(search_lower)
         )
+        digits = phone_search_fragment(search)
+        if digits:
+            # 0712 345 finds +254712345…
+            matches = matches | Client.phone.ilike(f"%{digits}%")
+        stmt = stmt.where(matches)
         
     stmt = stmt.order_by(Client.archived_at.desc().nullslast(), Client.created_at.desc())
     

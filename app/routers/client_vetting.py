@@ -37,6 +37,7 @@ from app.core.errors import (
     navigate_action,
 )
 from app.core.limiter import limiter
+from app.core.phone import normalize_phone
 from app.db.database import get_db, set_public_rls_context, set_rls_context
 from app.dependencies.auth import get_current_user
 from app.dependencies.subscription import require_active_subscription
@@ -104,7 +105,7 @@ def _save_client_driving_details(client: Client, payload: VettingDrivingDetails)
         same_driver = (
             client.driving_arrangement == arrangement
             and client.driver_full_name == payload.driver_full_name
-            and client.driver_phone == payload.driver_phone
+            and client.driver_phone == normalize_phone(payload.driver_phone)
             and client.driver_id_number == driver_id_number
             and client.driver_dl_number == driver_dl_number
             and client.driver_dl_expiry == payload.driver_dl_expiry
