@@ -23,7 +23,8 @@ class DocumentRegistry(Base, AuditMixin):
     id = Column(Integer, primary_key=True, index=True)
     tenant_id = Column(Integer, nullable=False, index=True)
 
-    # Polymorphic owner: 'client' | 'driver'
+    # Polymorphic owner: 'client' | 'driver' | 'client_invite'
+    # ('client_invite' = sent through an invite link, not yet a client)
     owner_type = Column(String(20), nullable=False)
     owner_id = Column(Integer, nullable=False)
 
@@ -43,7 +44,7 @@ class DocumentRegistry(Base, AuditMixin):
 
     __table_args__ = (
         CheckConstraint(
-            "owner_type IN ('client', 'driver')",
+            "owner_type IN ('client', 'driver', 'client_invite')",
             name="ck_doc_registry_owner_type_valid",
         ),
         # Dedupe lookup: "has anyone in this tenant stored these bytes?"

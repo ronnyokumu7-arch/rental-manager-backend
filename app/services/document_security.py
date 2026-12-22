@@ -25,7 +25,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import ConflictError, ValidationFailedError
 from app.models.document_registry import DocumentRegistry
 
-OWNER_LABEL = {"client": "Client", "driver": "Driver"}
+# Documents sent through a client invite link belong to the invite until the
+# client is created, then move to that client. They get their own owner type
+# so an invite's id can never be mistaken for a real client's id.
+INVITE_OWNER_TYPE = "client_invite"
+PERSON_OWNER_TYPES = ("client", "driver")
+
+OWNER_LABEL = {"client": "Client", "driver": "Driver", INVITE_OWNER_TYPE: "Invite"}
 
 # ✅ Content-type policy matches image formats supported by the storage pipeline.
 IMAGE_TYPES = {
@@ -135,11 +141,14 @@ async def assert_no_cross_owner_duplicate(
     """
     ✅ FRAUD CATCH: the exact same file bytes stored under a DIFFERENT person
     in this tenant is a hard conflict. Same owner re-uploading = replace (ok).
+    Documents still waiting on an invite are not a person yet, so they never
+    count as a conflict; they are checked again when the invite is submitted.
     """
     stmt = select(DocumentRegistry).where(
         DocumentRegistry.tenant_id == tenant_id,
         DocumentRegistry.file_hash == file_hash,
         DocumentRegistry.is_active.is_(True),
+        DocumentRegistry.owner_type.in_(PERSON_OWNER_TYPES),
     )
     row = (await db.execute(stmt)).scalars().first()
     if row and not (row.owner_type == owner_type and row.owner_id == owner_id):
@@ -223,3 +232,63 @@ async def secure_prepare(
         slot=slot, file_hash=file_hash,
     )
     return stamped, file_hash
+
+
+async def ingest_document(
+    file,
+    *,
+    db: AsyncSession,
+    tenant_id: int,
+    owner_type: str,
+    owner_id: int,
+    slot: str,
+    tenant_name: str,
+    category: str,
+) -> str:
+    """
+    ✅ The whole secure ingest in one call: hash → duplicate guard → stamp →
+    store → register. Returns the stored URL. Caller sets the owner's column,
+    commits, then deletes the file it replaced.
+    """
+    from fastapi import UploadFile
+
+    from app.core.errors import AppException, ServerError
+    from app.services.storage import upload_file
+
+    raw_bytes = await file.read()
+    stamped_bytes, file_hash = await secure_prepare(
+        raw_bytes,
+        db=db,
+        tenant_id=tenant_id,
+        owner_type=owner_type,
+        owner_id=owner_id,
+        slot=slot,
+        tenant_name=tenant_name,
+    )
+    stamped_file = UploadFile(
+        filename=file.filename or "document",
+        file=io.BytesIO(stamped_bytes),
+        size=len(stamped_bytes),
+        headers=file.headers,
+    )
+    try:
+        file_url = await upload_file(file=stamped_file, tenant_id=tenant_id, category=category)
+    except AppException:
+        raise
+    except Exception as e:
+        print(f"⚠️ Document storage failure for tenant {tenant_id}: {e}")
+        raise ServerError(
+            title="Upload Failed",
+            message="We couldn't store this document. Please try again.",
+        )
+    await register_document(
+        db,
+        tenant_id=tenant_id,
+        owner_type=owner_type,
+        owner_id=owner_id,
+        slot=slot,
+        file_hash=file_hash,
+        file_ref=file_url,
+        content_type=file.content_type,
+    )
+    return file_url

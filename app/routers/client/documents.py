@@ -15,6 +15,7 @@ Re-uploading a slot can NEVER accumulate files.
 client record (own_driver arrangement only). Same upsert semantics.
 """
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppException, ServerError, ValidationFailedError
@@ -23,6 +24,8 @@ from app.core.limiter import limiter
 from app.dependencies.subscription import require_active_subscription
 from app.models.users import User
 from app.models.clients import Client
+from app.models.tenants import Tenant
+from app.services.document_security import ingest_document
 from app.schemas.client import ClientOut
 from app.services.storage import upload_file, delete_file  # ✅ + delete_file
 from app.services.cache import invalidate_client_cache
@@ -69,6 +72,36 @@ def _safe_delete_replaced(old_url: str | None, new_url: str, tenant_id: int) -> 
             print(f"⚠️ Warning: failed to delete replaced file {old_url}: {e}")
 
 
+async def _replace_client_document(
+    db: AsyncSession, client: Client, file: UploadFile, *, slot: str, column: str
+) -> Client:
+    """
+    ✅ Identity documents go through the shared secure ingest (duplicate
+    check against other people, watermark, registry) so the registry always
+    matches what the client record shows. The new file replaces the old one
+    for this client and slot; the old file is deleted after the commit.
+    """
+    _assert_image(file)
+    tenant = (await db.execute(select(Tenant).where(Tenant.id == client.tenant_id))).scalars().first()
+    file_url = await ingest_document(
+        file,
+        db=db,
+        tenant_id=client.tenant_id,
+        owner_type="client",
+        owner_id=client.id,
+        slot=slot,
+        tenant_name=tenant.name if tenant else "Agency",
+        category="compliance",
+    )
+    old_url = getattr(client, column)
+    setattr(client, column, file_url)
+    await db.commit()
+    await db.refresh(client)
+    _safe_delete_replaced(old_url, file_url, client.tenant_id)
+    await invalidate_client_cache(client.tenant_id)
+    return client
+
+
 # ---------------------------------------------------------------------------
 # DOCUMENT UPLOADS — SLOT UPSERT (one file per slot, atomic replace)
 # ---------------------------------------------------------------------------
@@ -84,18 +117,7 @@ async def upload_id_front(
 ):
     client = await get_authorized_client_async(client_id, current_user, db)
 
-    file_url = await _upload_slot_image(file, client.tenant_id, category="compliance")
-
-    # ✅ SLOT UPSERT: delete the replaced file AFTER successful new upload
-    old_url = client.id_image_front
-    client.id_image_front = file_url
-    await db.commit()
-    await db.refresh(client)
-    _safe_delete_replaced(old_url, file_url, client.tenant_id)
-
-    await invalidate_client_cache(client.tenant_id)
-
-    return client
+    return await _replace_client_document(db, client, file, slot="id_front", column="id_image_front")
 
 
 @router.post("/{client_id}/upload-dl-front", response_model=ClientOut)
@@ -109,17 +131,7 @@ async def upload_dl_front(
 ):
     client = await get_authorized_client_async(client_id, current_user, db)
 
-    file_url = await _upload_slot_image(file, client.tenant_id, category="compliance")
-
-    old_url = client.dl_image_front
-    client.dl_image_front = file_url
-    await db.commit()
-    await db.refresh(client)
-    _safe_delete_replaced(old_url, file_url, client.tenant_id)
-
-    await invalidate_client_cache(client.tenant_id)
-
-    return client
+    return await _replace_client_document(db, client, file, slot="dl_front", column="dl_image_front")
 
 
 @router.post("/{client_id}/upload-avatar", response_model=ClientOut)
@@ -169,17 +181,7 @@ async def upload_driver_id_front(
             field_errors={"file": "Client has no personal driver"},
         )
 
-    file_url = await _upload_slot_image(file, client.tenant_id, category="compliance")
-
-    old_url = client.driver_id_image_front
-    client.driver_id_image_front = file_url
-    await db.commit()
-    await db.refresh(client)
-    _safe_delete_replaced(old_url, file_url, client.tenant_id)
-
-    await invalidate_client_cache(client.tenant_id)
-
-    return client
+    return await _replace_client_document(db, client, file, slot="driver_id_front", column="driver_id_image_front")
 
 
 @router.post("/{client_id}/upload-driver-dl-front", response_model=ClientOut)
@@ -201,14 +203,4 @@ async def upload_driver_dl_front(
             field_errors={"file": "Client has no personal driver"},
         )
 
-    file_url = await _upload_slot_image(file, client.tenant_id, category="compliance")
-
-    old_url = client.driver_dl_image_front
-    client.driver_dl_image_front = file_url
-    await db.commit()
-    await db.refresh(client)
-    _safe_delete_replaced(old_url, file_url, client.tenant_id)
-
-    await invalidate_client_cache(client.tenant_id)
-
-    return client
+    return await _replace_client_document(db, client, file, slot="driver_dl_front", column="driver_dl_image_front")

@@ -56,7 +56,7 @@ from app.schemas.vetting import (
 )
 from app.services.client_verification import missing_client_verification_requirements
 from app.services.document_security import secure_prepare, register_document, assert_allowed_content_type
-from app.services.storage import upload_file
+from app.services.storage import delete_file, upload_file
 from app.services.quotations import materialize_verified_quotation
 from app.services.cache import invalidate_client_cache
 
@@ -139,6 +139,17 @@ def _save_client_driving_details(client: Client, payload: VettingDrivingDetails)
 
 def _get_expiry() -> datetime:
     return datetime.now(timezone.utc) + timedelta(hours=72)
+
+
+def _delete_replaced_file(old_ref: str | None, new_ref: str, tenant_id: int) -> None:
+    """A re-upload replaces the old file for that person and slot. Runs after
+    the commit; a failed delete leaves an orphan, never a failed upload."""
+    if not old_ref or old_ref == new_ref:
+        return
+    try:
+        delete_file(old_ref, tenant_id=tenant_id)
+    except Exception:
+        logger.warning("Could not delete replaced verification file for tenant %s", tenant_id)
 
 
 async def _get_tenant_name(db: AsyncSession, tenant_id: int) -> str:
@@ -395,8 +406,11 @@ async def upload_vetting_document(
         "driver_id_front": "driver_id_image_front",
         "driver_dl_front": "driver_dl_image_front",
     }
+    old_ref = getattr(target, field_for_slot[slot])
     setattr(target, field_for_slot[slot], file_ref)
     await db.commit()
+    _delete_replaced_file(old_ref, file_ref, target.tenant_id)
+    await invalidate_client_cache(target.tenant_id)
     return {"slot": slot, "file_ref": file_ref}
 
 
@@ -451,13 +465,13 @@ async def upload_vetting_selfie(
         slot="selfie_with_id", file_hash=file_hash, file_ref=file_ref, content_type=file.content_type,
     )
     
-    # Store reference on target
-    if person_type == "client":
-        target.selfie_with_id_image = file_ref
-    else:
-        target.selfie_with_id_key = file_ref
-        
+    # Store reference on target (replacing any earlier selfie)
+    selfie_column = "selfie_with_id_image" if person_type == "client" else "selfie_with_id_key"
+    old_ref = getattr(target, selfie_column)
+    setattr(target, selfie_column, file_ref)
+
     await db.commit()
+    _delete_replaced_file(old_ref, file_ref, target.tenant_id)
     
     return success(title="Selfie Received", message="Your identity photo was uploaded securely.")
 
