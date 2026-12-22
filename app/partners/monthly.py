@@ -107,5 +107,5 @@ def earning_days(car: MonthlyCar, today: date, personal_days: Iterable[date] = (
 def describe_day(day: date, plate: Optional[str], *, personal: bool = False) -> str:
     """Ledger description shown to the partner: car and day only."""
     when = f"{day.day} {day:%b %Y}"
-    what = "Personal use" if personal else "Monthly rate"
+    what = "Personal use" if personal else "Monthly pay"
     return f"{what} · {plate} · {when}" if plate else f"{what} · {when}"
