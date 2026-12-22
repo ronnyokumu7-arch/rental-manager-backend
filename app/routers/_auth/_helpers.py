@@ -37,6 +37,7 @@ async def generate_refresh_token(
     db: AsyncSession,
     user_agent: Optional[str] = None,  # Device/browser info
     ip_address: Optional[str] = None,  # Client IP
+    expires_at: Optional[datetime] = None,  # Default: refresh_token_expire_days from now
 ) -> str:
     """
     Generates a secure opaque refresh token, hashes it for DB storage,
@@ -70,12 +71,17 @@ async def generate_refresh_token(
     # Generate opaque token with 256 bits of entropy
     raw_token = secrets.token_urlsafe(32)
     token_hash = hashlib.sha256(raw_token.encode()).hexdigest()
-    expires_at = datetime.now(timezone.utc) + timedelta(days=settings.refresh_token_expire_days)
-    
+    issued_at = datetime.now(timezone.utc)
+    if expires_at is None:
+        expires_at = issued_at + timedelta(days=settings.refresh_token_expire_days)
+
     db_token = RefreshToken(
         user_id=user_id,
         tenant_id=tenant_id,
         token_hash=token_hash,
+        # Set here, not by the database (transaction start): the session's
+        # lifetime is read back as expires_at - created_at when it renews.
+        created_at=issued_at,
         expires_at=expires_at,
         user_agent=user_agent,
         ip_address=ip_address,

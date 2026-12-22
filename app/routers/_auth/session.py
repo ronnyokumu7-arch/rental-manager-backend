@@ -4,7 +4,7 @@ import logging
 import secrets
 import time
 from datetime import datetime, timedelta, timezone
-from typing import List, Optional
+from typing import List, Optional, Union
 
 from fastapi import APIRouter, Depends, Request, Response, Body, status
 from sqlalchemy import func, select
@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.limiter import limiter
+from app.core.login_codes import CODE_TTL, LoginCodes, mask_email, new_code, secret_stamp
 from app.core.security import (
     create_access_token,
     get_password_hash,
@@ -23,8 +24,17 @@ from app.core.security import (
 from app.db.database import get_db, set_rls_context
 from app.models.refresh_tokens import RefreshToken
 from app.models.users import User, UserRole
-from app.schemas.auth import LoginRequest, TokenOut
-from app.core.errors import AuthenticationError, AuthorizationError
+from app.schemas.auth import LoginCodeChallengeOut, LoginRequest, TokenOut, VerifyLoginCodeRequest
+from app.core.errors import (
+    AuthenticationError,
+    AuthorizationError,
+    BadRequestError,
+    RateLimitedError,
+    ServerError,
+    ValidationFailedError,
+)
+from app.partners.security import LockoutState, after_failed_login, is_locked
+from app.services._email.auth import send_login_code_email
 from ._helpers import generate_refresh_token
 
 router = APIRouter()
@@ -37,6 +47,113 @@ REFRESH_COOKIE_NAME = "rm_refresh_token"
 # (but not expired) is treated as a concurrent-rotation race and rotated forward
 # instead of 401-ing. Kills the "two parallel 401s = silent logout" death spiral.
 ROTATION_GRACE_SECONDS = 60
+
+# "Remember me" ticked: 30 days, renewed each time the app is used.
+# Not ticked: 12 hours from signing in, never extended.
+REMEMBERED_SESSION = timedelta(days=30)
+SHORT_SESSION = timedelta(hours=12)
+
+STAFF_CODES = LoginCodes("staff")
+
+_LOCKED = RateLimitedError(
+    title="Account Temporarily Locked",
+    message="Too many wrong attempts. Try again in 15 minutes, or reset your password.",
+)
+_CODE_EXPIRED = BadRequestError(
+    title="Code Expired",
+    message="This sign-in attempt has expired. Sign in again to get a new code.",
+)
+
+
+def _password_stamp(user: User) -> str:
+    """Changes whenever the password does, so remembered devices and codes die with it."""
+    return secret_stamp(user.password_hash)
+
+
+def _session_expiry(remember: bool, now: datetime) -> datetime:
+    return now + (REMEMBERED_SESSION if remember else SHORT_SESSION)
+
+
+def _renewed_expiry(record: RefreshToken, now: datetime) -> datetime:
+    """A remembered session slides forward on use; a 12-hour one keeps its end time."""
+    if record.created_at is None:
+        return now + timedelta(days=settings.refresh_token_expire_days)
+    lifetime = _as_utc(record.expires_at) - _as_utc(record.created_at)
+    if lifetime > timedelta(days=1):
+        return now + min(lifetime, REMEMBERED_SESSION)
+    return _as_utc(record.expires_at)
+
+
+def _set_refresh_cookie(response: Response, raw: str, expires_at: datetime, now: datetime) -> None:
+    response.set_cookie(
+        key=REFRESH_COOKIE_NAME,
+        value=raw,
+        httponly=True,
+        secure=True,
+        samesite="lax",
+        max_age=max(int((expires_at - now).total_seconds()), 0),
+        path="/",
+    )
+
+
+async def _count_failure(db: AsyncSession, user: User, now: datetime) -> bool:
+    """Count a wrong password or code; returns True if that locked the account."""
+    state = after_failed_login(LockoutState(user.failed_login_attempts or 0, user.account_locked_until), now)
+    user.failed_login_attempts = state.failed_login_attempts
+    user.account_locked_until = state.account_locked_until
+    await db.commit()  # persist now: the request is about to fail
+    return state.account_locked_until is not None and state.account_locked_until > now
+
+
+async def _user_context(db: AsyncSession, user: User) -> None:
+    await set_rls_context(
+        db,
+        user_id=user.id,
+        tenant_id=user.tenant_id,
+        is_super_admin=user.role == UserRole.super_admin,
+    )
+
+
+async def _start_session(
+    request: Request,
+    response: Response,
+    db: AsyncSession,
+    user: User,
+    remember: bool,
+    now: datetime,
+    device_token: Optional[str] = None,
+) -> TokenOut:
+    """Full sign-in: clears the lockout count, records the sign-in, issues tokens."""
+    user.failed_login_attempts = 0
+    user.account_locked_until = None
+    user.last_login_at = now  # also makes every earlier sign-in code unusable
+
+    access_token = create_access_token(
+        subject=str(user.id),
+        claims={"tenant_id": user.tenant_id, "role": user.role},
+    )
+    expires_at = _session_expiry(remember, now)
+    refresh_token = await generate_refresh_token(
+        user_id=user.id,
+        tenant_id=user.tenant_id,
+        db=db,
+        user_agent=request.headers.get("User-Agent", "Unknown")[:500],
+        ip_address=request.client.host if request.client else None,
+        expires_at=expires_at,
+    )
+    await db.commit()
+    # The commit expired the changed row; read it back (the RLS identity is
+    # per transaction, so set it again first).
+    await _user_context(db, user)
+    await db.refresh(user)
+    _set_refresh_cookie(response, refresh_token, expires_at, now)
+    return TokenOut(
+        access_token=access_token,
+        refresh_token=refresh_token,
+        token_type="bearer",
+        user=user,
+        device_token=device_token,
+    )
 
 
 def _refresh_candidates(request: Request, body_token: Optional[str] = None) -> List[str]:
@@ -65,7 +182,7 @@ async def _load_record(db: AsyncSession, raw: str) -> Optional[RefreshToken]:
     return (await db.execute(stmt)).scalar_one_or_none()
 
 
-@router.post("/login", response_model=TokenOut)
+@router.post("/login", response_model=Union[TokenOut, LoginCodeChallengeOut])
 @limiter.limit(lambda: f"{settings.login_rate_limit}/{settings.login_rate_window}second")
 async def login(
     request: Request,
@@ -118,13 +235,22 @@ async def login(
             user.password_hash.encode("utf-8"),
         )
 
+    now = datetime.now(timezone.utc)
+
     if not password_matches:
         logger.warning(
             "login_failed request_id=%s reason=invalid_password duration_ms=%.1f",
             request_id,
             (time.perf_counter() - started_at) * 1000,
         )
+        if not is_locked(user.account_locked_until, now):
+            await _user_context(db, user)
+            await _count_failure(db, user, now)
         raise AuthenticationError(message="Invalid email or password.")
+
+    # The password is right, so it's now safe to explain the account's state.
+    if is_locked(user.account_locked_until, now):
+        raise _LOCKED
 
     if not user.is_active:
         raise AuthorizationError(title="Account Inactive", message="Your account is inactive. Contact your administrator for help.")
@@ -132,11 +258,11 @@ async def login(
     if user.is_suspended:
         raise AuthorizationError(title="Account Suspended", message="Your account is suspended. Contact your administrator for help.")
 
-    await set_rls_context(
-        db,
-        user_id=user.id,
-        tenant_id=user.tenant_id,
-        is_super_admin=user.role == UserRole.super_admin,
+    await _user_context(db, user)
+
+    # Checked before any rehash below, which changes the stored hash once.
+    remembered = credentials.remember and STAFF_CODES.device_is_remembered(
+        credentials.device_token, user.id, user.email, _password_stamp(user)
     )
 
     # ✅ TRANSPARENT UPGRADE: legacy plaintext OR cost-12 hashes are rehashed
@@ -144,51 +270,89 @@ async def login(
     if password_needs_rehash(user.password_hash):
         user.password_hash = await asyncio.to_thread(get_password_hash, password)
 
-    access_token = create_access_token(
-        subject=str(user.id),
-        claims={
-            "tenant_id": user.tenant_id,
-            "role": user.role,
-        },
-    )
+    if not remembered:
+        # Second step: a code to the user's inbox. The wrong-attempt count is
+        # NOT reset here, or someone with the password could keep guessing codes.
+        code = new_code()
+        challenge = STAFF_CODES.issue_challenge(
+            user.id, user.tenant_id, user.email, _password_stamp(user), code, now
+        )
+        await db.commit()
+        minutes = int(CODE_TTL.total_seconds() // 60)
+        if not await send_login_code_email(user.email, user.full_name, code, minutes):
+            raise ServerError(
+                title="Code Not Sent",
+                message="We couldn't email your sign-in code. Please try again in a minute.",
+            )
+        logger.info("login_code_sent request_id=%s user_id=%s", request_id, user.id)
+        return LoginCodeChallengeOut(
+            challenge=challenge,
+            sent_to=mask_email(user.email),
+            expires_in_minutes=minutes,
+        )
 
-    user_agent = request.headers.get("User-Agent", "Unknown")[:500]
-    ip_address = request.client.host if request.client else None
-
-    refresh_token = await generate_refresh_token(
-        user_id=user.id,
-        tenant_id=user.tenant_id,
-        db=db,
-        user_agent=user_agent,
-        ip_address=ip_address,
-    )
-
-    await db.commit()
-
+    out = await _start_session(request, response, db, user, remember=True, now=now)
     logger.info(
-        "login_succeeded request_id=%s user_id=%s tenant_id=%s duration_ms=%.1f",
+        "login_succeeded request_id=%s user_id=%s tenant_id=%s remembered_device=true duration_ms=%.1f",
         request_id,
         user.id,
         user.tenant_id,
         (time.perf_counter() - started_at) * 1000,
     )
+    return out
 
-    response.set_cookie(
-        key=REFRESH_COOKIE_NAME,
-        value=refresh_token,
-        httponly=True,
-        secure=True,
-        samesite="lax",
-        max_age=7 * 24 * 60 * 60,
-        path="/",
-    )
 
-    return TokenOut(
-        access_token=access_token,
-        refresh_token=refresh_token,
-        token_type="bearer",
-        user=user,
+@router.post("/verify-code", response_model=TokenOut)
+@limiter.limit(lambda: f"{settings.login_rate_limit}/{settings.login_rate_window}second")
+async def verify_login_code(
+    request: Request,
+    response: Response,
+    payload: VerifyLoginCodeRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Second sign-in step: the code from the email. Wrong codes count toward the lockout."""
+    now = datetime.now(timezone.utc)
+    read = STAFF_CODES.read_challenge(payload.challenge)
+    if read is None:
+        raise _CODE_EXPIRED
+    user_id, tenant_id, claims = read
+
+    await set_rls_context(db, user_id=user_id, public_user_id=user_id)
+    user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+    if (
+        user is None
+        or user.tenant_id != tenant_id
+        or not STAFF_CODES.challenge_still_valid(claims, user.email, _password_stamp(user), user.last_login_at)
+    ):
+        raise _CODE_EXPIRED
+
+    await _user_context(db, user)
+    if is_locked(user.account_locked_until, now):
+        raise _LOCKED
+
+    if not STAFF_CODES.code_matches(claims, user.id, payload.code):
+        logger.warning("login_code_wrong user_id=%s", user.id)
+        if await _count_failure(db, user, now):
+            raise _LOCKED
+        raise ValidationFailedError(
+            title="Wrong Code",
+            message="That code isn't right. Check the latest email and try again.",
+            field_errors={"code": "That code isn't right"},
+        )
+
+    if not user.is_active:
+        raise AuthorizationError(title="Account Inactive", message="Your account is inactive. Contact your administrator for help.")
+    if user.is_suspended:
+        raise AuthorizationError(title="Account Suspended", message="Your account is suspended. Contact your administrator for help.")
+
+    device_token = (
+        STAFF_CODES.issue_device_token(user.id, user.email, _password_stamp(user), now) if payload.remember else None
     )
+    out = await _start_session(request, response, db, user, payload.remember, now, device_token)
+    logger.info(
+        "login_succeeded user_id=%s tenant_id=%s remembered=%s", user.id, user.tenant_id, payload.remember
+    )
+    return out
 
 
 @router.post("/refresh", response_model=TokenOut)
@@ -278,25 +442,20 @@ async def refresh_token(
         subject=str(user.id),
         claims={"tenant_id": user.tenant_id, "role": user.role}
     )
+    # Keep the choice made at sign-in: 30 days slides on, 12 hours does not.
+    new_expires = _renewed_expiry(chosen, now)
     new_refresh = await generate_refresh_token(
         user_id=user.id,
         tenant_id=user.tenant_id,
         db=db,
         user_agent=user_agent,
         ip_address=ip_address,
+        expires_at=new_expires,
     )
 
     await db.commit()
 
-    response.set_cookie(
-        key=REFRESH_COOKIE_NAME,
-        value=new_refresh,
-        httponly=True,
-        secure=True,
-        samesite="lax",
-        max_age=7 * 24 * 60 * 60,
-        path="/",
-    )
+    _set_refresh_cookie(response, new_refresh, new_expires, now)
 
     return TokenOut(
         access_token=new_access,

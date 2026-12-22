@@ -147,6 +147,9 @@ async def reset_password(
 
     # Update password
     user.password_hash = get_password_hash(payload.new_password)
+    # A reset proves the inbox, so it also lifts a lock from wrong passwords or codes.
+    user.failed_login_attempts = 0
+    user.account_locked_until = None
 
     # ✅ CRITICAL: Mark token as used and flush BEFORE bulk operations.
     # Without flush, the bulk DELETE below sees used_at=NULL in the DB and

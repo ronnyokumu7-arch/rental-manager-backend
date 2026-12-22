@@ -15,122 +15,51 @@ Nothing here is stored in the database:
 """
 from __future__ import annotations
 
-import hashlib
-import hmac
-import secrets
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Optional
 
-import jwt
+from app.core.login_codes import CODE_TTL, REMEMBER_DEVICE_FOR, LoginCodes, mask_email, new_code
 
-from app.core.config import get_settings
-from app.core.security import ALGORITHM
+__all__ = [
+    "CODE_TTL", "REMEMBER_DEVICE_FOR", "mask_email", "new_code", "issue_challenge", "read_challenge",
+    "challenge_still_valid", "code_matches", "issue_device_token", "device_is_remembered",
+]
 from app.partners.models import Partner
 from app.partners.security import as_utc
 
-settings = get_settings()
-
-CHALLENGE_TYPE = "partner_login_code"
-DEVICE_TYPE = "partner_trusted_device"
-CODE_TTL = timedelta(minutes=10)
-REMEMBER_DEVICE_FOR = timedelta(days=30)
+_codes = LoginCodes("partner")
+CHALLENGE_TYPE = _codes.challenge_type
+DEVICE_TYPE = _codes.device_type
 
 
 def _password_stamp(partner: Partner) -> int:
     return int(as_utc(partner.password_changed_at).timestamp()) if partner.password_changed_at else 0
 
 
-def _ms(moment: datetime) -> int:
-    return int(as_utc(moment).timestamp() * 1000)
-
-
-def _code_mac(partner_id: int, issued_ms: int, code: str) -> str:
-    message = f"{partner_id}:{issued_ms}:{code}".encode()
-    return hmac.new(settings.SECRET_KEY.encode(), message, hashlib.sha256).hexdigest()
-
-
-def _decode(token: str, kind: str) -> Optional[dict]:
-    try:
-        claims = jwt.decode(
-            token, settings.SECRET_KEY, algorithms=[ALGORITHM], options={"require": ["exp", "sub", "type"]}
-        )
-    except Exception:
-        return None
-    return claims if claims.get("type") == kind else None
-
-
-def new_code() -> str:
-    return f"{secrets.randbelow(1_000_000):06d}"
-
-
-def mask_email(email: str) -> str:
-    """al***@example.com: enough to recognise, not enough to harvest."""
-    name, _, domain = email.partition("@")
-    return f"{name[:2]}***@{domain}"
-
-
 def issue_challenge(partner: Partner, code: str, now: datetime) -> str:
-    issued_ms = _ms(now)
-    payload = {
-        "type": CHALLENGE_TYPE,
-        "sub": str(partner.id),
-        "tid": partner.tenant_id,
-        "email": partner.email,
-        "pwd": _password_stamp(partner),
-        "ms": issued_ms,
-        "mac": _code_mac(partner.id, issued_ms, code),
-        "exp": int((now + CODE_TTL).timestamp()),
-    }
-    return jwt.encode(payload, settings.SECRET_KEY, algorithm=ALGORITHM)
+    return _codes.issue_challenge(partner.id, partner.tenant_id, partner.email, _password_stamp(partner), code, now)
 
 
 def read_challenge(token: str) -> Optional[tuple[int, int, dict]]:
     """(partner_id, tenant_id, claims), or None if forged, expired or not a challenge."""
-    claims = _decode(token, CHALLENGE_TYPE)
-    if not claims:
+    read = _codes.read_challenge(token)
+    if read is None or read[1] is None:
         return None
-    try:
-        return int(claims["sub"]), int(claims["tid"]), claims
-    except (KeyError, TypeError, ValueError):
-        return None
+    return read  # type: ignore[return-value]
 
 
 def challenge_still_valid(partner: Partner, claims: dict) -> bool:
     """Same email and password as when it was issued, and not used by a sign-in since."""
-    if claims.get("email") != partner.email or claims.get("pwd") != _password_stamp(partner):
-        return False
-    issued_ms = claims.get("ms")
-    if not isinstance(issued_ms, int):
-        return False
-    return partner.last_login_at is None or _ms(partner.last_login_at) < issued_ms
+    return _codes.challenge_still_valid(claims, partner.email, _password_stamp(partner), partner.last_login_at)
 
 
 def code_matches(partner: Partner, claims: dict, code: str) -> bool:
-    expected = claims.get("mac")
-    if not isinstance(expected, str):
-        return False
-    return hmac.compare_digest(_code_mac(partner.id, claims["ms"], code), expected)
+    return _codes.code_matches(claims, partner.id, code)
 
 
 def issue_device_token(partner: Partner, now: datetime) -> str:
-    payload = {
-        "type": DEVICE_TYPE,
-        "sub": str(partner.id),
-        "email": partner.email,
-        "pwd": _password_stamp(partner),
-        "iat": int(now.timestamp()),
-        "exp": int((now + REMEMBER_DEVICE_FOR).timestamp()),
-    }
-    return jwt.encode(payload, settings.SECRET_KEY, algorithm=ALGORITHM)
+    return _codes.issue_device_token(partner.id, partner.email, _password_stamp(partner), now)
 
 
 def device_is_remembered(partner: Partner, token: Optional[str]) -> bool:
-    if not token:
-        return False
-    claims = _decode(token, DEVICE_TYPE)
-    return bool(
-        claims
-        and claims.get("sub") == str(partner.id)
-        and claims.get("email") == partner.email
-        and claims.get("pwd") == _password_stamp(partner)
-    )
+    return _codes.device_is_remembered(token, partner.id, partner.email, _password_stamp(partner))

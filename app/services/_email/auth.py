@@ -1,3 +1,4 @@
+from html import escape
 from typing import Optional
 from app.core.config import get_settings
 from app.services._email.client import _send
@@ -74,6 +75,26 @@ def _format_ttl(minutes: int) -> str:
         hours = minutes // 60
         return f"{hours} hour{'s' if hours > 1 else ''}"
     return f"{minutes} minutes"
+
+
+async def send_login_code_email(to: str, full_name: str, code: str, minutes: int) -> bool:
+    body = f"""
+    <p>Dear {escape(full_name)},</p>
+    <p>Use this code to finish signing in to Rental Garage:</p>
+    <p style="font-size: 32px; font-weight: 700; letter-spacing: 8px; color: {BRAND['primary']}; text-align: center; margin: 24px 0;">{escape(code)}</p>
+    <p>It works once and expires in {minutes} minutes.</p>
+    <p>If you didn't just try to sign in, someone knows your password. Reset it with
+       "Forgot password?" on the sign-in page, and tell your agency owner.</p>
+    """
+    return await _send(
+        to,
+        f"Your Rental Garage sign-in code: {code}",
+        _premium_template(
+            title="Your sign-in code",
+            body=body,
+            preview_text=f"Your sign-in code is {code}.",
+        ),
+    )
 
 
 async def send_password_reset_email(to: str, full_name: str, reset_link: str) -> bool:

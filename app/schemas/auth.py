@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Optional
 
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 from app.schemas.user import UserOut
 
@@ -24,6 +24,12 @@ class LoginRequest(BaseModel):
         description="User password (8-128 characters)"
     )
 
+    # "Remember me": stay signed in 30 days on this device and skip the code.
+    # Unticked: the session ends 12 hours after signing in, whatever happens.
+    remember: bool = False
+    # From an earlier "Remember me" on this device; skips the emailed code.
+    device_token: Optional[str] = Field(default=None, max_length=2048)
+
     @field_validator("email")
     @classmethod
     def normalize_email(cls, v: str) -> str:
@@ -34,9 +40,35 @@ class LoginRequest(BaseModel):
 class TokenOut(BaseModel):
     """Authentication token response."""
     access_token: str
-    refresh_token: str  # ✅ Required for the 7-day rotating refresh token flow
+    refresh_token: str
     token_type: str = "bearer"
     user: UserOut
+    # Only after "Remember me": lets this device skip the sign-in code for 30 days.
+    device_token: Optional[str] = None
+
+
+class LoginCodeChallengeOut(BaseModel):
+    """The password was right; now the code emailed to the user is needed."""
+    code_required: bool = True
+    challenge: str
+    sent_to: str
+    expires_in_minutes: int
+
+
+class VerifyLoginCodeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    challenge: str = Field(..., min_length=20, max_length=2048)
+    code: str
+    remember: bool = False
+
+    @field_validator("code")
+    @classmethod
+    def _six_digits(cls, value: str) -> str:
+        digits = "".join(value.split())
+        if len(digits) != 6 or not digits.isdigit():
+            raise ValueError("Enter the 6-digit code from the email")
+        return digits
 
 
 class RefreshRequest(BaseModel):
