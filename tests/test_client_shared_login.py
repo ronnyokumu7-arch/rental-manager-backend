@@ -1,9 +1,10 @@
-"""Shared client-portal login with email codes, on a real database.
+"""Shared client-portal login (email + password + emailed code), on a real database.
 
-Covers: no leaks at any step, agencies appear only with matching identifier
-AND proven email, limits and expiry, one-use passes, email change, the
-agency-link login staying unchanged, and the new table's access policy.
-Needs a THROWAWAY Postgres: see tests/_realdb.py.
+Covers: wrong email/password look the same, codes only after the right
+password, agencies only where email AND password match, remembered devices
+(30 days, dropped on password/email change), limits and expiry, one-use
+passes, email change, the agency-link login staying unchanged, and the new
+tables' access policy. Needs a THROWAWAY Postgres: see tests/_realdb.py.
 """
 import re
 from datetime import timedelta
@@ -22,13 +23,13 @@ PASSWORD = "correct-horse-1"
 
 @pytest_asyncio.fixture
 async def db():
-    async with fresh_database(["tenants", "tenant_profiles", "clients", "client_login_codes"]) as (session, _engine):
+    async with fresh_database(["tenants", "tenant_profiles", "clients", "client_login_codes", "client_trusted_devices"]) as (session, _engine):
         yield session
 
 
 @pytest_asyncio.fixture
 async def engine_db():
-    async with fresh_database(["tenants", "tenant_profiles", "clients", "client_login_codes"]) as pair:
+    async with fresh_database(["tenants", "tenant_profiles", "clients", "client_login_codes", "client_trusted_devices"]) as pair:
         yield pair
 
 
@@ -80,126 +81,133 @@ async def _client(db, *, client_id, tenant_id, phone="+254711000111", id_number=
     return client
 
 
-async def _start(db, identifier):
+async def _start(db, email="amina@example.com", password=PASSWORD, device_token=None):
+    """Returns (response, {email: code}) — the codes the route would email."""
     from app.routers import client_auth
 
     background = BackgroundTasks()
     response = await client_auth.start_shared_login.__wrapped__(
-        request=_request(), payload=client_auth.LoginStartRequest(login_identifier=identifier),
+        request=_request(),
+        payload=client_auth.LoginStartRequest(email=email, password=password, device_token=device_token),
         background=background, db=db,
     )
-    sent = {task.args[0]: task.args[1] for task in background.tasks}  # email -> code
+    sent = {task.args[0]: task.args[1] for task in background.tasks}
     return response, sent
 
 
-async def _verify(db, challenge_id, code):
+async def _verify(db, challenge_id, code, remember=False):
     from app.routers import client_auth
 
     return await client_auth.verify_shared_login.__wrapped__(
-        request=_request(), payload=client_auth.LoginVerifyRequest(challenge_id=challenge_id, code=code), db=db,
+        request=_request(),
+        payload=client_auth.LoginVerifyRequest(challenge_id=challenge_id, code=code, remember_device=remember),
+        db=db,
     )
 
 
-async def _complete(db, ticket, tenant_id, password=PASSWORD):
+async def _complete(db, ticket, tenant_id):
     from app.routers import client_auth
 
     return await client_auth.complete_shared_login.__wrapped__(
-        request=_request(),
-        payload=client_auth.LoginCompleteRequest(ticket=ticket, tenant_id=tenant_id, password=password),
-        db=db,
+        request=_request(), payload=client_auth.LoginCompleteRequest(ticket=ticket, tenant_id=tenant_id), db=db,
     )
+
+
+async def _code_login(db, email="amina@example.com", remember=False):
+    start, sent = await _start(db, email)
+    assert start.status == "code_sent"
+    return await _verify(db, start.challenge_id, sent[email], remember)
 
 
 def _wrong(code: str) -> str:
     return f"{(int(code) + 1) % 1_000_000:06d}"
 
 
-# ── Step 1: nothing leaks ───────────────────────────────────────────────────
+# ── Step 1: email + password ────────────────────────────────────────────────
 
-async def test_unknown_and_known_numbers_get_the_same_answer(db):
+async def test_wrong_password_and_unknown_email_look_the_same_and_send_nothing(db):
+    from app.core.errors import BadRequestError
+
     await _tenant(db, 1, "Alpha Rentals")
     await _client(db, client_id=10, tenant_id=1)
 
-    known, sent_known = await _start(db, "+254711000111")
-    unknown, sent_unknown = await _start(db, "+254799999999")
+    messages = []
+    for email, password in [("amina@example.com", "wrong"), ("nobody@example.com", PASSWORD)]:
+        with pytest.raises(BadRequestError) as caught:
+            await _start(db, email, password)
+        messages.append(caught.value.detail)
+    assert messages[0] == messages[1]
 
-    assert known.message == unknown.message
-    assert len(known.challenge_id) == len(unknown.challenge_id)
-    assert list(sent_known) == ["amina@example.com"]
-    assert sent_unknown == {}
 
-
-async def test_accounts_without_email_password_or_portal_get_no_code(db):
+async def test_right_password_emails_one_code_to_that_address(db):
     await _tenant(db, 1, "Alpha Rentals")
-    await _client(db, client_id=10, tenant_id=1, email=None)
-    await _client(db, client_id=11, tenant_id=1, phone="+254722000222", id_number="2",
-                  email="no.portal@example.com", portal=False)
+    await _client(db, client_id=10, tenant_id=1)
+
+    start, sent = await _start(db, "  Amina@Example.com ")
+    assert start.status == "code_sent" and start.challenge_id
+    assert list(sent) == ["amina@example.com"]
+
+
+async def test_accounts_without_portal_or_password_cannot_sign_in(db):
+    from app.core.errors import BadRequestError
+
+    await _tenant(db, 1, "Alpha Rentals")
+    await _client(db, client_id=11, tenant_id=1, email="no.portal@example.com", portal=False)
     await _client(db, client_id=12, tenant_id=1, phone="+254733000333", id_number="3",
                   email="no.password@example.com", password=False)
 
-    for phone in ("+254711000111", "+254722000222", "+254733000333"):
-        _, sent = await _start(db, phone)
-        assert sent == {}
+    for email in ("no.portal@example.com", "no.password@example.com"):
+        with pytest.raises(BadRequestError):
+            await _start(db, email)
 
 
-async def test_phone_formats_and_id_number_all_work(db):
+async def test_ten_wrong_passwords_pause_that_email(db):
+    from app.core.errors import BadRequestError, RateLimitedError
+
     await _tenant(db, 1, "Alpha Rentals")
     await _client(db, client_id=10, tenant_id=1)
+    for _ in range(10):
+        with pytest.raises(BadRequestError):
+            await _start(db, password="wrong")
+    with pytest.raises(RateLimitedError):
+        await _start(db)                       # even the right password waits
 
-    for identifier in ("0711000111", "254711000111", "+254711000111", "11223344"):
-        _, sent = await _start(db, identifier)
-        assert list(sent) == ["amina@example.com"], identifier
 
+# ── Step 2/3: only agencies where email AND password match ──────────────────
 
-# ── Step 2/3: only agencies with identifier AND proven email ────────────────
-
-async def test_same_email_at_two_agencies_lists_both(db):
+async def test_same_email_and_password_at_two_agencies_lists_both(db):
     await _tenant(db, 1, "Beta Cars")
     await _tenant(db, 2, "Alpha Rentals")
     await _client(db, client_id=10, tenant_id=1)
     await _client(db, client_id=20, tenant_id=2)
 
-    start, sent = await _start(db, "0711000111")
-    result = await _verify(db, start.challenge_id, sent["amina@example.com"])
-
+    result = await _code_login(db)
     assert [(a.tenant_id, a.name) for a in result.agencies] == [(2, "Alpha Rentals"), (1, "Beta Cars")]
 
 
-async def test_a_different_email_only_opens_its_own_agency(db):
-    await _tenant(db, 1, "Alpha Rentals")
-    await _tenant(db, 2, "Beta Cars")
-    await _client(db, client_id=10, tenant_id=1, email="amina@example.com")
-    await _client(db, client_id=20, tenant_id=2, email="someone.else@example.com")
+async def test_a_different_password_at_another_agency_keeps_it_hidden(db):
+    from app.core.security import get_password_hash
+    from app.models.clients import Client
 
-    start, sent = await _start(db, "0711000111")
-    assert sorted(sent) == ["amina@example.com", "someone.else@example.com"]
-
-    result = await _verify(db, start.challenge_id, sent["someone.else@example.com"])
-    assert [a.tenant_id for a in result.agencies] == [2]
-
-
-async def test_email_on_another_persons_record_does_not_reveal_it(db):
-    """Agency 2 holds a different person (other phone and ID) with Amina's email."""
     await _tenant(db, 1, "Alpha Rentals")
     await _tenant(db, 2, "Beta Cars")
     await _client(db, client_id=10, tenant_id=1)
-    await _client(db, client_id=20, tenant_id=2, phone="+254755000555", id_number="99999999")
+    await _client(db, client_id=20, tenant_id=2)
+    await db.execute(update(Client).where(Client.id == 20).values(password_hash=get_password_hash("other-pass-2")))
+    await db.commit()
 
-    start, sent = await _start(db, "0711000111")
-    result = await _verify(db, start.challenge_id, sent["amina@example.com"])
+    result = await _code_login(db)
     assert [a.tenant_id for a in result.agencies] == [1]
 
 
-async def test_right_password_logs_in_to_the_chosen_agency(db):
+async def test_code_then_chosen_agency_signs_in(db):
     await _tenant(db, 1, "Alpha Rentals")
     await _tenant(db, 2, "Beta Cars")
     await _client(db, client_id=10, tenant_id=1)
     await _client(db, client_id=20, tenant_id=2)
 
-    start, sent = await _start(db, "0711000111")
-    verified = await _verify(db, start.challenge_id, sent["amina@example.com"])
+    verified = await _code_login(db)
     login = await _complete(db, verified.ticket, 2)
-
     assert login.client.id == 20 and login.client.tenant_id == 2
     assert login.access_token
 
@@ -210,10 +218,9 @@ async def test_pass_cannot_open_an_agency_that_was_not_listed(db):
     await _tenant(db, 1, "Alpha Rentals")
     await _tenant(db, 2, "Beta Cars")
     await _client(db, client_id=10, tenant_id=1)
-    await _client(db, client_id=20, tenant_id=2, phone="+254755000555", id_number="99999999")
+    await _client(db, client_id=20, tenant_id=2, email="someone.else@example.com")
 
-    start, sent = await _start(db, "0711000111")
-    verified = await _verify(db, start.challenge_id, sent["amina@example.com"])
+    verified = await _code_login(db)
     with pytest.raises(BadRequestError):
         await _complete(db, verified.ticket, 2)
 
@@ -223,25 +230,9 @@ async def test_pass_works_once(db):
 
     await _tenant(db, 1, "Alpha Rentals")
     await _client(db, client_id=10, tenant_id=1)
-    start, sent = await _start(db, "0711000111")
-    verified = await _verify(db, start.challenge_id, sent["amina@example.com"])
+    verified = await _code_login(db)
 
     await _complete(db, verified.ticket, 1)
-    with pytest.raises(BadRequestError, match="expired"):
-        await _complete(db, verified.ticket, 1)
-
-
-async def test_five_wrong_passwords_end_the_sign_in(db):
-    from app.core.errors import BadRequestError
-
-    await _tenant(db, 1, "Alpha Rentals")
-    await _client(db, client_id=10, tenant_id=1)
-    start, sent = await _start(db, "0711000111")
-    verified = await _verify(db, start.challenge_id, sent["amina@example.com"])
-
-    for _ in range(5):
-        with pytest.raises(BadRequestError, match="password"):
-            await _complete(db, verified.ticket, 1, password="wrong")
     with pytest.raises(BadRequestError, match="expired"):
         await _complete(db, verified.ticket, 1)
 
@@ -252,13 +243,81 @@ async def test_email_changed_after_the_code_closes_the_account(db):
 
     await _tenant(db, 1, "Alpha Rentals")
     await _client(db, client_id=10, tenant_id=1)
-    start, sent = await _start(db, "0711000111")
-    verified = await _verify(db, start.challenge_id, sent["amina@example.com"])
+    verified = await _code_login(db)
 
     await db.execute(update(Client).where(Client.id == 10).values(email="new@example.com"))
     await db.commit()
     with pytest.raises(BadRequestError):
         await _complete(db, verified.ticket, 1)
+
+
+# ── Remembered devices ──────────────────────────────────────────────────────
+
+async def test_remembered_device_skips_the_code(db):
+    await _tenant(db, 1, "Alpha Rentals")
+    await _client(db, client_id=10, tenant_id=1)
+    verified = await _code_login(db, remember=True)
+    assert verified.device_token
+
+    again, sent = await _start(db, device_token=verified.device_token)
+    assert again.status == "ready" and sent == {}
+    assert [a.tenant_id for a in again.agencies] == [1]
+    login = await _complete(db, again.ticket, 1)
+    assert login.client.id == 10
+
+
+async def test_not_remembering_gives_no_device(db):
+    await _tenant(db, 1, "Alpha Rentals")
+    await _client(db, client_id=10, tenant_id=1)
+    verified = await _code_login(db, remember=False)
+    assert verified.device_token is None
+
+
+async def test_remembered_device_still_needs_the_right_password(db):
+    from app.core.errors import BadRequestError
+
+    await _tenant(db, 1, "Alpha Rentals")
+    await _client(db, client_id=10, tenant_id=1)
+    verified = await _code_login(db, remember=True)
+    with pytest.raises(BadRequestError):
+        await _start(db, password="wrong", device_token=verified.device_token)
+
+
+async def test_password_change_forgets_the_device(db):
+    from app.core.security import get_password_hash
+    from app.models.clients import Client
+
+    await _tenant(db, 1, "Alpha Rentals")
+    await _client(db, client_id=10, tenant_id=1)
+    verified = await _code_login(db, remember=True)
+
+    await db.execute(update(Client).where(Client.id == 10).values(password_hash=get_password_hash("new-pass-22")))
+    await db.commit()
+    again, sent = await _start(db, password="new-pass-22", device_token=verified.device_token)
+    assert again.status == "code_sent" and list(sent) == ["amina@example.com"]
+
+
+async def test_device_is_tied_to_its_email(db):
+    await _tenant(db, 1, "Alpha Rentals")
+    await _client(db, client_id=10, tenant_id=1)
+    await _client(db, client_id=11, tenant_id=1, phone="+254722000222", id_number="2", email="other@example.com")
+    verified = await _code_login(db, remember=True)
+
+    again, sent = await _start(db, "other@example.com", device_token=verified.device_token)
+    assert again.status == "code_sent" and list(sent) == ["other@example.com"]
+
+
+async def test_expired_device_needs_a_code(db):
+    from app.models.client_login_code import ClientTrustedDevice
+
+    await _tenant(db, 1, "Alpha Rentals")
+    await _client(db, client_id=10, tenant_id=1)
+    verified = await _code_login(db, remember=True)
+    await db.execute(update(ClientTrustedDevice).values(expires_at=ClientTrustedDevice.created_at - timedelta(seconds=1)))
+    await db.commit()
+
+    again, _ = await _start(db, device_token=verified.device_token)
+    assert again.status == "code_sent"
 
 
 # ── Codes: expiry, tries, replacement, limits ───────────────────────────────
@@ -268,7 +327,7 @@ async def test_code_is_single_use(db):
 
     await _tenant(db, 1, "Alpha Rentals")
     await _client(db, client_id=10, tenant_id=1)
-    start, sent = await _start(db, "0711000111")
+    start, sent = await _start(db)
     await _verify(db, start.challenge_id, sent["amina@example.com"])
     with pytest.raises(BadRequestError):
         await _verify(db, start.challenge_id, sent["amina@example.com"])
@@ -279,7 +338,7 @@ async def test_five_wrong_codes_block_even_the_right_one(db):
 
     await _tenant(db, 1, "Alpha Rentals")
     await _client(db, client_id=10, tenant_id=1)
-    start, sent = await _start(db, "0711000111")
+    start, sent = await _start(db)
     code = sent["amina@example.com"]
     for _ in range(5):
         with pytest.raises(BadRequestError):
@@ -294,7 +353,7 @@ async def test_expired_code_is_refused(db):
 
     await _tenant(db, 1, "Alpha Rentals")
     await _client(db, client_id=10, tenant_id=1)
-    start, sent = await _start(db, "0711000111")
+    start, sent = await _start(db)
     await db.execute(
         update(ClientLoginCode).values(expires_at=ClientLoginCode.created_at - timedelta(seconds=1))
     )
@@ -308,38 +367,40 @@ async def test_new_code_cancels_the_old_one(db):
 
     await _tenant(db, 1, "Alpha Rentals")
     await _client(db, client_id=10, tenant_id=1)
-    first, first_sent = await _start(db, "0711000111")
-    second, second_sent = await _start(db, "+254711000111")
+    first, first_sent = await _start(db)
+    second, second_sent = await _start(db)
 
     with pytest.raises(BadRequestError):
         await _verify(db, first.challenge_id, first_sent["amina@example.com"])
     await _verify(db, second.challenge_id, second_sent["amina@example.com"])
 
 
-async def test_send_limit_stops_more_emails_but_answers_the_same(db):
-    await _tenant(db, 1, "Alpha Rentals")
-    await _client(db, client_id=10, tenant_id=1)
-    answers = []
-    for _ in range(4):
-        response, sent = await _start(db, "0711000111")
-        answers.append((response.message, len(sent)))
-
-    assert [n for _, n in answers] == [1, 1, 1, 0]
-    assert len({message for message, _ in answers}) == 1
-
-
-async def test_codes_and_passes_are_not_stored_in_plain_text(db):
-    from app.models.client_login_code import ClientLoginCode
+async def test_send_limit_per_email(db):
+    from app.core.errors import RateLimitedError
 
     await _tenant(db, 1, "Alpha Rentals")
     await _client(db, client_id=10, tenant_id=1)
-    start, sent = await _start(db, "0711000111")
+    for _ in range(5):
+        _, sent = await _start(db)
+        assert len(sent) == 1
+    with pytest.raises(RateLimitedError):
+        await _start(db)
+
+
+async def test_codes_passes_and_devices_are_not_stored_in_plain_text(db):
+    from app.models.client_login_code import ClientLoginCode, ClientTrustedDevice
+
+    await _tenant(db, 1, "Alpha Rentals")
+    await _client(db, client_id=10, tenant_id=1)
+    start, sent = await _start(db)
     code = sent["amina@example.com"]
-    verified = await _verify(db, start.challenge_id, code)
+    verified = await _verify(db, start.challenge_id, code, remember=True)
 
     row = (await db.execute(select(ClientLoginCode))).scalars().one()
-    stored = " ".join(str(v) for v in (row.code_hash, row.ticket_hash, row.identifier_key))
-    assert code not in stored and verified.ticket not in stored and "0711000111" not in stored
+    device = (await db.execute(select(ClientTrustedDevice))).scalars().one()
+    stored = " ".join(str(v) for v in (row.code_hash, row.ticket_hash, device.token_hash, device.account_marker))
+    assert code not in stored and verified.ticket not in stored and verified.device_token not in stored
+    assert PASSWORD not in stored
     assert re.fullmatch(r"[0-9a-f]{64}", row.code_hash)
 
 
@@ -421,7 +482,7 @@ async def test_new_email_is_saved_only_after_its_code(db):
     updated = await _confirm_email(db, client, code)
 
     assert updated.email == "amina.new@example.com"
-    _, sent = await _start(db, "0711000111")
+    _, sent = await _start(db, "amina.new@example.com")
     assert list(sent) == ["amina.new@example.com"]
 
 
@@ -450,7 +511,7 @@ async def test_login_codes_are_hidden_from_agency_and_public_sessions(engine_db)
     session, engine = engine_db
     await _tenant(session, 1, "Alpha Rentals")
     await _client(session, client_id=10, tenant_id=1)
-    await _start(session, "0711000111")  # one login row (no agency)
+    await _code_login(session, remember=True)  # one login row and one device (no agency)
 
     path = next((Path(__file__).resolve().parents[1] / "alembic" / "versions").glob("e7a9c1d3f5b2_*.py"))
     spec = importlib.util.spec_from_file_location("migration_e7a9c1d3f5b2", path)
@@ -466,31 +527,34 @@ async def test_login_codes_are_hidden_from_agency_and_public_sessions(engine_db)
             "CREATE OR REPLACE FUNCTION app_current_tenant_id() RETURNS bigint LANGUAGE sql STABLE AS "
             "$$ SELECT NULLIF(current_setting('app.tenant_id', true), '')::bigint $$"
         ))
-        await conn.execute(text(f"ALTER TABLE {migration.TABLE} ENABLE ROW LEVEL SECURITY"))
-        await conn.execute(text(f"ALTER TABLE {migration.TABLE} FORCE ROW LEVEL SECURITY"))
-        await conn.execute(text(
-            f"CREATE POLICY client_login_codes_access ON {migration.TABLE} "
-            f"USING {migration.ACCESS} WITH CHECK {migration.ACCESS}"
-        ))
+        for table, policy, access in (
+            (migration.TABLE, "client_login_codes_access", migration.ACCESS),
+            (migration.DEVICES, "client_trusted_devices_access", migration.DEVICES_ACCESS),
+        ):
+            await conn.execute(text(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY"))
+            await conn.execute(text(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY"))
+            await conn.execute(text(f"CREATE POLICY {policy} ON {table} USING {access} WITH CHECK {access}"))
         await conn.execute(text("DROP ROLE IF EXISTS login_codes_reader"))
         await conn.execute(text("CREATE ROLE login_codes_reader"))
         await conn.execute(text("GRANT USAGE ON SCHEMA public TO login_codes_reader"))
-        await conn.execute(text(f"GRANT SELECT ON {migration.TABLE} TO login_codes_reader"))
+        await conn.execute(text(f"GRANT SELECT ON {migration.TABLE}, {migration.DEVICES} TO login_codes_reader"))
 
-    async def visible(settings: str) -> int:
+    async def visible(settings: str, table: str) -> int:
         async with engine.begin() as conn:
             await conn.execute(text("SET LOCAL ROLE login_codes_reader"))
             if settings:
                 await conn.execute(text(settings))
-            return (await conn.execute(text(f"SELECT count(*) FROM {migration.TABLE}"))).scalar()
+            return (await conn.execute(text(f"SELECT count(*) FROM {table}"))).scalar()
 
     try:
-        assert await visible("") == 0                                   # public request
-        assert await visible("SET LOCAL app.tenant_id = '1'") == 0      # agency or client session
-        assert await visible("SET LOCAL app.is_system = 'true'") == 1   # the login service
+        for table in (migration.TABLE, migration.DEVICES):
+            assert await visible("", table) == 0                                   # public request
+            assert await visible("SET LOCAL app.tenant_id = '1'", table) == 0      # agency or client session
+            assert await visible("SET LOCAL app.is_system = 'true'", table) == 1   # the login service
     finally:
         async with engine.begin() as conn:
             await conn.execute(text(f"DROP POLICY IF EXISTS client_login_codes_access ON {migration.TABLE}"))
-            await conn.execute(text(f"REVOKE ALL ON {migration.TABLE} FROM login_codes_reader"))
+            await conn.execute(text(f"DROP POLICY IF EXISTS client_trusted_devices_access ON {migration.DEVICES}"))
+            await conn.execute(text(f"REVOKE ALL ON {migration.TABLE}, {migration.DEVICES} FROM login_codes_reader"))
             await conn.execute(text("REVOKE ALL ON SCHEMA public FROM login_codes_reader"))
             await conn.execute(text("DROP ROLE IF EXISTS login_codes_reader"))

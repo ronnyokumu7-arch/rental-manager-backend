@@ -77,6 +77,7 @@ __all__ = [
     "Quotation",
     "QuotationStatus",
     "ClientLoginCode",
+    "ClientTrustedDevice",
 ]
 from app.models.quotations import Quotation, QuotationStatus
-from app.models.client_login_code import ClientLoginCode
+from app.models.client_login_code import ClientLoginCode, ClientTrustedDevice

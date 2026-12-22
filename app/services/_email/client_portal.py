@@ -18,8 +18,9 @@ async def send_client_login_code(to: str, code: str, minutes: int) -> bool:
     <p>Use this code to sign in to your client portal:</p>
     {_code_block(code)}
     <p>It expires in {minutes} minutes and works once.</p>
-    <p>If you didn't try to sign in, you can ignore this email. Nobody can sign in
-    with the code alone: your password is still needed.</p>
+    <p>We only send this code after the right email and password. If you didn't
+    just try to sign in, someone may know your password: change it in your client
+    portal, or ask your agency to reset it. Never share this code.</p>
     """
     return await _send(
         to,

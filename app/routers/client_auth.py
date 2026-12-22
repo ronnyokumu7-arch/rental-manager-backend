@@ -15,10 +15,10 @@ SECURITY NOTES
 import logging
 import secrets
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -236,17 +236,10 @@ async def setup_portal_account(
 # ─── SHARED LOGIN LINK (/client/login) ──────────────────────────────────────
 
 class LoginStartRequest(BaseModel):
-    login_identifier: str = Field(..., min_length=3, max_length=100)
-
-
-class LoginStartResponse(BaseModel):
-    challenge_id: str
-    message: str
-
-
-class LoginVerifyRequest(BaseModel):
-    challenge_id: str = Field(..., min_length=10, max_length=64)
-    code: str = Field(..., pattern=r"^\s*\d{6}\s*$")
+    email: EmailStr
+    password: str = Field(..., min_length=1, max_length=128)
+    # A remembered browser sends the token it was given after a code.
+    device_token: Optional[str] = Field(default=None, max_length=64)
 
 
 class AgencyChoiceOut(BaseModel):
@@ -255,15 +248,31 @@ class AgencyChoiceOut(BaseModel):
     logo_url: Optional[str] = None
 
 
+class LoginStartResponse(BaseModel):
+    # "code_sent": enter the emailed code (challenge_id).
+    # "ready": this device is remembered; choose an agency with the ticket.
+    status: Literal["code_sent", "ready"]
+    challenge_id: Optional[str] = None
+    ticket: Optional[str] = None
+    agencies: Optional[list[AgencyChoiceOut]] = None
+    message: Optional[str] = None
+
+
+class LoginVerifyRequest(BaseModel):
+    challenge_id: str = Field(..., min_length=10, max_length=64)
+    code: str = Field(..., pattern=r"^\s*\d{6}\s*$")
+    remember_device: bool = False
+
+
 class LoginVerifyResponse(BaseModel):
     ticket: str
     agencies: list[AgencyChoiceOut]
+    device_token: Optional[str] = None
 
 
 class LoginCompleteRequest(BaseModel):
     ticket: str = Field(..., min_length=10, max_length=64)
     tenant_id: int
-    password: str = Field(..., min_length=1, max_length=128)
 
 
 class AgencyBrandOut(BaseModel):
@@ -271,7 +280,8 @@ class AgencyBrandOut(BaseModel):
     logo_url: Optional[str] = None
 
 
-_CODE_SENT = "If your account has an email address, we've sent you a code. It expires in 10 minutes."
+def _agencies_out(agencies) -> list[AgencyChoiceOut]:
+    return [AgencyChoiceOut(tenant_id=a.tenant_id, name=a.name, logo_url=a.logo_url) for a in agencies]
 
 
 @router.post("/login/start", response_model=LoginStartResponse)
@@ -283,15 +293,21 @@ async def start_shared_login(
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Step 1. Always the same answer: it never says whether the phone or ID
-    number is registered. Emails go out after the response, so timing can't
-    tell either.
+    Step 1. Email + password. Wrong → one plain error. Right → a code is
+    emailed (after the response), unless this browser is remembered.
     """
-    challenge_id, to_send = await codes.start_login(db, payload.login_identifier)
-    for item in to_send:
-        background.add_task(send_client_login_code, item.email, item.code, codes.CODE_TTL_MINUTES)
-    logger.info("client_shared_login_start sent=%s", len(to_send))
-    return LoginStartResponse(challenge_id=challenge_id, message=_CODE_SENT)
+    result = await codes.start_login(db, payload.email, payload.password, payload.device_token)
+    if result.ticket is not None:
+        logger.info("client_shared_login_start remembered_device=1")
+        return LoginStartResponse(status="ready", ticket=result.ticket, agencies=_agencies_out(result.agencies))
+    item = result.code_to_send
+    background.add_task(send_client_login_code, item.email, item.code, codes.CODE_TTL_MINUTES)
+    logger.info("client_shared_login_start code_sent=1")
+    return LoginStartResponse(
+        status="code_sent",
+        challenge_id=result.challenge_id,
+        message=f"We've emailed you a code. It expires in {codes.CODE_TTL_MINUTES} minutes.",
+    )
 
 
 @router.post("/login/verify", response_model=LoginVerifyResponse)
@@ -301,12 +317,11 @@ async def verify_shared_login(
     payload: LoginVerifyRequest,
     db: AsyncSession = Depends(get_db),
 ):
-    """Step 2. The code proves one email address; only its agencies are listed."""
-    ticket, agencies = await codes.verify_login_code(db, payload.challenge_id, payload.code.strip())
-    return LoginVerifyResponse(
-        ticket=ticket,
-        agencies=[AgencyChoiceOut(tenant_id=a.tenant_id, name=a.name, logo_url=a.logo_url) for a in agencies],
+    """Step 2. The emailed code; optionally remember this device for 30 days."""
+    ticket, agencies, device_token = await codes.verify_login_code(
+        db, payload.challenge_id, payload.code.strip(), payload.remember_device,
     )
+    return LoginVerifyResponse(ticket=ticket, agencies=_agencies_out(agencies), device_token=device_token)
 
 
 @router.post("/login/complete", response_model=ClientLoginResponse)
@@ -316,8 +331,8 @@ async def complete_shared_login(
     payload: LoginCompleteRequest,
     db: AsyncSession = Depends(get_db),
 ):
-    """Step 3. The chosen agency's password, then the same login as the agency link."""
-    client = await codes.complete_login(db, payload.ticket, payload.tenant_id, payload.password)
+    """Step 3. The chosen agency, then the same login as the agency link."""
+    client = await codes.complete_login(db, payload.ticket, payload.tenant_id)
     return await _finish_login(db, client)
 
 
