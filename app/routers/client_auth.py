@@ -7,15 +7,17 @@ SECURITY NOTES
   * Account-state errors (suspended / inactive / no portal access) are only
     revealed AFTER the password is verified.
   * Responses use PortalClientOut — no internal flags/notes reach the browser.
-  * Everything is scoped to payload.tenant_id; a client can never be resolved
-    outside the agency whose login page they used.
+  * Agency link login (/clients/login) is scoped to payload.tenant_id; a
+    client can never be resolved outside the agency whose link they used.
+  * Shared login (/clients/login/start → verify → complete) proves an email
+    address with a one-time code first; see app.services.client_login_codes.
 """
 import logging
 import secrets
 from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,7 +26,12 @@ from app.core.limiter import limiter
 from app.core.security import create_access_token, get_password_hash, verify_password
 from app.db.database import get_db, set_rls_context, set_system_rls_context
 from app.models.clients import Client, ClientStatus
+from app.core.errors import NotFoundError
+from app.models.tenant_profile import TenantProfile
+from app.models.tenants import Tenant
 from app.routers.client_portal import PortalClientOut
+from app.services import client_login_codes as codes
+from app.services._email.client_portal import send_client_login_code
 from app.services.client_identity import _phone_variants
 
 logger = logging.getLogger(__name__)
@@ -121,7 +128,11 @@ async def client_login(
         logger.info("client_login password_mismatch tenant=%s client_id=%s", payload.tenant_id, client.id)
         raise _unauthorized(_INVALID_LOGIN)
 
-    # ── Password is correct: now it's safe to explain account state ──────────
+    return await _finish_login(db, client)
+
+
+async def _finish_login(db: AsyncSession, client: Client) -> ClientLoginResponse:
+    """Password is proven: explain account state, then issue the portal token."""
     if client.status == ClientStatus.suspended:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -220,3 +231,110 @@ async def setup_portal_account(
     await db.commit()
 
     return ClientLoginResponse(access_token=access_token, client=client_out)
+
+
+# ─── SHARED LOGIN LINK (/client/login) ──────────────────────────────────────
+
+class LoginStartRequest(BaseModel):
+    login_identifier: str = Field(..., min_length=3, max_length=100)
+
+
+class LoginStartResponse(BaseModel):
+    challenge_id: str
+    message: str
+
+
+class LoginVerifyRequest(BaseModel):
+    challenge_id: str = Field(..., min_length=10, max_length=64)
+    code: str = Field(..., pattern=r"^\s*\d{6}\s*$")
+
+
+class AgencyChoiceOut(BaseModel):
+    tenant_id: int
+    name: str
+    logo_url: Optional[str] = None
+
+
+class LoginVerifyResponse(BaseModel):
+    ticket: str
+    agencies: list[AgencyChoiceOut]
+
+
+class LoginCompleteRequest(BaseModel):
+    ticket: str = Field(..., min_length=10, max_length=64)
+    tenant_id: int
+    password: str = Field(..., min_length=1, max_length=128)
+
+
+class AgencyBrandOut(BaseModel):
+    name: str
+    logo_url: Optional[str] = None
+
+
+_CODE_SENT = "If your account has an email address, we've sent you a code. It expires in 10 minutes."
+
+
+@router.post("/login/start", response_model=LoginStartResponse)
+@limiter.limit("10/minute")
+async def start_shared_login(
+    request: Request,
+    payload: LoginStartRequest,
+    background: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Step 1. Always the same answer: it never says whether the phone or ID
+    number is registered. Emails go out after the response, so timing can't
+    tell either.
+    """
+    challenge_id, to_send = await codes.start_login(db, payload.login_identifier)
+    for item in to_send:
+        background.add_task(send_client_login_code, item.email, item.code, codes.CODE_TTL_MINUTES)
+    logger.info("client_shared_login_start sent=%s", len(to_send))
+    return LoginStartResponse(challenge_id=challenge_id, message=_CODE_SENT)
+
+
+@router.post("/login/verify", response_model=LoginVerifyResponse)
+@limiter.limit("20/minute")
+async def verify_shared_login(
+    request: Request,
+    payload: LoginVerifyRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Step 2. The code proves one email address; only its agencies are listed."""
+    ticket, agencies = await codes.verify_login_code(db, payload.challenge_id, payload.code.strip())
+    return LoginVerifyResponse(
+        ticket=ticket,
+        agencies=[AgencyChoiceOut(tenant_id=a.tenant_id, name=a.name, logo_url=a.logo_url) for a in agencies],
+    )
+
+
+@router.post("/login/complete", response_model=ClientLoginResponse)
+@limiter.limit("20/minute")
+async def complete_shared_login(
+    request: Request,
+    payload: LoginCompleteRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Step 3. The chosen agency's password, then the same login as the agency link."""
+    client = await codes.complete_login(db, payload.ticket, payload.tenant_id, payload.password)
+    return await _finish_login(db, client)
+
+
+@router.get("/login/agency/{tenant_id}", response_model=AgencyBrandOut)
+@limiter.limit("30/minute")
+async def agency_login_brand(
+    request: Request,
+    tenant_id: int,
+    db: AsyncSession = Depends(get_db),
+):
+    """Name and logo for an agency's own login link. Nothing else."""
+    await set_system_rls_context(db)
+    row = (await db.execute(
+        select(Tenant.name, TenantProfile.logo_url)
+        .outerjoin(TenantProfile, TenantProfile.tenant_id == Tenant.id)
+        .where(Tenant.id == tenant_id, Tenant.is_archived.is_(False))
+    )).first()
+    if row is None:
+        raise NotFoundError(title="Agency Not Found", message="We couldn't find this agency's login page.")
+    return AgencyBrandOut(name=row.name, logo_url=row.logo_url)

@@ -1,89 +1,33 @@
 """Client documents stay with the right person, end to end, on a real database.
 
 Covers the invite flow (upload → submit / revoke), agency uploads and
-re-uploads. Needs a THROWAWAY Postgres: the test creates and drops every table.
-
-    TEST_DATABASE_URL=postgresql+asyncpg://user@/some_test_db?host=/path/to/socket&port=5432
-
-Skipped unless TEST_DATABASE_URL is set, names a database containing "test",
-and points at a local host or socket. Never point it at production.
+re-uploads. Needs a THROWAWAY Postgres: see tests/_realdb.py.
 """
 import io
-import os
 import uuid
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from urllib.parse import urlparse, parse_qs
 
 import pytest
 import pytest_asyncio
 from fastapi import Request, UploadFile
 from PIL import Image
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-TEST_DB = os.environ.get("TEST_DATABASE_URL", "")
+from _realdb import fresh_database, requires_test_db
 
-
-def _is_safe_local_test_db(url: str) -> bool:
-    if not url:
-        return False
-    parsed = urlparse(url)
-    host = parsed.hostname or parse_qs(parsed.query).get("host", [""])[0]
-    local = host in ("localhost", "127.0.0.1", "::1") or host.startswith("/")
-    return local and "test" in parsed.path.lstrip("/")
-
-
-pytestmark = [
-    pytest.mark.asyncio,
-    pytest.mark.skipif(
-        not _is_safe_local_test_db(TEST_DB),
-        reason="needs TEST_DATABASE_URL pointing at a local throwaway *test* database",
-    ),
-]
+pytestmark = [pytest.mark.asyncio, requires_test_db]
 
 
 # ── Fixtures ────────────────────────────────────────────────────────────────
 
-def _onboarding_tables(metadata):
-    """The tables onboarding touches, plus every table they reference."""
-    wanted = ["tenants", "users", "tenant_profiles", "clients", "client_invites",
-              "document_registry", "quotations", "drivers"]
-    seen, todo = set(), list(wanted)
-    while todo:
-        name = todo.pop()
-        if name in seen:
-            continue
-        seen.add(name)
-        todo.extend(fk.column.table.name for fk in metadata.tables[name].foreign_keys)
-    return [metadata.tables[name] for name in seen]
-
-
 @pytest_asyncio.fixture
 async def db():
-    from sqlalchemy import text
-
-    import app.models  # noqa: F401  (register every table)
-    import app.models.document_registry  # noqa: F401  (not exported by app.models)
-    from app.db.database import Base, RlsAsyncSession
-
-    async def reset_schema(conn):
-        # Throwaway test database only (see the guard above).
-        await conn.execute(text("DROP SCHEMA public CASCADE"))
-        await conn.execute(text("CREATE SCHEMA public"))
-
-    engine = create_async_engine(TEST_DB)
-    async with engine.begin() as conn:
-        await reset_schema(conn)
-        await conn.run_sync(Base.metadata.create_all, tables=_onboarding_tables(Base.metadata))
-    session = async_sessionmaker(engine, class_=RlsAsyncSession, expire_on_commit=False)()
-    try:
+    async with fresh_database([
+        "tenants", "users", "tenant_profiles", "clients", "client_invites",
+        "document_registry", "quotations", "drivers",
+    ]) as (session, _engine):
         yield session
-    finally:
-        await session.close()
-        async with engine.begin() as conn:
-            await reset_schema(conn)
-        await engine.dispose()
 
 
 @pytest.fixture

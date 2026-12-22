@@ -76,5 +76,7 @@ __all__ = [
     "BankAccountConfig",
     "Quotation",
     "QuotationStatus",
+    "ClientLoginCode",
 ]
 from app.models.quotations import Quotation, QuotationStatus
+from app.models.client_login_code import ClientLoginCode

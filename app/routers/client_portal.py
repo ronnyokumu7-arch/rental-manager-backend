@@ -20,7 +20,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Query, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -44,8 +44,9 @@ from app.models.drivers import (
 from app.schemas.driver import DriverBase
 from app.schemas.pagination import PaginatedResponse, paginate_items
 from app.services.cache import invalidate_client_cache
+from app.services import client_login_codes as login_codes
+from app.services._email.client_portal import send_client_email_change_code
 from app.services.client_identity import (
-    check_identity_conflicts,
     collect_driver_identity_conflicts,
     compute_risk_flags,
 )
@@ -397,24 +398,20 @@ async def update_my_profile(
     if not updates:
         return PortalClientOut.model_validate(current_client)
 
-    # Email: unique per agency. Generic message — never confirm that another
-    # client uses a given address.
-    new_email = updates.get("email")
-    if new_email:
-        new_email = new_email.lower()
-        updates["email"] = new_email
-        if new_email != (current_client.email or "").lower():
-            conflicts = await check_identity_conflicts(
-                db,
-                current_client.tenant_id,
-                email=new_email,
-                exclude_client_id=current_client.id,
-            )
-            if conflicts:
-                raise ConflictError(
-                    title="Email Unavailable",
-                    message="This email can't be used. Try a different one, or contact your agency.",
+    # Email: a NEW address is only saved through the code flow
+    # (POST /clients/me/email/code → /confirm), so it is proven to belong to
+    # this client. Sending the current address unchanged, or clearing it, is fine.
+    if "email" in updates:
+        new_email = updates["email"]
+        if new_email:
+            new_email = new_email.lower()
+            if new_email != (current_client.email or "").lower():
+                raise BadRequestError(
+                    title="Confirm Your Email",
+                    message="To add or change your email, confirm it with the code we send to that address.",
+                    field_errors={"email": "Confirm this address with a code first"},
                 )
+            updates["email"] = new_email
 
     for field, value in updates.items():
         setattr(current_client, field, value)
@@ -441,6 +438,70 @@ async def update_my_profile(
             message="This email can't be used. Try a different one, or contact your agency.",
         )
 
+    await invalidate_client_cache(current_client.tenant_id)
+    return client_out
+
+
+class EmailChangeStart(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    email: EmailStr
+
+
+class EmailChangeConfirm(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    code: str = Field(..., pattern=r"^\s*\d{6}\s*$")
+
+
+async def _agency_name(db: AsyncSession, tenant_id: int) -> str:
+    from app.models.tenants import Tenant
+
+    tenant = (await db.execute(select(Tenant).where(Tenant.id == tenant_id))).scalars().first()
+    return tenant.name if tenant else "your agency"
+
+
+@router.post("/email/code", status_code=status.HTTP_200_OK)
+@limiter.limit("5/minute")
+async def send_email_change_code(
+    request: Request,
+    payload: EmailChangeStart,
+    background: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+    current_client: Client = Depends(get_current_client),
+):
+    """Email a code to the NEW address. Nothing is saved yet."""
+    item = await login_codes.start_email_change(db, current_client, payload.email)
+    agency_name = await _agency_name(db, current_client.tenant_id)
+    background.add_task(
+        send_client_email_change_code, item.email, item.code, login_codes.CODE_TTL_MINUTES, agency_name
+    )
+    return {
+        "type": "success",
+        "title": "Code Sent",
+        "message": f"We've sent a 6-digit code to {item.email}. It expires in {login_codes.CODE_TTL_MINUTES} minutes.",
+        "email": item.email,
+    }
+
+
+@router.post("/email/confirm", response_model=PortalClientOut)
+@limiter.limit("10/minute")
+async def confirm_email_change(
+    request: Request,
+    payload: EmailChangeConfirm,
+    db: AsyncSession = Depends(get_db),
+    current_client: Client = Depends(get_current_client),
+):
+    """Save the new address once its code is entered."""
+    new_email = await login_codes.confirm_email_change(db, current_client, payload.code.strip())
+    current_client.email = new_email
+    client_out = PortalClientOut.model_validate(current_client)
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise ConflictError(
+            title="Email Unavailable",
+            message="This email can't be used. Try a different one, or contact your agency.",
+        )
     await invalidate_client_cache(current_client.tenant_id)
     return client_out
 
