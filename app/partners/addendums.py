@@ -21,7 +21,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import BadRequestError
 from app.models.vehicles import Vehicle
 from app.partners.earnings import PLATFORM_TZ
-from app.partners.contract_terms import TERMS_VERSION, car_rate_terms, money_text, parties, terms_hash
+from app.partners.contract_terms import (
+    RATE_TYPES_ALL,
+    TERMS_VERSION,
+    applies_to,
+    car_rate_terms,
+    money_text,
+    parties,
+    template_clauses,
+    terms_hash,
+)
 from app.partners.contracts import reference
 from app.partners.models import Partner, PartnerAgreement, PartnerContract, PartnerVehicleAssignment
 from app.partners.portal.wording import car_name
@@ -52,7 +61,25 @@ async def pending_changes(db: AsyncSession, tenant_id: int, partner_id: int) -> 
     return new_cars, rate_changes
 
 
+def _takes_effect(types: set[str], has_new: bool, has_changes: bool, renewal: bool) -> str:
+    """'When it takes effect', saying only what fits the cars in this add-on."""
+    parts = ["The changes start once both sides have signed this add-on."]
+    if has_new and "daily" in types:
+        parts.append("A new car on a daily rate earns from its first trip after that.")
+    if has_new and "monthly" in types:
+        parts.append("A new car on a monthly rate earns from that day.")
+    if has_changes and "daily" in types:
+        parts.append("A new daily rate applies to trips that start after that; a trip already running keeps its rate.")
+    if has_changes and "monthly" in types:
+        parts.append("A new monthly rate applies from that day.")
+    if renewal:
+        parts.append("The renewed lease runs to its new end date.")
+    return " ".join(parts)
+
+
 def _changes_text(parent_ref: str, new_cars: list, rate_changes: list, renewal: Optional[dict] = None) -> list[dict]:
+    types = {car_rate_terms(a)["rate_type"] for a, _ in new_cars}
+    types |= {car_rate_terms(a, proposed=True)["rate_type"] for a, _ in rate_changes}
     parts = []
     if renewal:
         parts.append(f"the lease is renewed to {date.fromisoformat(renewal['ends_on']):%d %b %Y}")
@@ -67,17 +94,43 @@ def _changes_text(parent_ref: str, new_cars: list, rate_changes: list, renewal: 
         },
         {
             "title": "When it takes effect",
-            "content": (
-                "The changes start once both sides have signed this add-on. A new car on a daily rate earns from "
-                "its first trip after that; one on a monthly rate earns from that day. A new rate applies to trips "
-                "that start after that; a trip already running keeps its rate. A renewed lease runs to its new end date."
-            ),
+            "content": _takes_effect(types, bool(new_cars), bool(rate_changes), bool(renewal)),
         },
         {
             "title": "Everything else stays the same",
             "content": f"All other terms of contract {parent_ref} stay the same.",
         },
     ]
+
+
+def _types_in(terms: dict) -> set[str]:
+    """The pay types a signed contract or add-on put in place."""
+    if (terms.get("version") or 1) < 2:
+        return {"daily"}  # before monthly rates every car was on a daily rate
+    types = {car.get("rate_type") or "daily" for car in terms.get("cars", [])}
+    types |= {change.get("new_rate_type") or "daily" for change in terms.get("rate_changes", [])}
+    return types
+
+
+async def covered_rate_types(db: AsyncSession, parent: PartnerContract) -> set[str]:
+    """Pay types whose terms the partner has already signed: the contract's and its signed add-ons'.
+    A contract signed with no cars carried every clause, so it covers both."""
+    if not (parent.terms or {}).get("cars") and (parent.terms or {}).get("version", 1) >= 2:
+        return set(RATE_TYPES_ALL)
+    rows = (
+        await db.execute(
+            select(PartnerContract.terms).where(
+                PartnerContract.tenant_id == parent.tenant_id,
+                PartnerContract.parent_id == parent.id,
+                PartnerContract.kind == "addendum",
+                PartnerContract.status == "signed",
+            )
+        )
+    ).scalars().all()
+    covered = _types_in(parent.terms or {})
+    for terms in rows:
+        covered |= _types_in(terms or {})
+    return covered
 
 
 async def build_addendum_terms(
@@ -91,6 +144,19 @@ async def build_addendum_terms(
             message="There are no new cars or rate changes waiting for this partner. Renew the lease, or change a car first.",
         )
     parent_ref = reference(parent)
+    clauses = _changes_text(parent_ref, new_cars, rate_changes, renewal)
+    # A first car on a pay type the partner hasn't signed for brings that type's clauses.
+    incoming = {car_rate_terms(a)["rate_type"] for a, _ in new_cars}
+    incoming |= {car_rate_terms(a, proposed=True)["rate_type"] for a, _ in rate_changes}
+    missing = incoming - await covered_rate_types(db, parent)
+    if missing:
+        template, _ = await template_clauses(db, tenant_id)
+        extra = [
+            {"title": c.title, "content": c.content}
+            for c in template
+            if c.is_active and applies_to(c.key) in missing
+        ]
+        clauses[-1:-1] = extra
     return {
         "version": TERMS_VERSION,
         "kind": "addendum",
@@ -109,7 +175,7 @@ async def build_addendum_terms(
             for a, v in new_cars
         ],
         "rate_changes": [_rate_change(a, v) for a, v in rate_changes],
-        "clauses": _changes_text(parent_ref, new_cars, rate_changes, renewal),
+        "clauses": clauses,
     }
 
 

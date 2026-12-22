@@ -3,7 +3,7 @@
 A saved template applies to contracts sent from then on. Contracts already
 sent keep the exact wording they were sent with.
 """
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -21,6 +21,7 @@ from app.partners.contract_terms import (
     MAX_CLAUSES,
     MAX_CONTENT,
     MAX_TITLE,
+    applies_to,
     template_clauses,
 )
 from app.partners.models import PartnerContractClause
@@ -60,6 +61,7 @@ class ClauseOut(BaseModel):
     content: str
     is_active: bool
     is_default_wording: bool
+    applies_to: Literal["all", "daily", "monthly"] = "all"  # contracts only carry clauses that fit their cars
 
 
 class TemplateOut(BaseModel):
@@ -74,7 +76,8 @@ _DEFAULT_BY_KEY = {c.key: c for c in DEFAULT_CLAUSES}
 def _out(key, title, content, is_active) -> ClauseOut:
     default = _DEFAULT_BY_KEY.get(key)
     same = default is not None and default.title == title and default.content == content
-    return ClauseOut(key=key, title=title, content=content, is_active=is_active, is_default_wording=same)
+    return ClauseOut(key=key, title=title, content=content, is_active=is_active, is_default_wording=same,
+                     applies_to=applies_to(key))
 
 
 async def _template_out(db: AsyncSession, tenant_id: int) -> TemplateOut:

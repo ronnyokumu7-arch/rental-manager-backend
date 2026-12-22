@@ -116,3 +116,54 @@ def test_lease_dates():
 )
 def test_reminders_go_out_once_each(days_left, already, expected):
     assert reminder_due(days_left, already) == expected
+
+
+# ── contracts carry only the clauses that fit their cars ──────────────────
+from app.partners.addendums import _takes_effect, _types_in  # noqa: E402
+from app.partners.contract_terms import DEFAULT_CLAUSES, Clause, fitting_clauses  # noqa: E402
+
+
+def _titles(types):
+    return [c.title for c in fitting_clauses(list(DEFAULT_CLAUSES), types)]
+
+
+def test_daily_only_contract_has_no_monthly_clauses():
+    titles = _titles({"daily"})
+    assert "Cars on a daily rate" in titles and "How trip days are counted" in titles
+    assert "Using a daily-rate car yourself" in titles
+    assert not any("monthly" in t.lower() for t in titles)
+    assert not any("personal-use price" in c.content or "monthly" in c.content.lower()
+                   for c in fitting_clauses(list(DEFAULT_CLAUSES), {"daily"}))
+
+
+def test_monthly_only_contract_has_no_trip_day_clauses():
+    titles = _titles({"monthly"})
+    assert "Cars on a monthly rate" in titles and "Using a monthly-rate car yourself" in titles
+    assert "How trip days are counted" not in titles and "Cars on a daily rate" not in titles
+    assert "Using a daily-rate car yourself" not in titles
+
+
+def test_mixed_or_empty_contract_has_everything():
+    assert _titles({"daily", "monthly"}) == [c.title for c in DEFAULT_CLAUSES]
+    assert _titles(set()) == [c.title for c in DEFAULT_CLAUSES]
+
+
+def test_agency_clauses_and_hidden_clauses():
+    own = Clause(None, "Fuel", "Return it full.")
+    hidden = Clause("lease", "How long", "x", is_active=False)
+    renamed = Clause("trip_days", "Our trip days", "x")  # agency rewording keeps the key
+    out = fitting_clauses([own, hidden, renamed], {"monthly"})
+    assert out == [own]
+
+
+def test_types_signed_so_far():
+    assert _types_in({"version": 1, "cars": [{"plate": "A"}]}) == {"daily"}
+    assert _types_in({"version": 2, "cars": [{"rate_type": "monthly"}]}) == {"monthly"}
+    assert _types_in({"version": 2, "cars": [], "rate_changes": [{"new_rate_type": "monthly"}]}) == {"monthly"}
+
+
+def test_takes_effect_says_only_what_fits():
+    only_monthly = _takes_effect({"monthly"}, True, False, False)
+    assert "monthly rate earns from that day" in only_monthly and "trip" not in only_monthly
+    only_daily = _takes_effect({"daily"}, False, True, True)
+    assert "monthly" not in only_daily and "trip already running" in only_daily and "renewed lease" in only_daily

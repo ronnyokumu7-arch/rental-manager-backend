@@ -9,6 +9,10 @@ the start date, lease period and payday, each car with the PARTNER's daily or
 monthly rate and (monthly cars) personal-use price (never the client price),
 and the clauses. ``terms_hash`` fingerprints it so any later
 change to a sent contract is detectable.
+
+Some standard clauses only concern cars on a daily rate or on a monthly rate
+(``Clause.applies``). A contract carries only the clauses that fit its cars, so
+a partner on daily rates never reads about monthly pay, and the other way round.
 """
 import hashlib
 import json
@@ -37,6 +41,7 @@ class Clause:
     title: str
     content: str
     is_active: bool = True
+    applies: str = "all"  # "all", "daily" or "monthly": which cars the clause is about
 
 
 DEFAULT_CLAUSES: tuple[Clause, ...] = (
@@ -47,42 +52,50 @@ DEFAULT_CLAUSES: tuple[Clause, ...] = (
         "The Partner stays the owner of the cars at all times."
     )),
     Clause("rates", "Cars and rates", (
-        "The cars and the Partner's rate for each car are listed above. Each car is on a daily or a monthly rate. "
-        "On a daily rate, the Agency pays the Partner that rate for every day the car is out on a trip. "
-        "On a monthly rate, the Agency pays the Partner that amount every month, whether the car worked or not. "
+        "The cars and the Partner's rate for each car are listed above. "
         "The Agency sets the price its clients pay; that price is not part of this agreement. "
-        "A rate can only change when both sides agree in writing. "
-        "A change never affects a trip that has already started."
+        "A rate can only change when both sides agree in writing."
     )),
+    Clause("daily", "Cars on a daily rate", (
+        "The Agency pays the Partner the car's daily rate for every trip day, counted as explained below. "
+        "No trip days are earned while a car is off the road. "
+        "A new rate never affects a trip that has already started."
+    ), applies="daily"),
+    Clause("trip_days", "How trip days are counted", (
+        "A trip day is a 24-hour block, counted from the moment the trip actually starts. "
+        "A block that has started counts as a full day. "
+        "If a trip ends early because the car has a fault, the last unfinished day counts "
+        "only if 12 hours or more of it had passed."
+    ), applies="daily"),
     Clause("monthly", "Cars on a monthly rate", (
+        "The Agency pays the Partner the car's monthly rate every month, whether the car worked or not. "
         "A month's pay is shared equally between the days of that pay month. "
-        "If a car joins or leaves partway through a month, the Partner is paid for the days the car was with the Agency."
-    )),
-    Clause("lease", "How long this agreement lasts", (
-        "This agreement lasts for the lease period shown above and ends on its end date. "
-        "Both sides are reminded 30 days and 7 days before. "
-        "To continue, both sides sign a renewal with a new lease period of 1 to 12 months. "
-        "If nobody renews, the cars go back to the Partner after the end date. "
-        "A car out on a trip comes back when the trip ends, and every day it earned is paid."
-    )),
-    Clause("personal_use", "Using a car yourself", (
+        "If a car joins or leaves partway through a month, the Partner is paid for the days the car was with the Agency. "
+        "A new monthly rate starts on the day both sides have signed it."
+    ), applies="monthly"),
+    Clause("personal_daily", "Using a daily-rate car yourself", (
         "The Partner can ask for a car back for a few days, for personal use or for a service, in their partner account. "
         "The Agency agrees if no trip is booked on those days. "
-        "On a daily rate, the car earns nothing on those days and nothing is charged. "
-        "On a monthly rate, the car keeps earning its share of the month, and each personal-use day costs "
-        "the personal-use price listed above for that car. "
+        "The car earns nothing on those days, and nothing is charged."
+    ), applies="daily"),
+    Clause("personal_monthly", "Using a monthly-rate car yourself", (
+        "The Partner can ask for a car back for a few days, for personal use or for a service, in their partner account. "
+        "The Agency agrees if no trip is booked on those days. "
+        "The car keeps earning its share of the month. "
+        "Each personal-use day costs the personal-use price listed above for that car. "
         "If the Agency did not set one, a day costs the monthly rate divided by 30. "
         "The Partner sees the total cost before asking. "
         "The cost is taken from the Partner's pay for each day once it has passed, and shows in their account. "
         "Days away for a service cost nothing. "
         "Time off cancelled before it starts costs nothing. "
         "The personal-use price can only change when both sides agree in writing."
-    )),
-    Clause("trip_days", "How trip days are counted", (
-        "A trip day is a 24-hour block, counted from the moment the trip actually starts. "
-        "A block that has started counts as a full day. "
-        "If a trip ends early because the car has a fault, the last unfinished day counts "
-        "only if 12 hours or more of it had passed."
+    ), applies="monthly"),
+    Clause("lease", "How long this agreement lasts", (
+        "This agreement lasts for the lease period shown above and ends on its end date. "
+        "Both sides are reminded 30 days and 7 days before. "
+        "To continue, both sides sign a renewal with a new lease period of 1 to 12 months. "
+        "If nobody renews, the cars go back to the Partner after the end date. "
+        "A car out on a trip comes back when the trip ends, and everything it earned is paid."
     )),
     Clause("payouts", "Payouts", (
         "Earnings are paid once a month, on the payday shown above. "
@@ -105,8 +118,7 @@ DEFAULT_CLAUSES: tuple[Clause, ...] = (
     Clause("damage", "Damage, accidents and theft", (
         "If a car is damaged, in an accident or stolen during a trip, the Agency tells the Partner as soon as it can. "
         "The Agency claims the cost from the client or the insurer, and handles the claim. "
-        "The Partner helps with the insurance claim when asked. "
-        "No trip days are earned while a car is off the road."
+        "The Partner helps with the insurance claim when asked."
     )),
     Clause("condition", "Keeping the cars ready", (
         "The Partner hands over each car clean and roadworthy, with a working tracker if the Agency asks for one. "
@@ -115,7 +127,7 @@ DEFAULT_CLAUSES: tuple[Clause, ...] = (
     Clause("taking_back", "Taking a car back", (
         "The Partner may take a car back by giving the Agency 14 days' notice. "
         "A car that is out on a trip is never taken back before the trip ends. "
-        "For a short break, the Partner can ask for time off instead (see \"Using a car yourself\")."
+        "For a short break, the Partner can ask for time off instead, as explained above."
     )),
     Clause("agency_decides", "What the Agency decides", (
         "The Agency chooses its clients, sets its prices, and accepts or declines bookings."
@@ -145,6 +157,19 @@ DEFAULT_CLAUSES: tuple[Clause, ...] = (
     )),
 )
 DEFAULT_KEYS = {c.key for c in DEFAULT_CLAUSES}
+APPLIES_BY_KEY = {c.key: c.applies for c in DEFAULT_CLAUSES}
+RATE_TYPES_ALL = frozenset({"daily", "monthly"})
+
+
+def applies_to(key: Optional[str]) -> str:
+    """Which cars a clause is about. The agency's own clauses concern everyone."""
+    return APPLIES_BY_KEY.get(key, "all") if key else "all"
+
+
+def fitting_clauses(clauses: list[Clause], rate_types) -> list[Clause]:
+    """The active clauses that fit cars paid these ways. No cars yet: every clause."""
+    types = set(rate_types) or RATE_TYPES_ALL
+    return [c for c in clauses if c.is_active and (applies_to(c.key) == "all" or applies_to(c.key) in types)]
 
 
 async def template_clauses(db: AsyncSession, tenant_id: int) -> tuple[list[Clause], bool]:
@@ -158,7 +183,7 @@ async def template_clauses(db: AsyncSession, tenant_id: int) -> tuple[list[Claus
     ).scalars().all()
     if not rows:
         return list(DEFAULT_CLAUSES), False
-    return [Clause(r.clause_key, r.title, r.content, r.is_active) for r in rows], True
+    return [Clause(r.clause_key, r.title, r.content, r.is_active, applies_to(r.clause_key)) for r in rows], True
 
 
 def payday_text(day: int) -> str:
@@ -229,6 +254,14 @@ async def build_terms(
 ) -> dict:
     """The full contract as both sides will read it. ``assignments`` are (assignment, vehicle) pairs."""
     clauses, _ = await template_clauses(db, tenant_id)
+    cars = [
+        {
+            "plate": vehicle.plate_number,
+            "name": car_name(vehicle.make, vehicle.model, vehicle.year),
+            **car_rate_terms(assignment),
+        }
+        for assignment, vehicle in assignments
+    ]
     return {
         "version": TERMS_VERSION,
         "kind": "contract",
@@ -238,15 +271,11 @@ async def build_terms(
         "lease_months": lease_months,
         "ends_on": ends_on.isoformat(),
         "payday": payday_text(payout_day or starts_on.day),
-        "cars": [
-            {
-                "plate": vehicle.plate_number,
-                "name": car_name(vehicle.make, vehicle.model, vehicle.year),
-                **car_rate_terms(assignment),
-            }
-            for assignment, vehicle in assignments
+        "cars": cars,
+        "clauses": [
+            {"title": c.title, "content": c.content}
+            for c in fitting_clauses(clauses, {car["rate_type"] for car in cars})
         ],
-        "clauses": [{"title": c.title, "content": c.content} for c in clauses if c.is_active],
     }
 
 
