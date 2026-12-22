@@ -5,7 +5,7 @@ Approving refuses while a live booking overlaps the days. Approving a service
 request also creates a maintenance task for that date, in the same save.
 """
 from decimal import Decimal
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends
@@ -262,16 +262,43 @@ async def cancel_approved_time_off(
     user: User = Depends(require_partner_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    """Release approved days, e.g. when plans change. The car can be booked again."""
+    """Release approved days, e.g. when plans change. The car can be booked again.
+
+    Time off already under way is ended early instead: the days before today
+    stay approved (a personal day the partner already had is still charged on a
+    monthly rate), and the car is free from today."""
     await get_partner(db, user.tenant_id, partner_id)
     row = await _request(db, user.tenant_id, partner_id, time_off_id)
     if row.status != "approved":
         raise BadRequestError(title="Not approved", message="Only approved time off can be cancelled here.")
-    if row.ends_on < local_today(utcnow()):
+    today = local_today(utcnow())
+    if row.ends_on < today:
         raise BadRequestError(title="Dates have passed", message="These days are already over.")
     cars = await _cars(db, user.tenant_id, {row.vehicle_id})
     plate = cars[row.vehicle_id].plate_number if row.vehicle_id in cars else "your car"
     note = _clean(payload.note)
+    if row.starts_on < today:
+        original = range_label(row.starts_on, row.ends_on)
+        row.ends_on = today - timedelta(days=1)
+        row.agency_note = note
+        row.decided_at, row.decided_by = utcnow(), user.id
+        title = f"Time off ended early for {plate}"
+        db.add(PartnerNotification(
+            tenant_id=row.tenant_id, partner_id=row.partner_id, type="time_off", title=title,
+            message=f"Your agency ended the time off for {plate} ({original}) early: {note} "
+            f"The days up to {row.ends_on:%d %b %Y} still count as time off; from today the car is back with the agency.",
+            action_url=f"/partner/cars/{row.vehicle_id}",
+        ))
+        await ActivityLogService.log(
+            db=db, tenant_id=user.tenant_id, user_id=user.id, action="partner_time_off_ended_early", label=title,
+            target_type="partner", target_id=row.partner_id,
+            details={"time_off_id": row.id, "vehicle_id": row.vehicle_id, "starts_on": str(row.starts_on),
+                     "ends_on": str(row.ends_on), "was": original},
+            priority=3,
+        )
+        await db.commit()
+        await db.refresh(row)
+        return await _out(db, user.tenant_id, row, cars.get(row.vehicle_id))
     await _decide(
         db, user, row, "cancelled", note,
         title=f"Time off cancelled for {plate}",
