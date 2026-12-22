@@ -104,8 +104,8 @@ async def _load_contract_by_token(db, token: str) -> Contract:
     )).scalars().first()
     if not contract:
         raise NotFoundError(
-            title="Link Not Recognized",
-            message="We couldn't find this contract. Check that the link is complete and try again.",
+            title="Link No Longer Active",
+            message="This contract link isn't active. The agency may have sent you a newer one, so open their latest message or ask them for the current link.",
             action=_PUBLIC_HOME,
         )
     if contract.share_token_expires_at and contract.share_token_expires_at < datetime.now(timezone.utc):
@@ -458,7 +458,7 @@ async def submit_handover_public(
     await invalidate_contract_cache(contract.tenant_id)
 
     return success_with_data(
-        title="Handover Confirmed",
-        message="Thank you — the vehicle handover checklist has been recorded and signed.",
+        title="Step 1 of 2 Done",
+        message="Handover recorded. Now sign the contract below. Your rental is not confirmed until you do.",
         data={"contract_number": contract.contract_number, "handover_signed_at": now.isoformat()},
     )

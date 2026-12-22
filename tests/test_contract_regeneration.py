@@ -92,3 +92,61 @@ async def test_regeneration_replaces_unsigned_contract_atomically(monkeypatch):
     assert db.deleted == [existing_contract]
     assert db.flushes == 1
     assert db.commits == 1
+
+
+@pytest.mark.asyncio
+async def test_regeneration_keeps_the_link_the_client_already_has(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    booking = SimpleNamespace(id=12, tenant_id=4)
+    expires = datetime.now(timezone.utc) + timedelta(days=12)
+    existing_contract = Contract(
+        booking_id=booking.id,
+        tenant_id=booking.tenant_id,
+        status=ContractStatus.sent,
+        share_token="link-already-with-client",
+        share_token_expires_at=expires,
+    )
+    replacement = Contract(
+        booking_id=booking.id,
+        tenant_id=booking.tenant_id,
+        status=ContractStatus.draft,
+    )
+    db = ContractSession([booking, existing_contract])
+
+    async def ensure_replacement(_booking, _db):
+        return replacement
+
+    monkeypatch.setattr(contract_service, "ensure_contract_for_booking", ensure_replacement)
+
+    result = await contract_service.regenerate_contract_for_booking(booking.id, booking.tenant_id, db)
+
+    assert result.share_token == "link-already-with-client"
+    assert result.share_token_expires_at == expires
+    assert result.status == ContractStatus.sent
+
+
+@pytest.mark.asyncio
+async def test_regeneration_of_an_unshared_draft_stays_a_draft(monkeypatch):
+    booking = SimpleNamespace(id=12, tenant_id=4)
+    existing_contract = Contract(
+        booking_id=booking.id,
+        tenant_id=booking.tenant_id,
+        status=ContractStatus.draft,
+    )
+    replacement = Contract(
+        booking_id=booking.id,
+        tenant_id=booking.tenant_id,
+        status=ContractStatus.draft,
+    )
+    db = ContractSession([booking, existing_contract])
+
+    async def ensure_replacement(_booking, _db):
+        return replacement
+
+    monkeypatch.setattr(contract_service, "ensure_contract_for_booking", ensure_replacement)
+
+    result = await contract_service.regenerate_contract_for_booking(booking.id, booking.tenant_id, db)
+
+    assert result.share_token is None
+    assert result.status == ContractStatus.draft

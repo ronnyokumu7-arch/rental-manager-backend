@@ -125,8 +125,14 @@ async def generate_share_link(
             message="Void contracts cannot be shared.",
         )
 
-    contract.share_token = str(uuid.uuid4())
-    contract.share_token_expires_at = datetime.now(timezone.utc) + timedelta(days=30)
+    # Keep the link the client already has. A fresh token here would silently
+    # kill every link sent earlier, so only make one when none is still valid.
+    now = datetime.now(timezone.utc)
+    if not contract.share_token or (
+        contract.share_token_expires_at and contract.share_token_expires_at <= now
+    ):
+        contract.share_token = str(uuid.uuid4())
+    contract.share_token_expires_at = now + timedelta(days=30)
 
     was_sent = contract.status == ContractStatus.sent
     if contract.status == ContractStatus.draft:

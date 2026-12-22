@@ -159,6 +159,13 @@ async def regenerate_contract_for_booking(
     ).with_for_update()
     existing = (await db.execute(existing_stmt)).scalars().first()
     old_pdf_path = existing.pdf_path if existing else None
+    # The client may already hold a link to this contract. Carry it over so the
+    # refreshed contract opens from the same link instead of a dead one.
+    kept_link = (
+        (existing.share_token, existing.share_token_expires_at, existing.status)
+        if existing and existing.share_token
+        else None
+    )
 
     if existing:
         if (
@@ -176,6 +183,10 @@ async def regenerate_contract_for_booking(
         await db.flush()
 
     contract = await ensure_contract_for_booking(booking, db)
+    if kept_link:
+        contract.share_token, contract.share_token_expires_at, old_status = kept_link
+        if old_status == ContractStatus.sent:
+            contract.status = ContractStatus.sent
     await db.commit()
     await db.refresh(contract)
 
