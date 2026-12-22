@@ -1,4 +1,5 @@
-"""Hourly job: record each finished partner earning day in the ledger.
+"""Hourly job: record each finished partner earning day in the ledger:
+trip days of daily-rate cars, and car days of monthly-rate cars (app.partners.monthly).
 
 Statements already show unrecorded finished days live (app.partners.statements),
 so partners are never short-changed while this job waits. Recording a day makes
@@ -23,9 +24,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.database import AsyncSessionLocal, set_system_rls_context
 from app.models.vehicles import Vehicle
-from app.partners.earnings import DAILY_RATE_TYPE, EarningBlock, earning_blocks
+from app.partners.earnings import DAILY_RATE_TYPE, PLATFORM_TZ, EarningBlock, earning_blocks
 from app.partners.end_reasons import is_fault_end
 from app.partners.models import PartnerLedgerEntry, PartnerLedgerEntryType, PartnerTrip
+from app.partners.monthly import describe_day as describe_monthly_day, earning_days
+from app.partners.monthly_queries import monthly_cars, personal_days
 from app.partners.security import utcnow
 
 logger = logging.getLogger(__name__)
@@ -132,12 +135,68 @@ async def record_partner_earnings(db: AsyncSession, now: datetime) -> int:
     return result.rowcount or 0
 
 
+async def record_monthly_earnings(db: AsyncSession, now: datetime) -> int:
+    """Insert every finished, unrecorded monthly-rate day (and personal-use charge)
+    of the last weeks. Flushes, never commits."""
+    today = now.astimezone(PLATFORM_TZ).date()
+    since = today - RECENTLY_ENDED
+    cars = await monthly_cars(db, since=since)
+    if not cars:
+        return 0
+    off = await personal_days(db, {(partner_id, car.vehicle_id) for car, _, partner_id, _ in cars})
+    recorded = {
+        (assignment_id, day, kind)
+        for assignment_id, day, kind in (
+            await db.execute(
+                select(
+                    PartnerLedgerEntry.assignment_id, PartnerLedgerEntry.period_date, PartnerLedgerEntry.entry_type
+                ).where(
+                    PartnerLedgerEntry.assignment_id.in_([car.assignment_id for car, *_ in cars]),
+                    PartnerLedgerEntry.period_date >= since,
+                )
+            )
+        ).all()
+    }
+    earning, deduction = PartnerLedgerEntryType.earning, PartnerLedgerEntryType.deduction
+    rows = []
+    for car, tenant_id, partner_id, plate in cars:
+        for day in earning_days(car, today, off.get((partner_id, car.vehicle_id), ())):
+            if not day.cleared or day.on < since:
+                continue
+            for kind, amount in ((earning, day.amount), (deduction, day.charge)):
+                if amount > 0 and (car.assignment_id, day.on, kind) not in recorded:
+                    rows.append(dict(
+                        tenant_id=tenant_id,
+                        partner_id=partner_id,
+                        vehicle_id=car.vehicle_id,
+                        assignment_id=car.assignment_id,
+                        entry_type=kind,
+                        amount=amount,
+                        period_date=day.on,
+                        description=describe_monthly_day(day.on, plate, personal=kind == deduction),
+                    ))
+    if not rows:
+        return 0
+    result = await db.execute(
+        insert(PartnerLedgerEntry)
+        .values(rows)
+        .on_conflict_do_nothing(
+            index_elements=["assignment_id", "period_date", "entry_type"],
+            index_where=PartnerLedgerEntry.assignment_id.is_not(None),
+        )
+    )
+    await db.flush()
+    return result.rowcount or 0
+
+
 async def run_record_partner_earnings() -> None:
     """Scheduler entry point (hourly)."""
     async with AsyncSessionLocal() as db:
         try:
             await set_system_rls_context(db)
-            recorded = await record_partner_earnings(db, utcnow())
+            now = utcnow()
+            recorded = await record_partner_earnings(db, now)
+            recorded += await record_monthly_earnings(db, now)
             await db.commit()
             if recorded:
                 logger.info(f"✅ Recorded {recorded} partner earning day(s).")

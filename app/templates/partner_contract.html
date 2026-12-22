@@ -24,6 +24,7 @@
   .box .name { font-size: 11pt; font-weight: 700; margin: 2pt 0; }
   .box .line { font-size: 8.5pt; color: #475569; }
   .key-terms { display: grid; grid-template-columns: 1fr 1fr; gap: 10pt; }
+  .key-terms.three { grid-template-columns: 1fr 1fr 1fr; }
   .key-terms .value { font-size: 10.5pt; font-weight: 700; }
   table { width: 100%; border-collapse: collapse; font-size: 9pt; }
   th { text-align: left; background: #f1f5f9; padding: 5pt 8pt; font-size: 7.5pt; text-transform: uppercase; letter-spacing: 0.06em; color: #475569; }
@@ -76,8 +77,11 @@
 
   {% if kind == "contract" %}
   <div class="section-title">Key terms</div>
-  <div class="key-terms">
+  <div class="key-terms{% if terms.lease_months %} three{% endif %}">
     <div class="box"><div class="role">Starts on</div><div class="value">{{ starts_on }}</div></div>
+    {% if terms.lease_months %}
+    <div class="box"><div class="role">Lease</div><div class="value">{{ terms.lease_months }} month{% if terms.lease_months != 1 %}s{% endif %}, to {{ day(terms.ends_on) }}</div></div>
+    {% endif %}
     <div class="box"><div class="role">Payday</div><div class="value">{{ terms.payday }}</div></div>
   </div>
   {% else %}
@@ -104,27 +108,43 @@
   </table>
   {% endif %}
 
+  {% if kind == "addendum" and terms.renewal %}
+  <div class="section-title">Lease renewal</div>
+  <table>
+    <thead><tr><th>Renewal</th><th>Was due to end</th><th style="text-align:right">Now ends on</th></tr></thead>
+    <tbody>
+      <tr><td>{{ terms.renewal.lease_months }} more month{% if terms.renewal.lease_months != 1 %}s{% endif %}</td>
+        <td class="muted">{{ day(terms.renewal.old_ends_on) if terms.renewal.old_ends_on else "No end date" }}</td>
+        <td class="rate">{{ day(terms.renewal.ends_on) }}</td></tr>
+    </tbody>
+  </table>
+  {% endif %}
+
   {% if kind == "addendum" and terms.rate_changes %}
-  <div class="section-title">New daily rates</div>
+  <div class="section-title">New rates</div>
   <table>
     <thead><tr><th>Car</th><th>Number plate</th><th style="text-align:right">Old rate (KES)</th><th style="text-align:right">New rate (KES)</th></tr></thead>
     <tbody>
       {% for car in terms.rate_changes %}
-      <tr><td>{{ car.name }}</td><td>{{ car.plate }}</td><td class="rate muted">{{ car.old_rate }}</td><td class="rate">{{ car.new_rate }}</td></tr>
+      <tr><td>{{ car.name }}</td><td>{{ car.plate }}</td>
+        <td class="rate muted">{{ car.old_rate }} {{ per(car.old_rate_type) }}</td>
+        <td class="rate">{{ car.new_rate }} {{ per(car.new_rate_type) }}
+          {% if car.new_personal_rate %}<br><span class="muted">personal use {{ car.new_personal_rate }} a day</span>{% endif %}</td></tr>
       {% endfor %}
     </tbody>
   </table>
   {% endif %}
 
   {% if kind == "contract" or terms.cars %}
-  <div class="section-title">{% if kind == "addendum" %}Cars joining the partnership{% else %}Cars and the Partner's daily rates{% endif %}</div>
+  <div class="section-title">{% if kind == "addendum" %}Cars joining the partnership{% else %}Cars and the Partner's rates{% endif %}</div>
   {% endif %}
   {% if terms.cars %}
   <table>
-    <thead><tr><th>Car</th><th>Number plate</th><th style="text-align:right">Daily rate (KES)</th></tr></thead>
+    <thead><tr><th>Car</th><th>Number plate</th><th style="text-align:right">Rate (KES)</th><th style="text-align:right">Personal use (KES a day)</th></tr></thead>
     <tbody>
       {% for car in terms.cars %}
-      <tr><td>{{ car.name }}</td><td>{{ car.plate }}</td><td class="rate">{{ car.daily_rate }}</td></tr>
+      <tr><td>{{ car.name }}</td><td>{{ car.plate }}</td><td class="rate">{{ car.daily_rate }} {{ per(car.rate_type) }}</td>
+        <td class="rate">{{ car.personal_rate or "—" }}</td></tr>
       {% endfor %}
     </tbody>
   </table>

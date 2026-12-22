@@ -30,6 +30,7 @@ from app.partners.portal.wording import car_state, clean_features, insurance_sta
 from app.partners.security import utcnow
 from app.services.cache import invalidate_vehicle_cache
 from app.services.notification import NotificationService
+from app.partners.monthly import personal_day_price
 
 router = APIRouter(prefix="/partner/cars", tags=["partner-portal"])
 
@@ -79,6 +80,12 @@ async def _detail(db: AsyncSession, partner: Partner, vehicle: Vehicle, assignme
         with_partner_since=assignment.assigned_at,
         waiting_for_contract=assignment.agreement_id is None,
         proposed_daily_rate=assignment.proposed_daily_rate,
+        proposed_rate_type=assignment.proposed_rate_type,
+        rate_type=assignment.rate_type,
+        personal_rate=(
+            personal_day_price(assignment.daily_rate, assignment.personal_rate)
+            if assignment.rate_type == "monthly" else None
+        ),
         current_mileage=vehicle.current_mileage or 0,
         next_service_km=vehicle.next_service_km,
         service_status=service_status(vehicle.current_mileage, vehicle.next_service_km),

@@ -7,10 +7,12 @@ What a partner is owed for a payout cycle:
                     - deductions for this cycle
                     - payouts already made for this cycle
 
-Earnings come from two places, and each trip day is counted exactly once:
+Earnings come from two places, and each trip day (or monthly-rate car day) is
+counted exactly once:
 
 * recorded earnings in the ledger (written by the system job), and
-* finished blocks the job hasn't recorded yet, computed live from the trip.
+* finished blocks the job hasn't recorded yet, computed live from the trip, and
+  monthly-rate days it hasn't recorded yet (app.partners.monthly).
 
 A recorded day is never recomputed, even if it was later reversed: the
 reversal is the agency's correction and must stick.
@@ -28,6 +30,7 @@ from typing import Iterable, Optional
 from app.partners.cycles import PayoutCycle
 from app.partners.earnings import DAILY_RATE_TYPE, earning_blocks
 from app.partners.end_reasons import is_fault_end
+from app.partners.monthly import MonthlyDay
 
 ZERO = Decimal("0.00")
 
@@ -51,6 +54,7 @@ class EntryFacts:
     trip_id: Optional[int] = None
     day_index: Optional[int] = None
     reverses_entry_id: Optional[int] = None
+    assignment_id: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -83,20 +87,32 @@ def _effective_entries(entries: list[EntryFacts]) -> list[EntryFacts]:
     return [e for e in entries if e.reverses_entry_id is None and e.id not in reversed_ids]
 
 
-def _earnings(trips: Iterable[TripFacts], entries: list[EntryFacts], now: datetime) -> tuple[list[_Earning], list[int]]:
+def _earnings(
+    trips: Iterable[TripFacts], entries: list[EntryFacts], now: datetime, monthly: Iterable[MonthlyDay] = ()
+) -> tuple[list[_Earning], list[int]]:
     recorded_slots = {
         (e.trip_id, e.day_index)
         for e in entries
         if e.entry_type == "earning" and e.reverses_entry_id is None and e.trip_id is not None
+    }
+    recorded_monthly = {
+        (e.assignment_id, e.period_date)
+        for e in entries
+        if e.entry_type == "earning" and e.reverses_entry_id is None and e.assignment_id is not None
     }
     result = [
         _Earning(on=e.period_date, amount=e.amount, cleared=True)
         for e in _effective_entries(entries)
         if e.entry_type == "earning" and e.period_date is not None
     ]
+    for day in monthly:
+        if day.amount > 0 and (day.assignment_id, day.on) not in recorded_monthly:
+            result.append(_Earning(on=day.on, amount=day.amount, cleared=day.cleared))
     without_rate: list[int] = []
     for trip in trips:
-        if trip.rate is None or (trip.rate_type or DAILY_RATE_TYPE) != DAILY_RATE_TYPE:
+        if (trip.rate_type or DAILY_RATE_TYPE) != DAILY_RATE_TYPE:
+            continue  # a monthly-rate car's trips earn nothing themselves: its days do
+        if trip.rate is None:
             without_rate.append(trip.trip_id)
             continue
         blocks = earning_blocks(
@@ -109,6 +125,21 @@ def _earnings(trips: Iterable[TripFacts], entries: list[EntryFacts], now: dateti
     return result, without_rate
 
 
+def _personal_charges(entries: list[EntryFacts], monthly: list[MonthlyDay]) -> list[EntryFacts]:
+    """Personal-use charges the job hasn't recorded yet, for days that are over.
+    A recorded charge is never recomputed, even if the agency reversed it."""
+    recorded = {
+        (e.assignment_id, e.period_date)
+        for e in entries
+        if e.entry_type == "deduction" and e.reverses_entry_id is None and e.assignment_id is not None
+    }
+    return [
+        EntryFacts(id=0, entry_type="deduction", amount=d.charge, period_date=d.on, assignment_id=d.assignment_id)
+        for d in monthly
+        if d.charge > 0 and d.cleared and (d.assignment_id, d.on) not in recorded
+    ]
+
+
 def _sum(values: Iterable[Decimal]) -> Decimal:
     return sum(values, ZERO).quantize(Decimal("0.01"))
 
@@ -118,9 +149,11 @@ def cycle_statement(
     trips: Iterable[TripFacts],
     entries: Iterable[EntryFacts],
     now: datetime,
+    monthly: Iterable[MonthlyDay] = (),
 ) -> CycleStatement:
     entries = list(entries)
-    earnings, without_rate = _earnings(trips, entries, now)
+    monthly = list(monthly)
+    earnings, without_rate = _earnings(trips, entries, now, monthly)
     money = _effective_entries(entries)
 
     def before(day: Optional[date]) -> bool:
@@ -131,7 +164,7 @@ def cycle_statement(
 
     cleared = [e for e in earnings if e.cleared]
     running = [e for e in earnings if not e.cleared and within(e.on)]
-    deductions = [e for e in money if e.entry_type == "deduction"]
+    deductions = [e for e in money if e.entry_type == "deduction"] + _personal_charges(entries, monthly)
     payouts = [e for e in money if e.entry_type == "payout"]
 
     brought_forward = (

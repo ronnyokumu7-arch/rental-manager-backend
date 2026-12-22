@@ -90,7 +90,8 @@ def test_days_are_attributed_by_the_local_date_the_block_started():
     assert (nxt.earned_days, nxt.earning_now_days) == (0, 1)
 
 
-def test_trips_without_a_daily_rate_are_flagged_and_earn_nothing():
+def test_trips_without_a_rate_are_flagged_and_monthly_car_trips_earn_nothing_themselves():
+    # A monthly-rate car is paid by its days (app.partners.monthly), not by its trips.
     s = cycle_statement(
         CYCLE,
         [trip(1, at(date(2026, 3, 5)), None, rate=None), trip(2, at(date(2026, 3, 5)), None, rate_type="monthly")],
@@ -98,7 +99,7 @@ def test_trips_without_a_daily_rate_are_flagged_and_earn_nothing():
         now=at(date(2026, 3, 10)),
     )
     assert s.earned == D("0.00")
-    assert s.trips_without_rate == (1, 2)
+    assert s.trips_without_rate == (1,)
 
 
 def test_overpayment_shows_as_negative_expected_payout():

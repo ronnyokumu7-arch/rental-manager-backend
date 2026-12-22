@@ -30,6 +30,8 @@ async def contract_pdf(contract: PartnerContract) -> bytes:
     html = template_env.get_template("partner_contract.html").render(
         reference=reference(contract),
         kind=contract.kind or "contract",
+        day=lambda iso: date.fromisoformat(iso).strftime("%d %b %Y") if iso else "",
+        per=lambda rate_type: "a month" if rate_type == "monthly" else "a day",
         terms=contract.terms,
         starts_on=date.fromisoformat(contract.terms["starts_on"]).strftime("%d %b %Y"),
         signed=contract.status == "signed",

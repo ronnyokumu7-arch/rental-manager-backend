@@ -102,6 +102,8 @@ def _apply(s: PartnerCarSubmission, data: dict, today: date) -> None:
         s.body_type = data["body_type"]
     if "seats" in data:
         s.seats = data["seats"]
+    if "rate_type" in data:
+        s.rate_type = data["rate_type"]
     if "features" in data:
         s.features = clean_features(data["features"])
     if "note" in data:

@@ -15,7 +15,7 @@ refused by the database, so they can never create or alter partner trips.
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ConflictError
@@ -63,7 +63,11 @@ async def sync_trip(db: AsyncSession, booking: Booking, *, starting: bool = Fals
         now = _now()
         assignment = (
             await db.execute(
-                select(PartnerVehicleAssignment.partner_id, PartnerVehicleAssignment.daily_rate)
+                select(
+                    PartnerVehicleAssignment.partner_id,
+                    PartnerVehicleAssignment.daily_rate,
+                    PartnerVehicleAssignment.rate_type,
+                )
                 .join(PartnerAgreement, PartnerAgreement.id == PartnerVehicleAssignment.agreement_id)
                 .where(
                     PartnerVehicleAssignment.vehicle_id == booking.vehicle_id,
@@ -72,6 +76,11 @@ async def sync_trip(db: AsyncSession, booking: Booking, *, starting: bool = Fals
                     PartnerAgreement.tenant_id == booking.tenant_id,
                     PartnerAgreement.status == PartnerAgreementStatus.active,
                     PartnerAgreement.starts_on <= now.astimezone(PLATFORM_TZ).date(),
+                    # Past the lease's last day the car no longer earns, even before the job ends it.
+                    or_(
+                        PartnerAgreement.lease_ends_on.is_(None),
+                        PartnerAgreement.lease_ends_on >= now.astimezone(PLATFORM_TZ).date(),
+                    ),
                 )
             )
         ).first()
@@ -85,8 +94,9 @@ async def sync_trip(db: AsyncSession, booking: Booking, *, starting: bool = Fals
             status=PartnerTripStatus.active,
             started_at=now,
             # Frozen at the start: later rate changes never touch running trips.
+            # A monthly-rate car's trip earns nothing itself; its days are paid instead.
             rate=assignment.daily_rate,
-            rate_type=DAILY_RATE_TYPE,
+            rate_type=assignment.rate_type or DAILY_RATE_TYPE,
         )
         db.add(trip)
     elif trip.vehicle_id != booking.vehicle_id:

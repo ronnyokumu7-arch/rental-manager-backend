@@ -22,14 +22,16 @@ from app.partners.portal.car_care import _own_car
 from app.partners.portal.schemas import PortalTimeOffIn, PortalTimeOffOut
 from app.partners.portal.wording import car_name
 from app.partners.security import utcnow
-from app.partners.time_off import KIND_LABEL, check_request_dates, range_label
+from app.partners.time_off import KIND_LABEL, check_request_dates, personal_cost, personal_prices, range_label
 from app.services.notification import NotificationService
 
 router = APIRouter(prefix="/partner/time-off", tags=["partner-portal"])
 
 
-def _out(row: PartnerTimeOff, plate: Optional[str], name: Optional[str]) -> PortalTimeOffOut:
+def _out(row: PartnerTimeOff, plate: Optional[str], name: Optional[str], prices: Optional[dict] = None) -> PortalTimeOffOut:
+    days = (row.ends_on - row.starts_on).days + 1
     return PortalTimeOffOut(
+        cost=personal_cost(row.kind, days, (prices or {}).get(row.vehicle_id)),
         id=row.id,
         vehicle_id=row.vehicle_id,
         plate_number=plate,
@@ -73,7 +75,8 @@ async def list_time_off(
         stmt = stmt.where(PartnerTimeOff.vehicle_id == vehicle_id)
     rows = (await db.execute(stmt.order_by(PartnerTimeOff.starts_on.desc(), PartnerTimeOff.id.desc()).limit(100))).scalars().all()
     cars = await _cars(db, partner, {r.vehicle_id for r in rows})
-    return [_out(r, *cars.get(r.vehicle_id, (None, None))) for r in rows]
+    prices = await personal_prices(db, partner.tenant_id, partner.id, {r.vehicle_id for r in rows})
+    return [_out(r, *cars.get(r.vehicle_id, (None, None)), prices) for r in rows]
 
 
 @router.post("", response_model=PortalTimeOffOut, status_code=status.HTTP_201_CREATED)
@@ -140,7 +143,8 @@ async def request_time_off(
         )
     await db.commit()
     await db.refresh(row)
-    return _out(row, vehicle.plate_number, car_name(vehicle.make, vehicle.model, vehicle.year))
+    prices = await personal_prices(db, partner.tenant_id, partner.id, {row.vehicle_id})
+    return _out(row, vehicle.plate_number, car_name(vehicle.make, vehicle.model, vehicle.year), prices)
 
 
 @router.post("/{time_off_id}/cancel", response_model=PortalTimeOffOut)
@@ -169,4 +173,5 @@ async def cancel_time_off(
     await db.commit()
     await db.refresh(row)
     cars = await _cars(db, partner, {row.vehicle_id})
-    return _out(row, *cars.get(row.vehicle_id, (None, None)))
+    prices = await personal_prices(db, partner.tenant_id, partner.id, {row.vehicle_id})
+    return _out(row, *cars.get(row.vehicle_id, (None, None)), prices)

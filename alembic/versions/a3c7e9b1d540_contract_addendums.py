@@ -74,6 +74,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # Data checks and fixes below must see every row, not just one agency's (RLS).
+    op.execute("SELECT set_config('app.is_system', 'true', true)")
     # Fails on purpose while add-ons or notices exist: their history must not be lost.
     op.execute(
         "DO $$ BEGIN IF EXISTS (SELECT 1 FROM partner_contracts WHERE kind <> 'contract') THEN "

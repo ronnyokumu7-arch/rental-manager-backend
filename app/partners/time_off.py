@@ -10,6 +10,7 @@ Rules
 - The agency can't approve while a live booking overlaps the dates.
 """
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from typing import Optional
 
 from sqlalchemy import select
@@ -142,3 +143,32 @@ async def clashing_booking_number(
         )
     ).first()
     return row[0] if row else None
+
+
+async def personal_prices(db: AsyncSession, tenant_id: int, partner_id: int, vehicle_ids: set[int]) -> dict[int, Decimal]:
+    """Per car, what one personal-use day costs the partner. Only monthly-rate cars
+    cost anything: a daily-rate car simply earns nothing on days it doesn't work."""
+    from app.partners.models import PartnerVehicleAssignment
+    from app.partners.monthly import personal_day_price
+
+    if not vehicle_ids:
+        return {}
+    rows = (
+        await db.execute(
+            select(PartnerVehicleAssignment).where(
+                PartnerVehicleAssignment.tenant_id == tenant_id,
+                PartnerVehicleAssignment.partner_id == partner_id,
+                PartnerVehicleAssignment.vehicle_id.in_(vehicle_ids),
+                PartnerVehicleAssignment.unassigned_at.is_(None),
+                PartnerVehicleAssignment.rate_type == "monthly",
+            )
+        )
+    ).scalars().all()
+    return {a.vehicle_id: personal_day_price(a.daily_rate, a.personal_rate) for a in rows}
+
+
+def personal_cost(kind: str, days: int, price) -> Optional[Decimal]:
+    """What a time-off request costs the partner, or None when it costs nothing."""
+    if kind != "personal" or price is None:
+        return None
+    return price * days

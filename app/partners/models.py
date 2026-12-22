@@ -21,6 +21,7 @@ from sqlalchemy import (
     Integer,
     JSON,
     Numeric,
+    SmallInteger,
     String,
     Text,
     UniqueConstraint,
@@ -219,6 +220,8 @@ class PartnerLedgerEntry(Base, AuditMixin):
     reverses_entry_id = Column(
         Integer, ForeignKey("partner_ledger_entries.id", ondelete="RESTRICT"), nullable=True
     )
+    # Monthly-rate earnings and personal-use charges: one row per car per day per type (app.partners.monthly).
+    assignment_id = Column(Integer, nullable=True)
 
     __table_args__ = (
         UniqueConstraint("trip_id", "day_index", name="uq_partner_ledger_trip_day"),
@@ -285,6 +288,10 @@ class PartnerAgreement(Base, AuditMixin):
     activated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
     ended_at = Column(DateTime(timezone=True), nullable=True)
     ended_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    # Last day of the lease; NULL = open-ended (went live before leases existed). Renewal add-ons move it.
+    lease_ends_on = Column(Date, nullable=True)
+    # The last lease-end reminder sent (30 or 7 days before), so each goes out once.
+    lease_reminded = Column(SmallInteger, nullable=True)
 
     __table_args__ = (
         CheckConstraint("ended_on IS NULL OR ended_on >= starts_on", name="ck_partner_agreements_end_after_start"),
@@ -300,8 +307,15 @@ class PartnerAgreement(Base, AuditMixin):
     )
 
 
+RATE_TYPES = ("daily", "monthly")
+
+
 class PartnerVehicleAssignment(Base, AuditMixin):
-    """A car placed with the agency by a partner, at a daily partner rate.
+    """A car placed with the agency by a partner, at a daily or monthly partner rate.
+
+    ``rate_type`` 'daily': earns ``daily_rate`` per trip day. 'monthly': ``daily_rate``
+    holds the monthly amount, paid by the days the car is with the agency
+    (app.partners.monthly), whether it worked or not.
 
     Rate changes close the current row and open a new one, so the history of
     who owned the car at which rate is never overwritten. ``vehicles.partner_id``
@@ -316,9 +330,16 @@ class PartnerVehicleAssignment(Base, AuditMixin):
     vehicle_id = Column(Integer, ForeignKey("vehicles.id", ondelete="RESTRICT"), nullable=False)
     # NULL while the car waits for the partnership contract to be signed; it earns nothing until then.
     agreement_id = Column(Integer, ForeignKey("partner_agreements.id", ondelete="RESTRICT"), nullable=True)
-    daily_rate = Column(Numeric(10, 2), nullable=False)
+    daily_rate = Column(Numeric(10, 2), nullable=False)  # per day, or per month when rate_type is monthly
+    rate_type = Column(String(10), nullable=False, default="daily", server_default="daily")
     # A new rate waiting for the partner to sign an add-on; the car earns at daily_rate until then.
     proposed_daily_rate = Column(Numeric(10, 2), nullable=True)
+    proposed_rate_type = Column(String(10), nullable=True)
+    # Monthly cars: first day they earn (the day they joined a signed partnership).
+    earns_from = Column(Date, nullable=True)
+    # Monthly cars: what each approved personal-use day costs the partner. NULL = monthly / 30.
+    personal_rate = Column(Numeric(10, 2), nullable=True)
+    proposed_personal_rate = Column(Numeric(10, 2), nullable=True)
     assigned_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
     unassigned_at = Column(DateTime(timezone=True), nullable=True)
     unassigned_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
@@ -416,6 +437,7 @@ class PartnerCarSubmission(Base, AuditMixin):
     body_type = Column(String(30), nullable=True)  # one of app.models.vehicles.BODY_TYPES
     seats = Column(Integer, nullable=True)
     features = Column(JSON, nullable=False, default=list, server_default="[]")
+    rate_type = Column(String(10), nullable=True)  # how the partner wants to be paid: daily | monthly
     partner_note = Column(String(500), nullable=True)
 
     agency_note = Column(String(500), nullable=True)  # shown to the partner
@@ -498,6 +520,9 @@ class PartnerContract(Base, AuditMixin):
     method = Column(String(10), nullable=False)
     status = Column(String(20), nullable=False)
     starts_on = Column(Date, nullable=False)
+    # Contracts and renewal add-ons: the lease period (1-12 months) and its last day.
+    lease_months = Column(SmallInteger, nullable=True)
+    ends_on = Column(Date, nullable=True)
 
     terms = Column(JSON, nullable=True)
     terms_hash = Column(String(64), nullable=True)

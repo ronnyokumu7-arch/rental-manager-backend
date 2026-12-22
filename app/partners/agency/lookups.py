@@ -23,6 +23,7 @@ from app.partners.models import (
     PartnerVehicleAssignment,
 )
 from app.partners.statements import CycleStatement, EntryFacts, TripFacts, cycle_statement
+from app.partners.monthly_queries import partner_monthly_days
 
 
 def local_today(now: datetime) -> date:
@@ -180,8 +181,10 @@ async def statement_for(
                 trip_id=e.trip_id,
                 day_index=e.day_index,
                 reverses_entry_id=e.reverses_entry_id,
+                assignment_id=e.assignment_id,
             )
             for e in entries
         ],
         now=now,
+        monthly=await partner_monthly_days(db, agreement, local_today(now)),
     )

@@ -26,7 +26,7 @@ from app.partners.agency.deps import require_partner_admin
 from app.partners.agency.lookups import get_partner, live_agreement, local_today
 from app.partners.agency.schemas import MAX_AMOUNT
 from app.partners.car_submissions import CarSubmissionOut, clean_text, plate_key, submission_out
-from app.partners.contracts import ensure_cars_can_change
+from app.partners.contracts import ensure_cars_can_change, signed_contract
 from app.partners.documents import document_response
 from app.partners.models import PartnerCarSubmission, PartnerNotification, PartnerVehicleAssignment
 from app.partners.portal.schemas import DocumentKind
@@ -34,6 +34,7 @@ from app.partners.security import utcnow
 from app.services.activity_logs.service import ActivityLogService
 from app.services.cache import invalidate_vehicle_cache
 from app.services.vehicle_tasks import VehicleTaskService
+from app.partners.contract_terms import rate_text
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/partners")
@@ -42,7 +43,10 @@ router = APIRouter(prefix="/partners")
 class ApproveCarIn(BaseModel):
     model_config = {"extra": "forbid"}
 
+    # The partner's rate, per day or per month as the partner chose in the offer.
     partner_daily_rate: Decimal = Field(..., gt=0, le=MAX_AMOUNT, max_digits=10, decimal_places=2)
+    # Monthly cars: what a personal-use day costs the partner (empty = monthly / 30).
+    personal_rate: Optional[Decimal] = Field(default=None, gt=0, le=MAX_AMOUNT, max_digits=10, decimal_places=2)
     client_daily_rate: Decimal = Field(..., gt=0, le=MAX_AMOUNT, max_digits=10, decimal_places=2)
     current_mileage: Optional[int] = Field(default=None, ge=0, le=2_000_000)
     note: Optional[str] = Field(default=None, max_length=500)
@@ -151,10 +155,20 @@ async def approve_car_submission(
 ):
     partner = await get_partner(db, user.tenant_id, partner_id)
     await ensure_cars_can_change(db, user.tenant_id, partner_id)
-    # Before the contract is signed the car waits (no agreement) and earns nothing.
+    # The car waits (no agreement, earns nothing) until a signature covers it: the contract,
+    # or an add-on once one is signed. Only a partnership live before contracts existed takes it at once.
     agreement = await live_agreement(db, user.tenant_id, partner_id)
+    signed = await signed_contract(db, user.tenant_id, partner_id)
+    link_now = agreement is not None and signed is None
     s = await _submission(db, user.tenant_id, partner_id, submission_id, lock=True)
     _require_submitted(s)
+    rate_type = s.rate_type or "daily"
+    if payload.personal_rate is not None and rate_type != "monthly":
+        raise BadRequestError(
+            title="Not a monthly rate",
+            message="The partner chose a daily rate for this car, so there's no personal-use price.",
+            field_errors={"personal_rate": "Daily-rate car"},
+        )
     if s.insurance_expiry is None or s.insurance_expiry <= local_today(utcnow()):
         raise BadRequestError(
             title="Insurance has expired",
@@ -211,8 +225,11 @@ async def approve_car_submission(
         tenant_id=user.tenant_id,
         partner_id=partner.id,
         vehicle_id=vehicle.id,
-        agreement_id=agreement.id if agreement else None,
+        agreement_id=agreement.id if link_now else None,
         daily_rate=payload.partner_daily_rate,
+        rate_type=rate_type,
+        personal_rate=payload.personal_rate,
+        earns_from=local_today(utcnow()) if link_now else None,
         assigned_at=utcnow(),
         created_by=user.id,
     ))
@@ -222,9 +239,11 @@ async def approve_car_submission(
         db, user, s, "approved", note,
         title=f"{s.plate_number} accepted",
         message=(
-            f"Your agency accepted your {s.make} {s.model} ({s.plate_number}). You'll earn "
-            f"{payload.partner_daily_rate:,.2f} a day from its first trip, once it's ready for clients"
-            + ("." if agreement else " and your contract is signed.")
+            f"Your agency accepted your {s.make} {s.model} ({s.plate_number}) at "
+            f"{rate_text(payload.partner_daily_rate, rate_type)}. "
+            + ("It starts earning once it's ready for clients." if link_now else
+               "It starts earning once you both sign an add-on for it." if signed else
+               "It starts earning once your contract is signed.")
             + (f" {note}" if note else "")
         ),
         action="partner_car_approved",

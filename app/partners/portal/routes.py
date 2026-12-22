@@ -44,6 +44,7 @@ from app.partners.portal.schemas import (
 )
 from app.partners.portal.wording import car_name, car_state, end_note, last4
 from app.partners.security import utcnow
+from app.partners.monthly import personal_day_price
 
 router = APIRouter(prefix="/partner", tags=["partner-portal"])
 
@@ -62,6 +63,7 @@ def _agreement_out(agreement: Optional[PartnerAgreement]) -> Optional[PortalAgre
         starts_on=agreement.starts_on,
         ended_on=agreement.ended_on,
         payout_day=agreement.payout_day,
+        lease_ends_on=agreement.lease_ends_on,
     )
 
 
@@ -139,6 +141,9 @@ async def cars(partner: Partner = Depends(get_current_partner), db: AsyncSession
                 PartnerVehicleAssignment.assigned_at,
                 PartnerVehicleAssignment.agreement_id,
                 PartnerVehicleAssignment.proposed_daily_rate,
+                PartnerVehicleAssignment.proposed_rate_type,
+                PartnerVehicleAssignment.rate_type,
+                PartnerVehicleAssignment.personal_rate,
                 Vehicle.make,
                 Vehicle.model,
                 Vehicle.year,
@@ -214,6 +219,9 @@ async def cars(partner: Partner = Depends(get_current_partner), db: AsyncSession
                 with_partner_since=r.assigned_at,
                 waiting_for_contract=r.agreement_id is None,
                 proposed_daily_rate=r.proposed_daily_rate,
+                proposed_rate_type=r.proposed_rate_type,
+                rate_type=r.rate_type,
+                personal_rate=personal_day_price(r.daily_rate, r.personal_rate) if r.rate_type == "monthly" else None,
                 current_trip=(
                     PortalRunningTripOut(
                         destination=trip.destination, started_at=trip.started_at, due_back_at=trip.scheduled_return_at

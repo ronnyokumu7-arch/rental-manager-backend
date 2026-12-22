@@ -42,6 +42,8 @@ def missing_items(s: PartnerCarSubmission, today: date) -> list[str]:
         missing.append("Body type")
     if not s.seats:
         missing.append("Number of seats")
+    if not s.rate_type:
+        missing.append("How you want to be paid")
     if s.current_mileage is None:
         missing.append("Mileage now")
     if not s.insurance_number:
@@ -74,6 +76,7 @@ class CarSubmissionOut(BaseModel):
     next_service_km: Optional[int]
     body_type: Optional[str]
     seats: Optional[int]
+    rate_type: Optional[str]
     features: list[str]
     partner_note: Optional[str]
     agency_note: Optional[str]
@@ -102,6 +105,7 @@ def submission_out(s: PartnerCarSubmission, today: date) -> CarSubmissionOut:
         next_service_km=s.next_service_km,
         body_type=s.body_type,
         seats=s.seats,
+        rate_type=s.rate_type,
         features=list(s.features or []),
         partner_note=s.partner_note,
         agency_note=s.agency_note,
@@ -122,6 +126,7 @@ class _CarFields(BaseModel):
     next_service_km: Optional[int] = Field(default=None, ge=0, le=5_000_000)
     body_type: Optional[BodyType] = None
     seats: Optional[int] = Field(default=None, ge=1, le=MAX_SEATS)
+    rate_type: Optional[Literal["daily", "monthly"]] = None  # how the partner wants to be paid
     features: Optional[list[str]] = Field(default=None, max_length=30)
     note: Optional[str] = Field(default=None, max_length=500)
 

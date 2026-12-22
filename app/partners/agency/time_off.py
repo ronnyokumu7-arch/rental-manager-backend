@@ -4,6 +4,7 @@ Approved time off blocks every booking path (see app.partners.time_off).
 Approving refuses while a live booking overlaps the days. Approving a service
 request also creates a maintenance task for that date, in the same save.
 """
+from decimal import Decimal
 from datetime import date, datetime, time
 from typing import Literal, Optional
 
@@ -25,6 +26,7 @@ from app.partners.portal.wording import car_name
 from app.partners.security import utcnow
 from app.partners.time_off import KIND_LABEL, clashing_booking_number, range_label
 from app.services.activity_logs.service import ActivityLogService
+from app.partners.time_off import personal_cost, personal_prices
 
 router = APIRouter(prefix="/partners")
 
@@ -45,6 +47,8 @@ class TimeOffOut(BaseModel):
     created_at: datetime
     # Pending requests only: a live booking on those days, which blocks approval.
     clashing_booking: Optional[str] = None
+    # Personal use of a monthly-rate car: what these days cost the partner.
+    cost: Optional[Decimal] = None
 
 
 class ApproveIn(BaseModel):
@@ -74,7 +78,10 @@ async def _out(db: AsyncSession, tenant_id: int, row: PartnerTimeOff, car: Optio
         clash = await clashing_booking_number(
             db, tenant_id=tenant_id, vehicle_id=row.vehicle_id, starts_on=row.starts_on, ends_on=row.ends_on
         )
+    days = (row.ends_on - row.starts_on).days + 1
+    prices = await personal_prices(db, tenant_id, row.partner_id, {row.vehicle_id})
     return TimeOffOut(
+        cost=personal_cost(row.kind, days, prices.get(row.vehicle_id)),
         id=row.id,
         vehicle_id=row.vehicle_id,
         plate_number=car.plate_number if car else None,

@@ -11,6 +11,7 @@ from app.partners.agency.schemas import (
 )
 from app.partners.models import Partner, PartnerAgreement, PartnerVehicleAssignment
 from app.partners.statements import CycleStatement
+from app.partners.monthly import personal_day_price
 
 
 def partner_out(partner: Partner) -> AgencyPartnerOut:
@@ -39,8 +40,22 @@ def vehicle_out(assignment: PartnerVehicleAssignment, vehicle: Vehicle) -> Assig
         daily_rate=assignment.daily_rate,
         assigned_at=assignment.assigned_at,
         waiting_for_contract=assignment.agreement_id is None,
+        rate_type=assignment.rate_type or "daily",
+        personal_rate=_personal(assignment.daily_rate, assignment.rate_type, assignment.personal_rate),
+        personal_rate_set=assignment.personal_rate is not None,
         proposed_daily_rate=assignment.proposed_daily_rate,
+        proposed_rate_type=assignment.proposed_rate_type,
+        proposed_personal_rate=_personal(
+            assignment.proposed_daily_rate, assignment.proposed_rate_type, assignment.proposed_personal_rate
+        ),
     )
+
+
+def _personal(rate, rate_type, personal):
+    """What a personal-use day costs on a monthly car: the agency's price, or monthly / 30."""
+    if rate is None or rate_type != "monthly":
+        return None
+    return personal_day_price(rate, personal)
 
 
 def statement_out(statement: Optional[CycleStatement]) -> Optional[CycleStatementOut]:

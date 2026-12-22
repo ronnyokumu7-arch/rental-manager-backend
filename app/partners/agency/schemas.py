@@ -3,7 +3,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 
 MAX_AMOUNT = Decimal("10000000")  # 10M per entry: a sanity bound, not a business rule
 
@@ -80,13 +80,31 @@ class AgreementEndIn(_Strict):
     reason: str = Field(..., min_length=3, max_length=500)
 
 
-class VehicleAssignIn(_Strict):
+RateType = Literal["daily", "monthly"]
+
+
+class _CarRate(_Strict):
+    """A car's partner rate: per day (trip days) or per month (fixed), and for monthly
+    cars what a personal-use day costs the partner (empty = monthly amount / 30)."""
+
+    daily_rate: Decimal = Field(..., gt=0, le=MAX_AMOUNT, max_digits=10, decimal_places=2)
+    rate_type: Optional[RateType] = None
+    personal_rate: Optional[Decimal] = Field(default=None, gt=0, le=MAX_AMOUNT, max_digits=10, decimal_places=2)
+
+    @model_validator(mode="after")
+    def _personal_only_on_monthly(self):
+        if self.personal_rate is not None and self.rate_type != "monthly":
+            raise ValueError("A personal-use price only applies to cars on a monthly rate.")
+        return self
+
+
+class VehicleAssignIn(_CarRate):
     vehicle_id: int = Field(..., gt=0)
-    daily_rate: Decimal = Field(..., gt=0, le=MAX_AMOUNT, max_digits=10, decimal_places=2)
+    rate_type: RateType = "daily"
 
 
-class VehicleRateIn(_Strict):
-    daily_rate: Decimal = Field(..., gt=0, le=MAX_AMOUNT, max_digits=10, decimal_places=2)
+class VehicleRateIn(_CarRate):
+    """Leave ``rate_type`` out to keep the car's current one."""
 
 
 class PayoutIn(_Strict):
@@ -147,6 +165,7 @@ class AgreementOut(BaseModel):
     end_reason: Optional[str]
     activated_at: datetime
     ended_at: Optional[datetime]
+    lease_ends_on: Optional[date] = None  # None = open-ended
 
 
 class AssignedVehicleOut(BaseModel):
@@ -160,7 +179,12 @@ class AssignedVehicleOut(BaseModel):
     daily_rate: Decimal
     assigned_at: datetime
     waiting_for_contract: bool = False  # assigned before the contract is signed; earns nothing yet
+    rate_type: str = "daily"  # daily_rate is per month when "monthly"
+    personal_rate: Optional[Decimal] = None  # monthly: what a personal-use day costs (agency price or monthly / 30)
+    personal_rate_set: bool = False  # the agency set its own price (else monthly / 30)
     proposed_daily_rate: Optional[Decimal] = None  # a new rate waiting for the partner to sign an add-on
+    proposed_rate_type: Optional[str] = None
+    proposed_personal_rate: Optional[Decimal] = None
 
 
 class CycleStatementOut(BaseModel):

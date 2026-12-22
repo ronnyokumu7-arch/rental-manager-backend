@@ -23,6 +23,8 @@ from app.partners.models import PartnerNotification, PartnerTrip, PartnerTripSta
 from app.partners.security import utcnow
 from app.schemas.standard_response import success_with_data
 from app.services.activity_logs.service import ActivityLogService
+from app.partners.agency.lookups import local_today
+from app.partners.contract_terms import rate_text
 
 router = APIRouter(prefix="/partners")
 
@@ -129,6 +131,9 @@ async def assign_vehicle(
         vehicle_id=vehicle.id,
         agreement_id=agreement.id if link_now else None,
         daily_rate=payload.daily_rate,
+        rate_type=payload.rate_type,
+        personal_rate=payload.personal_rate,
+        earns_from=local_today(utcnow()) if link_now else None,
         assigned_at=utcnow(),
         created_by=user.id,
     )
@@ -139,12 +144,14 @@ async def assign_vehicle(
     except IntegrityError:  # another admin assigned it at the same moment
         await db.rollback()
         raise ConflictError(title="Already A Partner Car", message="This car was just assigned to a partner.")
-    await _log(db, user, "partner_vehicle_assigned", "Partner Car Assigned", partner.id, vehicle, daily_rate=str(payload.daily_rate))
+    await _log(db, user, "partner_vehicle_assigned", "Partner Car Assigned", partner.id, vehicle,
+               daily_rate=str(payload.daily_rate), rate_type=payload.rate_type)
     await db.commit()
+    monthly = payload.rate_type == "monthly"
     return success_with_data(
         "Car Assigned",
-        f"{vehicle.plate_number} now belongs to {partner.full_name} at {payload.daily_rate:,.2f} a day. "
-        + ("It earns from the next trip that starts." if link_now else
+        f"{vehicle.plate_number} now belongs to {partner.full_name} at {rate_text(payload.daily_rate, payload.rate_type)}. "
+        + (("It earns from today." if monthly else "It earns from the next trip that starts.") if link_now else
            "It earns once the partner signs an add-on for it. Send the add-on from the contract card." if signed else
            "It will be listed in their contract and earns from its first trip after the contract is signed."),
         {"vehicle": vehicle_out(assignment, vehicle).model_dump(mode="json")},
@@ -165,42 +172,53 @@ async def change_vehicle_rate(
     await ensure_cars_can_change(db, user.tenant_id, partner_id)
     vehicle = await _agency_vehicle(db, user.tenant_id, vehicle_id)
     current = await _open_assignment(db, user.tenant_id, partner_id, vehicle_id)
+    rate_type = payload.rate_type or current.rate_type or "daily"
+    if payload.personal_rate is not None and rate_type != "monthly":
+        raise BadRequestError(title="Not a monthly rate", message="A personal-use price only applies to cars on a monthly rate.")
+    new = (payload.daily_rate, rate_type, payload.personal_rate if rate_type == "monthly" else None)
+    now_terms = (current.daily_rate, current.rate_type or "daily", current.personal_rate)
+    proposed = (
+        (current.proposed_daily_rate, current.proposed_rate_type, current.proposed_personal_rate)
+        if current.proposed_daily_rate is not None else None
+    )
 
     if current.agreement_id is not None and await signed_contract(db, user.tenant_id, partner_id) is not None:
         # Under a signed contract a new rate waits for the partner's signature on an add-on.
-        if payload.daily_rate == current.daily_rate:
-            if current.proposed_daily_rate is None:
+        if new == now_terms:
+            if proposed is None:
                 raise BadRequestError(title="Same Rate", message="That's already this car's partner rate.")
-            current.proposed_daily_rate = None
-            message = f"The proposed new rate for {vehicle.plate_number} is withdrawn. It keeps earning {current.daily_rate:,.2f} a day."
-        elif payload.daily_rate == current.proposed_daily_rate:
+            current.proposed_daily_rate = current.proposed_rate_type = current.proposed_personal_rate = None
+            message = (f"The proposed new rate for {vehicle.plate_number} is withdrawn. "
+                       f"It keeps earning {rate_text(current.daily_rate, current.rate_type)}.")
+        elif new == proposed:
             raise BadRequestError(title="Same Rate", message="That new rate is already waiting for the partner's signature.")
         else:
-            current.proposed_daily_rate = payload.daily_rate
+            current.proposed_daily_rate, current.proposed_rate_type, current.proposed_personal_rate = new
             message = (
-                f"{payload.daily_rate:,.2f} a day for {vehicle.plate_number} waits for the partner to sign an add-on. "
-                f"Until then it earns {current.daily_rate:,.2f}. Send the add-on from the contract card."
+                f"{rate_text(new[0], new[1])} for {vehicle.plate_number} waits for the partner to sign an add-on. "
+                f"Until then it earns {rate_text(current.daily_rate, current.rate_type)}. Send the add-on from the contract card."
             )
         await db.flush()
         await _log(
             db, user, "partner_vehicle_rate_proposed", "Partner Car Rate Proposed", partner.id, vehicle,
             current_rate=str(current.daily_rate), proposed_rate=str(current.proposed_daily_rate),
+            proposed_rate_type=current.proposed_rate_type,
         )
         await db.commit()
         return success_with_data("Rate Waiting For Signature", message, {"vehicle": vehicle_out(current, vehicle).model_dump(mode="json")})
 
-    if current.daily_rate == payload.daily_rate:
+    if new == now_terms:
         raise BadRequestError(title="Same Rate", message="That's already this car's partner rate.")
-    replacement = await replace_rate(db, current, payload.daily_rate, user.id, current.agreement_id)
+    replacement = await replace_rate(db, current, new[0], user.id, current.agreement_id, new[1], new[2])
     await _log(
         db, user, "partner_vehicle_rate_changed", "Partner Car Rate Changed", partner.id, vehicle,
-        old_rate=str(current.daily_rate), new_rate=str(payload.daily_rate),
+        old_rate=str(current.daily_rate), new_rate=str(payload.daily_rate), rate_type=rate_type,
     )
     await db.commit()
+    when = "from today" if rate_type == "monthly" else "from the next trip. A trip that's already running keeps its rate"
     return success_with_data(
         "Rate Updated",
-        f"{vehicle.plate_number} now earns {payload.daily_rate:,.2f} a day from the next trip. "
-        "A trip that's already running keeps its rate.",
+        f"{vehicle.plate_number} now earns {rate_text(new[0], rate_type)} {when}.",
         {"vehicle": vehicle_out(replacement, vehicle).model_dump(mode="json")},
     )
 

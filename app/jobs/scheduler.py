@@ -175,6 +175,19 @@ def start_scheduler():
     except Exception as e:
         logger.error(f"❌ Could not import run_record_partner_earnings: {e}", exc_info=True)
 
+    # ✅ PARTNER LEASES: hourly, reminds both sides 30 and 7 days before a lease's
+    # last day and ends partnerships whose lease is over (never mid-trip).
+    try:
+        from app.partners.leases import run_partner_leases
+        jobs_to_register.append((
+            run_partner_leases,
+            IntervalTrigger(hours=1),
+            "partner_leases",
+            "Partner lease reminders and endings (hourly)",
+        ))
+    except Exception as e:
+        logger.error(f"❌ Could not import run_partner_leases: {e}", exc_info=True)
+
     # 3. Register each job independently
     for func, trigger, job_id, name in jobs_to_register:
         _register_job(func, trigger, job_id, name)

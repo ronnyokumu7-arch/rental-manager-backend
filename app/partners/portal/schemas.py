@@ -23,6 +23,7 @@ class PortalAgreementOut(BaseModel):
     starts_on: date
     ended_on: Optional[date]
     payout_day: Optional[int]
+    lease_ends_on: Optional[date] = None  # None = open-ended
 
 
 class PortalSummaryOut(BaseModel):
@@ -50,7 +51,10 @@ class PortalCarOut(BaseModel):
     daily_rate: Decimal  # what the partner earns per day, never the client price
     with_partner_since: datetime
     waiting_for_contract: bool = False  # earns once the partnership contract (or an add-on) is signed
+    rate_type: str = "daily"  # daily_rate is per month when "monthly"
+    personal_rate: Optional[Decimal] = None  # monthly: what a personal-use day costs you
     proposed_daily_rate: Optional[Decimal] = None  # a new rate in an add-on waiting for signatures
+    proposed_rate_type: Optional[str] = None
     current_trip: Optional[PortalRunningTripOut]
     earned_this_cycle: Decimal
     earned_total: Decimal
@@ -119,7 +123,10 @@ class PortalCarDetailOut(BaseModel):
     daily_rate: Decimal  # what the partner earns per day
     with_partner_since: datetime
     waiting_for_contract: bool = False
+    rate_type: str = "daily"
+    personal_rate: Optional[Decimal] = None
     proposed_daily_rate: Optional[Decimal] = None
+    proposed_rate_type: Optional[str] = None
     current_mileage: int
     next_service_km: Optional[int]
     service_status: ServiceStatus
@@ -173,3 +180,5 @@ class PortalTimeOffOut(BaseModel):
     agency_note: Optional[str]
     decided_at: Optional[datetime]
     created_at: datetime
+    # Personal use of a monthly-rate car: what these days cost (taken from your pay).
+    cost: Optional[Decimal] = None

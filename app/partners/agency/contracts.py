@@ -39,6 +39,7 @@ from app.partners.agency.lookups import (
 )
 from app.partners.contract_pdf import contract_pdf
 from app.partners.contract_terms import build_terms, terms_hash
+from app.partners.leases import check_months, lease_last_day, renewal_first_day
 from app.partners.contracts import (
     ContractOut,
     SignIn,
@@ -78,6 +79,13 @@ router = APIRouter(prefix="/partners")
 class SendIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     starts_on: Optional[date] = None
+    # Contracts: required (1-12). Add-ons: set it to renew the lease.
+    lease_months: Optional[int] = Field(default=None, ge=1, le=12)
+
+
+class AddendumIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    lease_months: Optional[int] = Field(default=None, ge=1, le=12)  # renew the lease
 
 
 class CancelIn(BaseModel):
@@ -107,8 +115,11 @@ async def _email(partner: Partner, agency: str, kind: str) -> None:
         logger.exception("Partner contract email failed")
 
 
-async def _frozen_terms(db: AsyncSession, user: User, partner: Partner, starts_on: Optional[date]) -> tuple[dict, date]:
-    """The terms to send, and the start date they carry."""
+async def _frozen_terms(
+    db: AsyncSession, user: User, partner: Partner, starts_on: Optional[date], lease_months: Optional[int]
+) -> tuple[dict, date, date]:
+    """The terms to send, the start date they carry, and the lease's last day."""
+    months = check_months(lease_months)
     agreement = await current_agreement(db, user.tenant_id, partner.id)
     if is_live(agreement):
         start, payout_day = agreement.starts_on, agreement.payout_day  # an existing partnership signs its contract
@@ -121,12 +132,16 @@ async def _frozen_terms(db: AsyncSession, user: User, partner: Partner, starts_o
             )
         check_start_date(starts_on, local_today(utcnow()), agreement)
         start, payout_day = starts_on, None
+    # A running partnership's lease counts from today; a new one's from its start date.
+    lease_from = local_today(utcnow()) if is_live(agreement) else start
+    ends_on = lease_last_day(lease_from, months)
     # Every car the partner has now, including cars waiting for this contract.
     assignments = await open_assignments(db, user.tenant_id, partner.id)
     terms = await build_terms(
-        db, tenant_id=user.tenant_id, partner=partner, starts_on=start, payout_day=payout_day, assignments=assignments
+        db, tenant_id=user.tenant_id, partner=partner, starts_on=start, payout_day=payout_day,
+        assignments=assignments, lease_months=months, ends_on=ends_on,
     )
-    return terms, start
+    return terms, start, ends_on
 
 
 async def _check_no_signed_contract(db: AsyncSession, user: User, partner_id: int) -> None:
@@ -139,8 +154,10 @@ async def _check_no_signed_contract(db: AsyncSession, user: User, partner_id: in
         )
 
 
-async def _addendum_terms(db: AsyncSession, user: User, partner: Partner) -> tuple[dict, PartnerContract]:
-    """The add-on to send now, and the signed contract it changes."""
+async def _addendum_terms(
+    db: AsyncSession, user: User, partner: Partner, lease_months: Optional[int] = None
+) -> tuple[dict, PartnerContract]:
+    """The add-on to send now (with a lease renewal if ``lease_months``), and the signed contract it changes."""
     parent = await signed_contract(db, user.tenant_id, partner.id)
     if parent is None:
         raise BadRequestError(
@@ -148,15 +165,34 @@ async def _addendum_terms(db: AsyncSession, user: User, partner: Partner) -> tup
             message="Add-ons change a signed contract. Send this partner their contract first.",
         )
     new_cars, rate_changes = await pending_changes(db, user.tenant_id, partner.id)
+    renewal = None
+    if lease_months is not None:
+        agreement = await live_agreement(db, user.tenant_id, partner.id)
+        first = renewal_first_day(agreement, local_today(utcnow()))
+        renewal = {
+            "lease_months": check_months(lease_months),
+            "old_ends_on": agreement.lease_ends_on.isoformat() if agreement.lease_ends_on else None,
+            "starts_on": first.isoformat(),
+            "ends_on": lease_last_day(first, lease_months).isoformat(),
+        }
     terms = await build_addendum_terms(
-        db, tenant_id=user.tenant_id, partner=partner, parent=parent, new_cars=new_cars, rate_changes=rate_changes
+        db, tenant_id=user.tenant_id, partner=partner, parent=parent, new_cars=new_cars, rate_changes=rate_changes,
+        renewal=renewal,
     )
     return terms, parent
 
 
+def _lease_fields(terms: dict) -> tuple[Optional[int], Optional[date]]:
+    """(lease_months, ends_on) a contract or renewal add-on carries, from its frozen terms."""
+    lease = terms.get("renewal") if terms.get("kind") == "addendum" else terms
+    if not lease or not lease.get("lease_months"):
+        return None, None
+    return lease["lease_months"], date.fromisoformat(lease["ends_on"])
+
+
 async def _link_waiting_cars(db: AsyncSession, user: User, partner_id: int, agreement_id: int) -> None:
-    """Cars waiting for this contract join the partnership. They earn from their
-    next trip only: nothing from before the signature moves over."""
+    """Cars waiting for this contract join the partnership. Daily cars earn from their
+    next trip, monthly cars from today: nothing from before the signature moves over."""
     await db.execute(
         update(PartnerVehicleAssignment)
         .where(
@@ -165,9 +201,16 @@ async def _link_waiting_cars(db: AsyncSession, user: User, partner_id: int, agre
             PartnerVehicleAssignment.agreement_id.is_(None),
             PartnerVehicleAssignment.unassigned_at.is_(None),
         )
-        .values(agreement_id=agreement_id)
+        .values(agreement_id=agreement_id, earns_from=local_today(utcnow()))
         .execution_options(synchronize_session=False)
     )
+
+
+def _set_lease(agreement: PartnerAgreement, ends_on: Optional[date]) -> None:
+    """A signed contract or renewal sets the lease's last day; reminders start over."""
+    if ends_on is not None:
+        agreement.lease_ends_on = ends_on
+        agreement.lease_reminded = None
 
 
 def _check_partner_reachable(partner: Partner) -> None:
@@ -188,13 +231,14 @@ async def read_contracts(partner_id: int, user: User = Depends(require_partner_a
 async def preview_contract(
     partner_id: int,
     starts_on: Optional[date] = Query(default=None),
+    lease_months: Optional[int] = Query(default=None),
     user: User = Depends(require_partner_admin),
     db: AsyncSession = Depends(get_db),
 ):
     partner = await get_partner(db, user.tenant_id, partner_id)
     await _check_no_signed_contract(db, user, partner_id)
-    terms, start = await _frozen_terms(db, user, partner, starts_on)
-    return {"starts_on": start.isoformat(), "terms": terms}
+    terms, start, ends_on = await _frozen_terms(db, user, partner, starts_on, lease_months)
+    return {"starts_on": start.isoformat(), "ends_on": ends_on.isoformat(), "terms": terms}
 
 
 @router.post("/{partner_id}/contracts", status_code=status.HTTP_201_CREATED)
@@ -211,10 +255,11 @@ async def send_contract(
     if await open_contract(db, user.tenant_id, partner_id):
         raise ConflictError(title="A contract is already open", message="Finish or cancel the open contract first.")
     await _check_no_signed_contract(db, user, partner_id)
-    terms, start = await _frozen_terms(db, user, partner, payload.starts_on)
+    terms, start, ends_on = await _frozen_terms(db, user, partner, payload.starts_on, payload.lease_months)
     now = utcnow()
     contract = PartnerContract(
         tenant_id=user.tenant_id, partner_id=partner.id, method="digital", status="sent", starts_on=start,
+        lease_months=terms["lease_months"], ends_on=ends_on,
         terms=terms, terms_hash=terms_hash(terms), sent_at=now, sent_by=user.id, created_by=user.id,
     )
     db.add(contract)
@@ -254,12 +299,16 @@ async def resend_contract(
     if contract.status not in ("sent", "changes_requested"):
         raise BadRequestError(title="Can't send this again", message=f"Only a {name} the partner hasn't signed can be sent again.")
     if contract.kind == "addendum":
-        terms, parent = await _addendum_terms(db, user, partner)
+        renew = payload.lease_months if "lease_months" in payload.model_fields_set else contract.lease_months
+        terms, parent = await _addendum_terms(db, user, partner, renew)
         if parent.id != contract.parent_id:
             raise ConflictError(title="Contract changed", message="Cancel this add-on and send a new one.")
         start = date.fromisoformat(terms["starts_on"])
     else:
-        terms, start = await _frozen_terms(db, user, partner, payload.starts_on or contract.starts_on)
+        terms, start, _ = await _frozen_terms(
+            db, user, partner, payload.starts_on or contract.starts_on, payload.lease_months or contract.lease_months
+        )
+    contract.lease_months, contract.ends_on = _lease_fields(terms)
     previous_note = contract.partner_note
     contract.terms, contract.terms_hash, contract.starts_on = terms, terms_hash(terms), start
     contract.status, contract.sent_at, contract.sent_by = "sent", utcnow(), user.id
@@ -332,6 +381,7 @@ async def countersign_contract(
     agreement = await _start_partnership(db, user, partner, contract.starts_on)
     # The contract listed every car the partner has, waiting ones included.
     await _link_waiting_cars(db, user, partner.id, agreement.id)
+    _set_lease(agreement, contract.ends_on)
     contract.agency_signature_url = await store_signature(signature, user.tenant_id, f"partner_contract_{contract.id}_agency")
     contract.agency_signer_name = signer_name(user.full_name)
     contract.agency_signed_at = utcnow()
@@ -417,9 +467,11 @@ async def upload_paper_contract(
     partner_id: int,
     file: UploadFile = File(...),
     starts_on: Optional[date] = Form(default=None),
+    lease_months: Optional[int] = Form(default=None),
     user: User = Depends(require_partner_admin),
     db: AsyncSession = Depends(get_db),
 ):
+    months = check_months(lease_months)
     partner = await get_partner(db, user.tenant_id, partner_id, for_update=True)
     if await open_contract(db, user.tenant_id, partner_id):
         raise ConflictError(
@@ -438,9 +490,12 @@ async def upload_paper_contract(
     was_live = is_live(existing)
     agreement = await _start_partnership(db, user, partner, starts_on or existing.starts_on)
     await _link_waiting_cars(db, user, partner.id, agreement.id)
+    ends_on = lease_last_day(local_today(utcnow()) if was_live else agreement.starts_on, months)
+    _set_lease(agreement, ends_on)
     contract = PartnerContract(
         tenant_id=user.tenant_id, partner_id=partner.id, method="paper", status="signed",
-        starts_on=agreement.starts_on, document_url=document_url, agreement_id=agreement.id, created_by=user.id,
+        starts_on=agreement.starts_on, lease_months=months, ends_on=ends_on,
+        document_url=document_url, agreement_id=agreement.id, created_by=user.id,
     )
     db.add(contract)
     await db.flush()
@@ -459,10 +514,16 @@ async def upload_paper_contract(
 
 
 @router.get("/{partner_id}/addendums/preview")
-async def preview_addendum(partner_id: int, user: User = Depends(require_partner_admin), db: AsyncSession = Depends(get_db)):
-    """The add-on that would be sent now: new cars and rate changes waiting for the partner's signature."""
+async def preview_addendum(
+    partner_id: int,
+    lease_months: Optional[int] = Query(default=None),
+    user: User = Depends(require_partner_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """The add-on that would be sent now: new cars and rate changes waiting for the
+    partner's signature, and a lease renewal when ``lease_months`` is given."""
     partner = await get_partner(db, user.tenant_id, partner_id)
-    terms, _ = await _addendum_terms(db, user, partner)
+    terms, _ = await _addendum_terms(db, user, partner, lease_months)
     return {"starts_on": terms["starts_on"], "terms": terms}
 
 
@@ -483,16 +544,19 @@ async def _check_addendum_can_start(db: AsyncSession, user: User, partner_id: in
 async def send_addendum(
     request: Request,
     partner_id: int,
+    payload: Optional[AddendumIn] = None,
     user: User = Depends(require_partner_admin),
     db: AsyncSession = Depends(get_db),
 ):
     partner = await get_partner(db, user.tenant_id, partner_id, for_update=True)
     _check_partner_reachable(partner)
     await _check_addendum_can_start(db, user, partner_id)
-    terms, parent = await _addendum_terms(db, user, partner)
+    terms, parent = await _addendum_terms(db, user, partner, payload.lease_months if payload else None)
+    lease_months, ends_on = _lease_fields(terms)
     now = utcnow()
     contract = PartnerContract(
         tenant_id=user.tenant_id, partner_id=partner.id, kind="addendum", parent_id=parent.id,
+        lease_months=lease_months, ends_on=ends_on,
         method="digital", status="sent", starts_on=date.fromisoformat(terms["starts_on"]),
         terms=terms, terms_hash=terms_hash(terms), sent_at=now, sent_by=user.id, created_by=user.id,
     )
@@ -522,16 +586,20 @@ async def upload_paper_addendum(
     request: Request,
     partner_id: int,
     file: UploadFile = File(...),
+    lease_months: Optional[int] = Form(default=None),
     user: User = Depends(require_partner_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    """A paper add-on both sides signed by hand. Records exactly the changes waiting now, and applies them."""
+    """A paper add-on both sides signed by hand. Records exactly the changes waiting now
+    (and a lease renewal if ``lease_months``), and applies them."""
     partner = await get_partner(db, user.tenant_id, partner_id, for_update=True)
     agreement = await _check_addendum_can_start(db, user, partner_id)
-    terms, parent = await _addendum_terms(db, user, partner)
+    terms, parent = await _addendum_terms(db, user, partner, lease_months)
+    renew_months, ends_on = _lease_fields(terms)
     document_url = await store_document(file, user.tenant_id)
     contract = PartnerContract(
         tenant_id=user.tenant_id, partner_id=partner.id, kind="addendum", parent_id=parent.id,
+        lease_months=renew_months, ends_on=ends_on,
         method="paper", status="signed", starts_on=date.fromisoformat(terms["starts_on"]),
         terms=terms, terms_hash=terms_hash(terms), document_url=document_url,
         agreement_id=agreement.id, created_by=user.id,

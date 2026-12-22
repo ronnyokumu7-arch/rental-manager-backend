@@ -5,7 +5,8 @@ Once a partner has a signed contract, money terms never change silently:
 - a new daily rate is stored as ``proposed_daily_rate`` while the car keeps
   earning at its current rate,
 until the partner signs an add-on listing them (or the agency uploads a signed
-paper copy). The add-on is sent, signed and countersigned like a contract.
+paper copy). An add-on can also renew the lease for 1 to 12 more months. It is
+sent, signed and countersigned like a contract.
 
 Taking a car back needs no signature (the contract's notice rules apply); it
 creates a ``notice`` the partner can read and download.
@@ -20,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import BadRequestError
 from app.models.vehicles import Vehicle
 from app.partners.earnings import PLATFORM_TZ
-from app.partners.contract_terms import TERMS_VERSION, money_text, parties, terms_hash
+from app.partners.contract_terms import TERMS_VERSION, car_rate_terms, money_text, parties, terms_hash
 from app.partners.contracts import reference
 from app.partners.models import Partner, PartnerAgreement, PartnerContract, PartnerVehicleAssignment
 from app.partners.portal.wording import car_name
@@ -46,16 +47,19 @@ async def pending_changes(db: AsyncSession, tenant_id: int, partner_id: int) -> 
         )
     ).all()
     new_cars = [(a, v) for a, v in rows if a.agreement_id is None]
+    # (proposed_rate_type is always set together with proposed_daily_rate)
     rate_changes = [(a, v) for a, v in rows if a.agreement_id is not None and a.proposed_daily_rate is not None]
     return new_cars, rate_changes
 
 
-def _changes_text(parent_ref: str, new_cars: list, rate_changes: list) -> list[dict]:
+def _changes_text(parent_ref: str, new_cars: list, rate_changes: list, renewal: Optional[dict] = None) -> list[dict]:
     parts = []
+    if renewal:
+        parts.append(f"the lease is renewed to {date.fromisoformat(renewal['ends_on']):%d %b %Y}")
     if new_cars:
         parts.append(f"{len(new_cars)} {'car joins' if len(new_cars) == 1 else 'cars join'} the partnership")
     if rate_changes:
-        parts.append(f"{len(rate_changes)} {'car gets' if len(rate_changes) == 1 else 'cars get'} a new daily rate")
+        parts.append(f"{len(rate_changes)} {'car gets' if len(rate_changes) == 1 else 'cars get'} a new rate")
     return [
         {
             "title": "What this add-on changes",
@@ -64,9 +68,9 @@ def _changes_text(parent_ref: str, new_cars: list, rate_changes: list) -> list[d
         {
             "title": "When it takes effect",
             "content": (
-                "The changes start once both sides have signed this add-on. A new car earns from its first trip "
-                "after that. A new rate applies to trips that start after that; a trip already running keeps "
-                "its rate."
+                "The changes start once both sides have signed this add-on. A new car on a daily rate earns from "
+                "its first trip after that; one on a monthly rate earns from that day. A new rate applies to trips "
+                "that start after that; a trip already running keeps its rate. A renewed lease runs to its new end date."
             ),
         },
         {
@@ -77,13 +81,14 @@ def _changes_text(parent_ref: str, new_cars: list, rate_changes: list) -> list[d
 
 
 async def build_addendum_terms(
-    db: AsyncSession, *, tenant_id: int, partner: Partner, parent: PartnerContract, new_cars: list, rate_changes: list
+    db: AsyncSession, *, tenant_id: int, partner: Partner, parent: PartnerContract, new_cars: list, rate_changes: list,
+    renewal: Optional[dict] = None,
 ) -> dict:
     """The add-on as both sides read and sign it. Holds the partner's rates only, never the client price."""
-    if not new_cars and not rate_changes:
+    if not new_cars and not rate_changes and not renewal:
         raise BadRequestError(
             title="Nothing to add",
-            message="There are no new cars or rate changes waiting for this partner.",
+            message="There are no new cars or rate changes waiting for this partner. Renew the lease, or change a car first.",
         )
     parent_ref = reference(parent)
     return {
@@ -93,34 +98,44 @@ async def build_addendum_terms(
         "parent_reference": parent_ref,
         **await parties(db, tenant_id, partner),
         "starts_on": _today().isoformat(),
+        "renewal": renewal,
         "cars": [
             {
                 "assignment_id": a.id,
                 "plate": v.plate_number,
                 "name": car_name(v.make, v.model, v.year),
-                "daily_rate": money_text(a.daily_rate),
+                **car_rate_terms(a),
             }
             for a, v in new_cars
         ],
-        "rate_changes": [
-            {
-                "assignment_id": a.id,
-                "plate": v.plate_number,
-                "name": car_name(v.make, v.model, v.year),
-                "old_rate": money_text(a.daily_rate),
-                "new_rate": money_text(a.proposed_daily_rate),
-            }
-            for a, v in rate_changes
-        ],
-        "clauses": _changes_text(parent_ref, new_cars, rate_changes),
+        "rate_changes": [_rate_change(a, v) for a, v in rate_changes],
+        "clauses": _changes_text(parent_ref, new_cars, rate_changes, renewal),
+    }
+
+
+def _rate_change(a: PartnerVehicleAssignment, v: Vehicle) -> dict:
+    old, new = car_rate_terms(a), car_rate_terms(a, proposed=True)
+    return {
+        "assignment_id": a.id,
+        "plate": v.plate_number,
+        "name": car_name(v.make, v.model, v.year),
+        "old_rate": old["daily_rate"],
+        "old_rate_type": old["rate_type"],
+        "old_personal_rate": old["personal_rate"],
+        "new_rate": new["daily_rate"],
+        "new_rate_type": new["rate_type"],
+        "new_personal_rate": new["personal_rate"],
+        # What the agency actually set (None = monthly / 30), so signing applies exactly it.
+        "new_personal_price_set": money_text(a.proposed_personal_rate) if a.proposed_personal_rate else None,
     }
 
 
 async def replace_rate(
     db: AsyncSession, current: PartnerVehicleAssignment, new_rate: Decimal, user_id: int,
-    agreement_id: Optional[int],
+    agreement_id: Optional[int], rate_type: str = "daily", personal_rate: Optional[Decimal] = None,
 ) -> PartnerVehicleAssignment:
-    """Close the car's current assignment and open one at ``new_rate``. Running trips keep their frozen rate."""
+    """Close the car's current assignment and open one at ``new_rate``. Running trips keep their frozen rate.
+    A monthly car's days before today stay with the old row; from today they earn at the new one."""
     now = utcnow()
     current.unassigned_at = now
     current.unassigned_by = user_id
@@ -131,6 +146,9 @@ async def replace_rate(
         vehicle_id=current.vehicle_id,
         agreement_id=agreement_id,
         daily_rate=new_rate,
+        rate_type=rate_type,
+        personal_rate=personal_rate if rate_type == "monthly" else None,
+        earns_from=_today() if agreement_id else None,
         assigned_at=now,
         created_by=user_id,
     )
@@ -146,14 +164,23 @@ async def apply_addendum(db: AsyncSession, contract: PartnerContract, agreement:
         a = await _open_assignment(db, contract, car["assignment_id"])
         if a is not None and a.agreement_id is None:
             a.agreement_id = agreement.id
+            a.earns_from = _today()
     for change in terms.get("rate_changes", []):
         a = await _open_assignment(db, contract, change["assignment_id"])
         if a is None:
             continue
         new_rate = Decimal(change["new_rate"])
-        a.proposed_daily_rate = None
-        if a.daily_rate != new_rate:
-            await replace_rate(db, a, new_rate, user_id, a.agreement_id or agreement.id)
+        new_type = change.get("new_rate_type") or "daily"
+        set_price = change.get("new_personal_price_set")
+        new_personal = Decimal(set_price) if set_price else None
+        a.proposed_daily_rate = a.proposed_rate_type = a.proposed_personal_rate = None
+        await db.flush()  # a proposal is all-or-nothing in the database
+        if (a.daily_rate, a.rate_type, a.personal_rate) != (new_rate, new_type, new_personal):
+            await replace_rate(db, a, new_rate, user_id, a.agreement_id or agreement.id, new_type, new_personal)
+    renewal = terms.get("renewal")
+    if renewal:
+        agreement.lease_ends_on = date.fromisoformat(renewal["ends_on"])
+        agreement.lease_reminded = None
     await db.flush()
 
 
