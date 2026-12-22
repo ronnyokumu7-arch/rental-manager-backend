@@ -10,6 +10,7 @@ from app.models.password_reset import PasswordResetToken
 from app.models.payments import Payment
 from app.models.platform_settings import PlatformSettings
 from app.models.refresh_tokens import RefreshToken
+from app.models.user_device import UserDevice
 from app.models.subscriptions import Subscription
 from app.models.tenant_policies import TenantPolicy
 from app.models.tenant_profile import TenantProfile
@@ -58,6 +59,7 @@ __all__ = [
     "Payment",
     "PlatformSettings",
     "RefreshToken",
+    "UserDevice",
     "Subscription",
     "TenantPolicy",
     "TenantProfile",

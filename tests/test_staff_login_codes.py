@@ -40,9 +40,9 @@ def test_unticked_session_never_grows_past_twelve_hours():
     assert staff._renewed_expiry(renewed, NOW + timedelta(hours=1)) == signed_in + staff.SHORT_SESSION
 
 
-def test_remembered_session_slides_thirty_days():
-    record = _record(NOW - timedelta(days=10), NOW - timedelta(days=10) + staff.REMEMBERED_SESSION)
-    assert staff._renewed_expiry(record, NOW) == NOW + staff.REMEMBERED_SESSION
+def test_remembered_session_slides_seven_days():
+    record = _record(NOW - timedelta(days=3), NOW - timedelta(days=3) + staff.REMEMBERED_SESSION)
+    assert staff._renewed_expiry(record, NOW) == NOW + timedelta(days=7)
 
 
 def test_sessions_from_before_this_change_keep_their_seven_days():
@@ -52,7 +52,7 @@ def test_sessions_from_before_this_change_keep_their_seven_days():
 
 def test_new_session_lengths():
     assert staff._session_expiry(False, NOW) == NOW + timedelta(hours=12)
-    assert staff._session_expiry(True, NOW) == NOW + timedelta(days=30)
+    assert staff._session_expiry(True, NOW) == NOW + timedelta(days=7)
 
 
 def test_password_stamp_changes_with_the_password():
@@ -121,3 +121,46 @@ def test_verify_route_is_mounted():
     from app.main import app
 
     assert "/api/v1/auth/verify-code" in app.openapi()["paths"]
+
+
+@pytest.mark.parametrize(
+    "ua,label",
+    [
+        ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36", "Chrome on Windows"),
+        ("Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36 Chrome/120.0 Safari/537.36 Edg/120.0", "Edge on Windows"),
+        ("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile Safari/604.1", "Safari on iPhone"),
+        ("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 CriOS/120.0 Mobile Safari/604.1", "Chrome on iPhone"),
+        ("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36", "Chrome on Android"),
+        ("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0; rv:121.0) Gecko/20100101 Firefox/121.0", "Firefox on Mac"),
+        (None, "Browser"),
+        ("curl/8.0", "Browser"),
+    ],
+)
+def test_device_names_people_recognise(ua, label):
+    from app.services.user_devices import device_label
+
+    assert device_label(ua) == label
+
+
+def test_device_account_stamp_follows_email_and_password():
+    from app.services.user_devices import account_stamp
+
+    a = SimpleNamespace(email="a@example.com", password_hash="h1")
+    assert account_stamp(a) == account_stamp(SimpleNamespace(email="A@Example.com", password_hash="h1"))
+    assert account_stamp(a) != account_stamp(SimpleNamespace(email="b@example.com", password_hash="h1"))
+    assert account_stamp(a) != account_stamp(SimpleNamespace(email="a@example.com", password_hash="h2"))
+
+
+def test_devices_drop_after_seven_idle_days():
+    from app.services.user_devices import DEVICE_IDLE_LIMIT, MAX_REMEMBERED_DEVICES
+
+    assert DEVICE_IDLE_LIMIT == timedelta(days=7)
+    assert MAX_REMEMBERED_DEVICES == 5
+
+
+def test_device_routes_are_mounted():
+    from app.main import app
+
+    paths = app.openapi()["paths"]
+    for path in ("/api/v1/auth/devices", "/api/v1/auth/devices/{device_id}", "/api/v1/auth/devices/users/{user_id}"):
+        assert path in paths, path

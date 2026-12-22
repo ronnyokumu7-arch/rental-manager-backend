@@ -6,7 +6,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional, Union
 
-from fastapi import APIRouter, Depends, Request, Response, Body, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Request, Response, Body, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,7 +24,16 @@ from app.core.security import (
 from app.db.database import get_db, set_rls_context
 from app.models.refresh_tokens import RefreshToken
 from app.models.users import User, UserRole
-from app.schemas.auth import LoginCodeChallengeOut, LoginRequest, TokenOut, VerifyLoginCodeRequest
+from app.models.user_device import UserDevice
+from app.schemas.auth import (
+    DeviceLimitOut,
+    DeviceOut,
+    LoginCodeChallengeOut,
+    LoginRequest,
+    TokenOut,
+    VerifyLoginCodeRequest,
+)
+from app.services import user_devices
 from app.core.errors import (
     AuthenticationError,
     AuthorizationError,
@@ -34,7 +43,7 @@ from app.core.errors import (
     ValidationFailedError,
 )
 from app.partners.security import LockoutState, after_failed_login, is_locked
-from app.services._email.auth import send_login_code_email
+from app.services._email.auth import send_login_code_email, send_new_device_email
 from ._helpers import generate_refresh_token
 
 router = APIRouter()
@@ -48,9 +57,10 @@ REFRESH_COOKIE_NAME = "rm_refresh_token"
 # instead of 401-ing. Kills the "two parallel 401s = silent logout" death spiral.
 ROTATION_GRACE_SECONDS = 60
 
-# "Remember me" ticked: 30 days, renewed each time the app is used.
+# "Remember me" ticked: 7 days, renewed each time the app is used, so it only
+# ends after 7 days without use (the device drops off at the same point).
 # Not ticked: 12 hours from signing in, never extended.
-REMEMBERED_SESSION = timedelta(days=30)
+REMEMBERED_SESSION = timedelta(days=7)
 SHORT_SESSION = timedelta(hours=12)
 
 STAFF_CODES = LoginCodes("staff")
@@ -76,6 +86,7 @@ def _session_expiry(remember: bool, now: datetime) -> datetime:
 
 def _renewed_expiry(record: RefreshToken, now: datetime) -> datetime:
     """A remembered session slides forward on use; a 12-hour one keeps its end time."""
+    # Sessions from before Remember me existed (7 days) slide the same way.
     if record.created_at is None:
         return now + timedelta(days=settings.refresh_token_expire_days)
     lifetime = _as_utc(record.expires_at) - _as_utc(record.created_at)
@@ -121,6 +132,7 @@ async def _start_session(
     user: User,
     remember: bool,
     now: datetime,
+    device: Optional[UserDevice] = None,
     device_token: Optional[str] = None,
 ) -> TokenOut:
     """Full sign-in: clears the lockout count, records the sign-in, issues tokens."""
@@ -140,6 +152,7 @@ async def _start_session(
         user_agent=request.headers.get("User-Agent", "Unknown")[:500],
         ip_address=request.client.host if request.client else None,
         expires_at=expires_at,
+        device_id=device.id if device is not None else None,
     )
     await db.commit()
     # The commit expired the changed row; read it back (the RLS identity is
@@ -261,8 +274,10 @@ async def login(
     await _user_context(db, user)
 
     # Checked before any rehash below, which changes the stored hash once.
-    remembered = credentials.remember and STAFF_CODES.device_is_remembered(
-        credentials.device_token, user.id, user.email, _password_stamp(user)
+    device = (
+        await user_devices.find_active(db, user, credentials.device_token, now)
+        if credentials.remember
+        else None
     )
 
     # ✅ TRANSPARENT UPGRADE: legacy plaintext OR cost-12 hashes are rehashed
@@ -270,7 +285,7 @@ async def login(
     if password_needs_rehash(user.password_hash):
         user.password_hash = await asyncio.to_thread(get_password_hash, password)
 
-    if not remembered:
+    if device is None:
         # Second step: a code to the user's inbox. The wrong-attempt count is
         # NOT reset here, or someone with the password could keep guessing codes.
         code = new_code()
@@ -291,7 +306,8 @@ async def login(
             expires_in_minutes=minutes,
         )
 
-    out = await _start_session(request, response, db, user, remember=True, now=now)
+    user_devices.touch(device, user, request.client.host if request.client else None, now)
+    out = await _start_session(request, response, db, user, remember=True, now=now, device=device)
     logger.info(
         "login_succeeded request_id=%s user_id=%s tenant_id=%s remembered_device=true duration_ms=%.1f",
         request_id,
@@ -302,12 +318,13 @@ async def login(
     return out
 
 
-@router.post("/verify-code", response_model=TokenOut)
+@router.post("/verify-code", response_model=Union[TokenOut, DeviceLimitOut])
 @limiter.limit(lambda: f"{settings.login_rate_limit}/{settings.login_rate_window}second")
 async def verify_login_code(
     request: Request,
     response: Response,
     payload: VerifyLoginCodeRequest,
+    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
 ):
     """Second sign-in step: the code from the email. Wrong codes count toward the lockout."""
@@ -345,10 +362,36 @@ async def verify_login_code(
     if user.is_suspended:
         raise AuthorizationError(title="Account Suspended", message="Your account is suspended. Contact your administrator for help.")
 
-    device_token = (
-        STAFF_CODES.issue_device_token(user.id, user.email, _password_stamp(user), now) if payload.remember else None
-    )
-    out = await _start_session(request, response, db, user, payload.remember, now, device_token)
+    device: Optional[UserDevice] = None
+    device_token: Optional[str] = None
+    if payload.remember:
+        ip = request.client.host if request.client else None
+        active = await user_devices.list_active(db, user, now)
+        if payload.replace_device_id is not None:
+            gone = next((d for d in active if d.id == payload.replace_device_id), None)
+            if gone is not None:
+                await user_devices.remove(db, gone, user.id, now)
+                active = [d for d in active if d.id != gone.id]
+        if len(active) >= user_devices.MAX_REMEMBERED_DEVICES:
+            # Nothing is used up: the same code works again once a device is chosen.
+            limit = DeviceLimitOut(
+                max_devices=user_devices.MAX_REMEMBERED_DEVICES,
+                devices=[DeviceOut.model_validate(d) for d in active],
+            )
+            await db.rollback()
+            return limit
+        device, device_token = await user_devices.remember(
+            db, user, request.headers.get("User-Agent"), ip, now
+        )
+        background_tasks.add_task(
+            send_new_device_email,
+            user.email,
+            user.full_name,
+            device.label,
+            now.strftime("%d %b %Y, %H:%M UTC"),
+            ip,
+        )
+    out = await _start_session(request, response, db, user, payload.remember, now, device, device_token)
     logger.info(
         "login_succeeded user_id=%s tenant_id=%s remembered=%s", user.id, user.tenant_id, payload.remember
     )
@@ -430,6 +473,23 @@ async def refresh_token(
         is_super_admin=user.role == UserRole.super_admin,
     )
 
+    # A session started on a remembered device ends when that device is removed.
+    device: Optional[UserDevice] = None
+    if chosen.device_id is not None:
+        device = await db.get(UserDevice, chosen.device_id)
+        if (
+            device is None
+            or device.removed_at is not None
+            or _as_utc(device.last_used_at) <= now - user_devices.DEVICE_IDLE_LIMIT
+        ):
+            chosen.revoked = True
+            chosen.revoked_at = now
+            await db.commit()
+            response.delete_cookie(REFRESH_COOKIE_NAME, path="/")
+            raise AuthenticationError(message="This device was signed out. Please log in again.")
+        device.last_used_at = now
+        device.last_ip = request.client.host if request.client else device.last_ip
+
     # ROTATION: revoke the consumed token (idempotent if already revoked via grace)
     if not chosen.revoked:
         chosen.revoked = True
@@ -442,7 +502,7 @@ async def refresh_token(
         subject=str(user.id),
         claims={"tenant_id": user.tenant_id, "role": user.role}
     )
-    # Keep the choice made at sign-in: 30 days slides on, 12 hours does not.
+    # Keep the choice made at sign-in: a remembered session slides on, 12 hours does not.
     new_expires = _renewed_expiry(chosen, now)
     new_refresh = await generate_refresh_token(
         user_id=user.id,
@@ -451,6 +511,7 @@ async def refresh_token(
         user_agent=user_agent,
         ip_address=ip_address,
         expires_at=new_expires,
+        device_id=chosen.device_id,
     )
 
     await db.commit()

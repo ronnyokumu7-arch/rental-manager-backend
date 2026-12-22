@@ -19,6 +19,9 @@ class RefreshToken(Base, AuditMixin):
     tenant_id = Column(Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True, index=True)
     
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    # The remembered device this session was started on (NULL: not remembered).
+    # Removing the device ends its sessions.
+    device_id = Column(Integer, ForeignKey("user_devices.id", ondelete="SET NULL"), nullable=True, index=True)
     
     # The hashed version of the opaque token (never store plain text)
     token_hash = Column(String(255), unique=True, index=True, nullable=False)

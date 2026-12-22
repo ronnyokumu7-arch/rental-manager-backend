@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Optional
+from typing import List, Optional
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
@@ -24,7 +24,8 @@ class LoginRequest(BaseModel):
         description="User password (8-128 characters)"
     )
 
-    # "Remember me": stay signed in 30 days on this device and skip the code.
+    # "Remember me": stay signed in on this device and skip the code, for as
+    # long as it is used at least once every 7 days.
     # Unticked: the session ends 12 hours after signing in, whatever happens.
     remember: bool = False
     # From an earlier "Remember me" on this device; skips the emailed code.
@@ -43,8 +44,29 @@ class TokenOut(BaseModel):
     refresh_token: str
     token_type: str = "bearer"
     user: UserOut
-    # Only after "Remember me": lets this device skip the sign-in code for 30 days.
+    # Only after "Remember me": this device skips the sign-in code while used at least weekly.
     device_token: Optional[str] = None
+
+
+class DeviceOut(BaseModel):
+    """A remembered device, as its owner (or their agency admin) sees it."""
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    label: str
+    created_at: datetime
+    last_used_at: datetime
+    last_ip: Optional[str] = None
+    is_current: bool = False
+
+
+class DeviceLimitOut(BaseModel):
+    """The code was right, but this person already has the most remembered devices.
+    Nothing was used up: send the same code again with replace_device_id, or
+    with remember=false to sign in without remembering this device."""
+    device_limit: bool = True
+    max_devices: int
+    devices: List[DeviceOut]
 
 
 class LoginCodeChallengeOut(BaseModel):
@@ -61,6 +83,8 @@ class VerifyLoginCodeRequest(BaseModel):
     challenge: str = Field(..., min_length=20, max_length=2048)
     code: str
     remember: bool = False
+    # At the device limit: forget this remembered device to make room for this one.
+    replace_device_id: Optional[int] = Field(default=None, ge=1)
 
     @field_validator("code")
     @classmethod

@@ -97,6 +97,27 @@ async def send_login_code_email(to: str, full_name: str, code: str, minutes: int
     )
 
 
+async def send_new_device_email(to: str, full_name: str, device: str, when: str, ip: Optional[str]) -> bool:
+    where = f" from {escape(ip)}" if ip else ""
+    body = f"""
+    <p>Dear {escape(full_name)},</p>
+    <p><strong>{escape(device)}</strong> was just remembered on your Rental Garage account{where}
+       ({escape(when)}). It can sign in without a code for as long as it's used at least once every 7 days.</p>
+    <p>If this was you, there's nothing to do.</p>
+    <p>If it wasn't, reset your password now with "Forgot password?" on the sign-in page.
+       That signs out and forgets every device. Then tell your agency owner.</p>
+    """
+    return await _send(
+        to,
+        "A new device was remembered on your account",
+        _premium_template(
+            title="New device remembered",
+            body=body,
+            preview_text=f"{device} was remembered on your account.",
+        ),
+    )
+
+
 async def send_password_reset_email(to: str, full_name: str, reset_link: str) -> bool:
     # ✅ TTL now matches the actual config value (default 60 min)
     ttl_display = _format_ttl(settings.password_reset_token_expire_minutes)

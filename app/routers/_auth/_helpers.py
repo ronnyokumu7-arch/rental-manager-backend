@@ -38,6 +38,7 @@ async def generate_refresh_token(
     user_agent: Optional[str] = None,  # Device/browser info
     ip_address: Optional[str] = None,  # Client IP
     expires_at: Optional[datetime] = None,  # Default: refresh_token_expire_days from now
+    device_id: Optional[int] = None,  # The remembered device this session belongs to
 ) -> str:
     """
     Generates a secure opaque refresh token, hashes it for DB storage,
@@ -83,6 +84,7 @@ async def generate_refresh_token(
         # lifetime is read back as expires_at - created_at when it renews.
         created_at=issued_at,
         expires_at=expires_at,
+        device_id=device_id,
         user_agent=user_agent,
         ip_address=ip_address,
     )
