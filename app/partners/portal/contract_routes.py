@@ -66,7 +66,7 @@ async def _tell_agency(db: AsyncSession, partner: Partner, contract: PartnerCont
     await NotificationService.create(
         db=db, tenant_id=partner.tenant_id, user_ids=owner_id,
         type=NotificationType.contract, priority=NotificationPriority.high,
-        title=title, message=message, action_url=f"/dashboard/partners/{partner.id}",
+        title=title, message=message, action_url=f"/dashboard/partners/{partner.id}/contract/{contract.id}",
         payload={"partner_id": partner.id, "contract_id": contract.id, "action_label": action},
     )
 
