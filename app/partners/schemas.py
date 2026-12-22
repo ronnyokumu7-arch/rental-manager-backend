@@ -33,6 +33,27 @@ class PartnerOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class PartnerContactIn(BaseModel):
+    """What a partner may change about themself. Payout details are NOT here:
+    only the agency changes those, so a stolen session can't redirect money."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    phone_number: Optional[str] = Field(default=None, max_length=30)
+
+    @field_validator("phone_number")
+    @classmethod
+    def _phone(cls, value: Optional[str]) -> Optional[str]:
+        value = " ".join((value or "").split())
+        if not value:
+            return None
+        digits = sum(ch.isdigit() for ch in value)
+        allowed = set("0123456789+ ()-")
+        if any(ch not in allowed for ch in value) or "+" in value[1:] or not 9 <= digits <= 15:
+            raise ValueError("Enter a phone number like +254 712 345 678 or 0712 345 678.")
+        return value
+
+
 class PartnerTokenOut(BaseModel):
     access_token: str
     refresh_token: str
