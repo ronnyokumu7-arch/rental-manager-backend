@@ -29,6 +29,13 @@ from app.db.database import get_db
 from app.models.users import User
 from app.partners.agency.deps import require_partner_admin
 from app.partners.addendums import apply_addendum, build_addendum_terms, pending_changes
+from app.partners.clause_changes import (
+    addendum_entry,
+    next_version_clauses,
+    start_next_version,
+    unanswered,
+    waiting_wording_changes,
+)
 from app.partners.agency.lookups import (
     agency_name,
     current_agreement,
@@ -175,9 +182,10 @@ async def _addendum_terms(
             "starts_on": first.isoformat(),
             "ends_on": lease_last_day(first, lease_months).isoformat(),
         }
+    wording = [addendum_entry(c) for c in await waiting_wording_changes(db, parent)]
     terms = await build_addendum_terms(
         db, tenant_id=user.tenant_id, partner=partner, parent=parent, new_cars=new_cars, rate_changes=rate_changes,
-        renewal=renewal,
+        renewal=renewal, clause_changes=wording,
     )
     return terms, parent
 
@@ -305,9 +313,18 @@ async def resend_contract(
             raise ConflictError(title="Contract changed", message="Cancel this add-on and send a new one.")
         start = date.fromisoformat(terms["starts_on"])
     else:
+        waiting = await unanswered(db, contract)
+        if waiting:
+            raise BadRequestError(
+                title="Answer the suggestions first",
+                message=f"{partner.full_name} suggested changes. Accept, decline or reply to "
+                f"{'it' if waiting == 1 else f'all {waiting}'} before sending the contract again.",
+            )
         terms, start, _ = await _frozen_terms(
             db, user, partner, payload.starts_on or contract.starts_on, payload.lease_months or contract.lease_months
         )
+        terms["clauses"] = await next_version_clauses(db, contract, terms["clauses"])
+        await start_next_version(db, contract, user.id)
     contract.lease_months, contract.ends_on = _lease_fields(terms)
     previous_note = contract.partner_note
     contract.terms, contract.terms_hash, contract.starts_on = terms, terms_hash(terms), start

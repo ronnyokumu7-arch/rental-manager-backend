@@ -7,6 +7,7 @@ from app.partners.dependencies import get_current_partner
 from app.partners.models import Partner
 from app.partners.portal.car_care import router as car_care_router
 from app.partners.portal.car_submission_routes import router as car_submission_router
+from app.partners.portal.clause_change_routes import router as clause_change_router
 from app.partners.portal.contract_routes import router as contract_router
 from app.partners.portal.routes import router as portal_router
 from app.partners.portal.time_off_routes import router as time_off_router
@@ -29,5 +30,6 @@ router.include_router(car_care_router)
 router.include_router(time_off_router)
 router.include_router(car_submission_router)
 router.include_router(contract_router)
+router.include_router(clause_change_router)
 # Agency admins managing their partners (staff tokens, /partners/*).
 router.include_router(agency_router)

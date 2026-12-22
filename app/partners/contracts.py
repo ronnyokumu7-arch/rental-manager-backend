@@ -60,6 +60,7 @@ class ContractOut(BaseModel):
     parent_reference: Optional[str] = None  # the contract an add-on or notice belongs to
     method: str
     status: str
+    version: int = 1
     starts_on: date
     terms: Optional[dict] = None
     fingerprint: Optional[str] = None
@@ -93,6 +94,7 @@ def contract_out(contract: PartnerContract) -> ContractOut:
         parent_reference=f"PC-{contract.parent_id:05d}" if contract.parent_id else None,
         method=contract.method,
         status=contract.status,
+        version=contract.version or 1,
         starts_on=contract.starts_on,
         terms=contract.terms,
         fingerprint=contract.terms_hash[:16].upper() if contract.terms_hash else None,

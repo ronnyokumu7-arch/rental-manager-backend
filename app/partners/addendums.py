@@ -31,6 +31,7 @@ from app.partners.contract_terms import (
     template_clauses,
     terms_hash,
 )
+from app.partners.clause_changes import addendum_clause_text, mark_applied
 from app.partners.contracts import reference
 from app.partners.models import Partner, PartnerAgreement, PartnerContract, PartnerVehicleAssignment
 from app.partners.portal.wording import car_name
@@ -61,7 +62,7 @@ async def pending_changes(db: AsyncSession, tenant_id: int, partner_id: int) -> 
     return new_cars, rate_changes
 
 
-def _takes_effect(types: set[str], has_new: bool, has_changes: bool, renewal: bool) -> str:
+def _takes_effect(types: set[str], has_new: bool, has_changes: bool, renewal: bool, wording: bool = False) -> str:
     """'When it takes effect', saying only what fits the cars in this add-on."""
     parts = ["The changes start once both sides have signed this add-on."]
     if has_new and "daily" in types:
@@ -74,10 +75,14 @@ def _takes_effect(types: set[str], has_new: bool, has_changes: bool, renewal: bo
         parts.append("A new monthly rate applies from that day.")
     if renewal:
         parts.append("The renewed lease runs to its new end date.")
+    if wording:
+        parts.append("The new wording applies from then on.")
     return " ".join(parts)
 
 
-def _changes_text(parent_ref: str, new_cars: list, rate_changes: list, renewal: Optional[dict] = None) -> list[dict]:
+def _changes_text(
+    parent_ref: str, new_cars: list, rate_changes: list, renewal: Optional[dict] = None, wording: Optional[list] = None
+) -> list[dict]:
     types = {car_rate_terms(a)["rate_type"] for a, _ in new_cars}
     types |= {car_rate_terms(a, proposed=True)["rate_type"] for a, _ in rate_changes}
     parts = []
@@ -87,6 +92,9 @@ def _changes_text(parent_ref: str, new_cars: list, rate_changes: list, renewal: 
         parts.append(f"{len(new_cars)} {'car joins' if len(new_cars) == 1 else 'cars join'} the partnership")
     if rate_changes:
         parts.append(f"{len(rate_changes)} {'car gets' if len(rate_changes) == 1 else 'cars get'} a new rate")
+    if wording:
+        parts.append(f"{len(wording)} {'section' if len(wording) == 1 else 'sections'} of its wording "
+                     f"{'changes' if len(wording) == 1 else 'change'}")
     return [
         {
             "title": "What this add-on changes",
@@ -94,8 +102,9 @@ def _changes_text(parent_ref: str, new_cars: list, rate_changes: list, renewal: 
         },
         {
             "title": "When it takes effect",
-            "content": _takes_effect(types, bool(new_cars), bool(rate_changes), bool(renewal)),
+            "content": _takes_effect(types, bool(new_cars), bool(rate_changes), bool(renewal), bool(wording)),
         },
+        *addendum_clause_text(wording or []),
         {
             "title": "Everything else stays the same",
             "content": f"All other terms of contract {parent_ref} stay the same.",
@@ -135,16 +144,18 @@ async def covered_rate_types(db: AsyncSession, parent: PartnerContract) -> set[s
 
 async def build_addendum_terms(
     db: AsyncSession, *, tenant_id: int, partner: Partner, parent: PartnerContract, new_cars: list, rate_changes: list,
-    renewal: Optional[dict] = None,
+    renewal: Optional[dict] = None, clause_changes: Optional[list[dict]] = None,
 ) -> dict:
-    """The add-on as both sides read and sign it. Holds the partner's rates only, never the client price."""
-    if not new_cars and not rate_changes and not renewal:
+    """The add-on as both sides read and sign it. Holds the partner's rates only, never the client price.
+    ``clause_changes`` are accepted wording changes (``clause_changes.addendum_entry``)."""
+    if not new_cars and not rate_changes and not renewal and not clause_changes:
         raise BadRequestError(
             title="Nothing to add",
-            message="There are no new cars or rate changes waiting for this partner. Renew the lease, or change a car first.",
+            message="There are no new cars, rate changes or wording changes waiting for this partner. "
+            "Renew the lease, or change a car first.",
         )
     parent_ref = reference(parent)
-    clauses = _changes_text(parent_ref, new_cars, rate_changes, renewal)
+    clauses = _changes_text(parent_ref, new_cars, rate_changes, renewal, clause_changes)
     # A first car on a pay type the partner hasn't signed for brings that type's clauses.
     incoming = {car_rate_terms(a)["rate_type"] for a, _ in new_cars}
     incoming |= {car_rate_terms(a, proposed=True)["rate_type"] for a, _ in rate_changes}
@@ -152,7 +163,7 @@ async def build_addendum_terms(
     if missing:
         template, _ = await template_clauses(db, tenant_id)
         extra = [
-            {"title": c.title, "content": c.content}
+            {"ref": c.ref, "title": c.title, "content": c.content}
             for c in template
             if c.is_active and applies_to(c.key) in missing
         ]
@@ -175,6 +186,7 @@ async def build_addendum_terms(
             for a, v in new_cars
         ],
         "rate_changes": [_rate_change(a, v) for a, v in rate_changes],
+        "clause_changes": clause_changes or [],
         "clauses": clauses,
     }
 
@@ -247,6 +259,7 @@ async def apply_addendum(db: AsyncSession, contract: PartnerContract, agreement:
     if renewal:
         agreement.lease_ends_on = date.fromisoformat(renewal["ends_on"])
         agreement.lease_reminded = None
+    await mark_applied(db, contract)
     await db.flush()
 
 

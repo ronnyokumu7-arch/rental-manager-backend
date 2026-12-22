@@ -29,7 +29,7 @@ from app.models.tenants import Tenant
 from app.partners.models import Partner, PartnerContractClause
 from app.partners.portal.wording import car_name
 
-TERMS_VERSION = 2  # 2: lease period, monthly rates and personal-use prices
+TERMS_VERSION = 3  # 2: lease period, monthly rates and personal-use prices; 3: each section has a ref
 MAX_CLAUSES = 40
 MAX_TITLE = 200
 MAX_CONTENT = 5000
@@ -42,6 +42,12 @@ class Clause:
     content: str
     is_active: bool = True
     applies: str = "all"  # "all", "daily" or "monthly": which cars the clause is about
+    row_id: Optional[int] = None  # the agency's own sections: their template row
+
+    @property
+    def ref(self) -> str:
+        """How suggested changes find this section: its standard key, or ``t<row id>``."""
+        return self.key or (f"t{self.row_id}" if self.row_id else "x" + hashlib.sha256(self.title.encode()).hexdigest()[:8])
 
 
 DEFAULT_CLAUSES: tuple[Clause, ...] = (
@@ -183,7 +189,7 @@ async def template_clauses(db: AsyncSession, tenant_id: int) -> tuple[list[Claus
     ).scalars().all()
     if not rows:
         return list(DEFAULT_CLAUSES), False
-    return [Clause(r.clause_key, r.title, r.content, r.is_active, applies_to(r.clause_key)) for r in rows], True
+    return [Clause(r.clause_key, r.title, r.content, r.is_active, applies_to(r.clause_key), r.id) for r in rows], True
 
 
 def payday_text(day: int) -> str:
@@ -273,7 +279,7 @@ async def build_terms(
         "payday": payday_text(payout_day or starts_on.day),
         "cars": cars,
         "clauses": [
-            {"title": c.title, "content": c.content}
+            {"ref": c.ref, "title": c.title, "content": c.content}
             for c in fitting_clauses(clauses, {car["rate_type"] for car in cars})
         ],
     }

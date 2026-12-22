@@ -5,6 +5,7 @@ own sent contract to signed or changes-requested, and never lets the wording
 change once they have signed (partner_contracts_partner_guard, _freeze).
 """
 import logging
+from typing import Optional
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import Response
@@ -17,6 +18,14 @@ from app.core.limiter import limiter
 from app.db.database import get_db
 from app.models.notifications import NotificationPriority, NotificationType
 from app.models.tenants import Tenant
+from app.partners.clause_changes import (
+    MAX_PER_REQUEST,
+    ChangeIn,
+    build_change,
+    check_room,
+    list_changes,
+    working_wording,
+)
 from app.partners.contract_pdf import contract_pdf
 from app.partners.contracts import (
     ContractOut,
@@ -43,8 +52,11 @@ router = APIRouter(prefix="/partner/contracts", tags=["partner-portal"])
 
 
 class ChangesIn(BaseModel):
+    """A note, suggested wording changes, or both."""
+
     model_config = ConfigDict(extra="forbid")
-    note: str = Field(..., min_length=5, max_length=1000)
+    note: Optional[str] = Field(default=None, max_length=1000)
+    changes: list[ChangeIn] = Field(default_factory=list, max_length=MAX_PER_REQUEST)
 
 
 async def _tell_agency(db: AsyncSession, partner: Partner, contract: PartnerContract, title: str, message: str, action: str) -> None:
@@ -114,12 +126,36 @@ async def request_changes(
     contract = await get_contract(db, partner.tenant_id, partner.id, contract_id, for_update=True)
     if contract.status != "sent":
         raise BadRequestError(title="Can't ask now", message="You can only ask for changes before you sign.")
-    note = " ".join(payload.note.split())
-    contract.partner_note, contract.changes_requested_at, contract.status = note, utcnow(), "changes_requested"
+    note = " ".join((payload.note or "").split())
+    if payload.changes and (contract.kind != "contract" or contract.method != "digital"):
+        raise BadRequestError(
+            title="Write a note instead",
+            message="Suggest wording changes on your contract. For an add-on, tell your agency what should change.",
+        )
+    if not payload.changes and len(note) < 5:
+        raise BadRequestError(
+            title="Tell us what should change",
+            message="Write a short note, or suggest a change to the wording.",
+            field_errors={"note": "At least 5 characters"},
+        )
+    count = len(payload.changes)
+    if count:
+        existing = await list_changes(db, contract)
+        check_room(existing, count)
+        wording = working_wording(contract, existing, side="partner")
+        for item in payload.changes:
+            db.add(build_change(item, wording, contract=contract, proposed_by="partner", user_id=None))
+        await db.flush()  # saved while the contract is still out for signature (the database checks this)
+    summary = f"{count} wording {'change' if count == 1 else 'changes'} suggested"
+    contract.partner_note = note or (summary + ".")
+    contract.changes_requested_at, contract.status = utcnow(), "changes_requested"
+    told = f"{partner.full_name} suggested {count} wording {'change' if count == 1 else 'changes'}" if count else ""
+    if note:
+        told = f"{told}. They wrote: {note}" if told else f"{partner.full_name} wrote: {note}"
     await _tell_agency(
         db, partner, contract,
         f"{partner.full_name} asked for changes to their {doc_name(contract)}",
-        f"{partner.full_name} wrote: {note}",
+        told,
         "Review",
     )
     await db.commit()

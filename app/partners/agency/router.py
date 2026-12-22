@@ -4,6 +4,7 @@ from fastapi import APIRouter
 from app.partners.agency import (
     agreements,
     car_submissions,
+    clause_changes,
     contract_template,
     contracts,
     money,
@@ -22,3 +23,4 @@ router.include_router(money.router)
 router.include_router(time_off.router)
 router.include_router(car_submissions.router)
 router.include_router(contracts.router)
+router.include_router(clause_changes.router)

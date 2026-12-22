@@ -526,6 +526,9 @@ class PartnerContract(Base, AuditMixin):
 
     terms = Column(JSON, nullable=True)
     terms_hash = Column(String(64), nullable=True)
+    # Each time the agency sends it again (e.g. after the partner's suggestions) the
+    # version goes up; earlier versions are kept in partner_contract_versions.
+    version = Column(SmallInteger, nullable=False, default=1, server_default="1")
     document_url = Column(String(500), nullable=True)
     sent_at = Column(DateTime(timezone=True), nullable=True)
     sent_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
@@ -550,6 +553,7 @@ class PartnerContract(Base, AuditMixin):
 
     __table_args__ = (
         CheckConstraint("method IN ('digital', 'paper')", name="ck_partner_contracts_method"),
+        CheckConstraint("version >= 1", name="ck_partner_contracts_version"),
         CheckConstraint(
             "status IN ('sent', 'changes_requested', 'partner_signed', 'signed', 'cancelled')",
             name="ck_partner_contracts_status",
@@ -580,4 +584,95 @@ class PartnerContract(Base, AuditMixin):
             unique=True,
             postgresql_where=text("status IN ('sent', 'changes_requested', 'partner_signed')"),
         ),
+    )
+
+
+CLAUSE_CHANGE_ACTIONS = ("edit", "add", "remove")
+CLAUSE_CHANGE_STATUSES = ("open", "accepted", "declined", "countered", "withdrawn")
+
+
+class PartnerContractChange(Base, AuditMixin):
+    """A suggested change to a contract's wording: edit, add or remove one section.
+
+    Before signing, ``contract_id`` is the contract being agreed: the partner
+    suggests, the agency accepts, declines or replies with its own wording
+    (``countered``, pointing at its own change via ``replaced_by_id``), then sends
+    the contract again; accepted changes go into the next version
+    (``applied_version``). The agency's own changes are ``accepted`` at once.
+
+    After signing, ``contract_id`` is the signed contract. Accepted changes wait
+    for an add-on and apply once it is signed (``applied_in_id``).
+
+    ``round`` is the contract version the suggestion was made on. ``old_*`` is a
+    copy of the section as it read then, so both sides can compare.
+    """
+
+    __tablename__ = "partner_contract_changes"
+
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
+    partner_id = Column(Integer, ForeignKey("partners.id", ondelete="RESTRICT"), nullable=False)
+    contract_id = Column(Integer, ForeignKey("partner_contracts.id", ondelete="RESTRICT"), nullable=False)
+    proposed_by = Column(String(10), nullable=False)  # partner | agency
+    action = Column(String(10), nullable=False)
+    clause_ref = Column(String(60), nullable=True)
+    old_title = Column(String(200), nullable=True)
+    old_content = Column(Text, nullable=True)
+    new_title = Column(String(200), nullable=True)
+    new_content = Column(Text, nullable=True)
+    reason = Column(String(1000), nullable=True)
+    round = Column(SmallInteger, nullable=False, default=1, server_default="1")
+    status = Column(String(12), nullable=False)
+    answer = Column(String(1000), nullable=True)
+    answered_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    answered_at = Column(DateTime(timezone=True), nullable=True)
+    replaced_by_id = Column(Integer, ForeignKey("partner_contract_changes.id", ondelete="RESTRICT"), nullable=True)
+    applied_version = Column(SmallInteger, nullable=True)
+    applied_in_id = Column(Integer, ForeignKey("partner_contracts.id", ondelete="RESTRICT"), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("proposed_by IN ('partner', 'agency')", name="ck_partner_contract_changes_by"),
+        CheckConstraint("action IN ('edit', 'add', 'remove')", name="ck_partner_contract_changes_action"),
+        CheckConstraint(
+            "status IN ('open', 'accepted', 'declined', 'countered', 'withdrawn')",
+            name="ck_partner_contract_changes_status",
+        ),
+        CheckConstraint(
+            "(action = 'add' AND clause_ref IS NULL AND new_title IS NOT NULL AND new_content IS NOT NULL)"
+            " OR (action = 'edit' AND clause_ref IS NOT NULL AND old_title IS NOT NULL"
+            "     AND new_title IS NOT NULL AND new_content IS NOT NULL)"
+            " OR (action = 'remove' AND clause_ref IS NOT NULL AND old_title IS NOT NULL"
+            "     AND new_title IS NULL AND new_content IS NULL)",
+            name="ck_partner_contract_changes_shape",
+        ),
+        CheckConstraint(
+            "proposed_by = 'partner' OR status IN ('accepted', 'withdrawn')",
+            name="ck_partner_contract_changes_agency_status",
+        ),
+        CheckConstraint(
+            "(status = 'countered') = (replaced_by_id IS NOT NULL)", name="ck_partner_contract_changes_countered"
+        ),
+        Index("ix_partner_contract_changes_contract", "tenant_id", "contract_id", "id"),
+        Index("ix_partner_contract_changes_partner", "tenant_id", "partner_id", "status"),
+    )
+
+
+class PartnerContractVersion(Base, AuditMixin):
+    """An earlier version of a contract, kept when the agency sends it again."""
+
+    __tablename__ = "partner_contract_versions"
+
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
+    partner_id = Column(Integer, ForeignKey("partners.id", ondelete="RESTRICT"), nullable=False)
+    contract_id = Column(Integer, ForeignKey("partner_contracts.id", ondelete="RESTRICT"), nullable=False)
+    version = Column(SmallInteger, nullable=False)
+    terms = Column(JSON, nullable=False)
+    terms_hash = Column(String(64), nullable=False)
+    sent_at = Column(DateTime(timezone=True), nullable=True)
+    sent_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+
+    __table_args__ = (
+        Index("uq_partner_contract_versions", "contract_id", "version", unique=True),
+        Index("ix_partner_contract_versions_tenant", "tenant_id", "partner_id"),
     )
