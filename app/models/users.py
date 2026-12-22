@@ -2,6 +2,7 @@ import enum
 from sqlalchemy import Boolean, CheckConstraint, Column, Date, DateTime, Enum, ForeignKey, Integer, String, Index, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import relationship
+from app.core.phone import standard_phone_fields
 from app.db.database import Base, AuditMixin
 
 class UserRole(str, enum.Enum):
@@ -11,6 +12,7 @@ class UserRole(str, enum.Enum):
 
 class User(Base, AuditMixin):
     __tablename__ = "users"
+    _phones = standard_phone_fields("phone_number")
     
     id = Column(Integer, primary_key=True, index=True)
     tenant_id = Column(Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True)

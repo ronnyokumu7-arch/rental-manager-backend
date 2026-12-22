@@ -21,6 +21,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import relationship
 
+from app.core.phone import standard_phone_fields
 from app.db.database import Base, AuditMixin
 
 
@@ -57,6 +58,7 @@ class DriverVerificationStatus(str, enum.Enum):
 
 class Driver(Base, AuditMixin):
     __tablename__ = "drivers"
+    _phones = standard_phone_fields("phone")
 
     id = Column(Integer, primary_key=True, index=True)
     tenant_id = Column(

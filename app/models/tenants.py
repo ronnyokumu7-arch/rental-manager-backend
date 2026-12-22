@@ -5,6 +5,7 @@ from typing import Optional, TYPE_CHECKING
 from sqlalchemy import Boolean, Column, DateTime, Enum, ForeignKey, Integer, String, JSON, Text, Index
 from sqlalchemy.orm import relationship
 
+from app.core.phone import standard_phone_fields
 from app.db.database import Base, AuditMixin
 
 if TYPE_CHECKING:
@@ -35,6 +36,7 @@ class PaymentMethodType(str, enum.Enum):
 
 class Tenant(Base, AuditMixin):
     __tablename__ = "tenants"
+    _phones = standard_phone_fields("phone_number", "admin_phone")
 
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String(150), nullable=False, index=True)

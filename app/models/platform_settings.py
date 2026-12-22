@@ -1,6 +1,7 @@
 # app/models/platform_settings.py
 from sqlalchemy import CheckConstraint, Column, Integer, Numeric, String
 
+from app.core.phone import standard_phone_fields
 from app.db.database import Base, AuditMixin
 
 
@@ -12,6 +13,7 @@ class PlatformSettings(Base, AuditMixin):
     (where tenants send the money they owe you).
     """
     __tablename__ = "platform_settings"
+    _phones = standard_phone_fields("platform_phone")
 
     # Always 1. The CheckConstraint below enforces this.
     id = Column(Integer, primary_key=True)

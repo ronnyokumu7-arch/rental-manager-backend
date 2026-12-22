@@ -1,11 +1,13 @@
 from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Text, Index
 from sqlalchemy.orm import relationship
 
+from app.core.phone import standard_phone_fields
 from app.db.database import Base, AuditMixin
 
 
 class TenantProfile(Base, AuditMixin):
     __tablename__ = "tenant_profiles"
+    _phones = standard_phone_fields("phone", "mpesa_number", "airtel_number")
 
     id = Column(Integer, primary_key=True, index=True)
     
