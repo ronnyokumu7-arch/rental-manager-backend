@@ -14,7 +14,7 @@ identity that is allowed to make it is active:
 import asyncio
 import logging
 from datetime import timedelta
-from typing import List, Optional
+from typing import List, Optional, Union
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Request, Response, status
 from sqlalchemy import func, select, update
@@ -26,6 +26,7 @@ from app.core.errors import (
     AuthorizationError,
     BadRequestError,
     RateLimitedError,
+    ServerError,
     ValidationFailedError,
 )
 from app.core.limiter import limiter
@@ -33,13 +34,16 @@ from app.core.security import get_password_hash, password_needs_rehash, verify_p
 from app.db.database import get_db, set_rls_context
 from app.models.tenants import Tenant
 from app.partners.dependencies import get_current_partner
+from app.partners import login_codes
 from app.partners.emails import (
+    send_partner_login_code_email,
     send_partner_password_changed_email,
     send_partner_password_reset_email,
 )
 from app.partners.models import Partner, PartnerRefreshToken
 from app.partners.schemas import (
     PartnerChangePasswordRequest,
+    PartnerCodeChallengeOut,
     PartnerForgotPasswordRequest,
     PartnerLoginRequest,
     PartnerOut,
@@ -47,6 +51,7 @@ from app.partners.schemas import (
     PartnerResetPasswordRequest,
     PartnerSetupRequest,
     PartnerTokenOut,
+    PartnerVerifyCodeRequest,
 )
 from app.partners.security import (
     PASSWORD_RESET_TTL,
@@ -202,12 +207,15 @@ async def _start_session(db: AsyncSession, request: Request, partner: Partner) -
     return issue_access_token(partner.id, partner.tenant_id), raw
 
 
-def _token_response(response: Response, partner: Partner, access: str, raw_refresh: str) -> PartnerTokenOut:
+def _token_response(
+    response: Response, partner: Partner, access: str, raw_refresh: str, device_token: Optional[str] = None
+) -> PartnerTokenOut:
     _set_refresh_cookie(response, raw_refresh)
     return PartnerTokenOut(
         access_token=access,
         refresh_token=raw_refresh,
         partner=PartnerOut.model_validate(partner),
+        device_token=device_token,
     )
 
 
@@ -243,7 +251,7 @@ _AGENCY_UNAVAILABLE = AuthorizationError(
 
 # ── Endpoints ────────────────────────────────────────────────────────────────
 
-@router.post("/login", response_model=PartnerTokenOut)
+@router.post("/login", response_model=Union[PartnerTokenOut, PartnerCodeChallengeOut])
 @limiter.limit(lambda: f"{settings.login_rate_limit}/{settings.login_rate_window}second")
 async def login(
     request: Request,
@@ -287,16 +295,109 @@ async def login(
     if not await _agency_is_active(db, partner.tenant_id):
         raise _AGENCY_UNAVAILABLE
 
+    if password_needs_rehash(partner.password_hash):
+        partner.password_hash = await asyncio.to_thread(get_password_hash, payload.password)
+
+    if not login_codes.device_is_remembered(partner, payload.device_token):
+        # Second step: a code to the partner's inbox. The wrong-attempt count is
+        # NOT reset here, or someone with the password could keep guessing codes.
+        code = login_codes.new_code()
+        challenge = login_codes.issue_challenge(partner, code, now)
+        await db.commit()
+        minutes = int(login_codes.CODE_TTL.total_seconds() // 60)
+        if not await send_partner_login_code_email(partner.email, partner.full_name, code, minutes):
+            raise ServerError(
+                title="Code Not Sent",
+                message="We couldn't email your sign-in code. Please try again in a minute.",
+            )
+        logger.info("partner_login_code_sent partner_id=%s", partner.id)
+        return PartnerCodeChallengeOut(
+            challenge=challenge,
+            sent_to=login_codes.mask_email(partner.email),
+            expires_in_minutes=minutes,
+        )
+
     partner.failed_login_attempts = 0
     partner.account_locked_until = None
     partner.last_login_at = now
-    if password_needs_rehash(partner.password_hash):
-        partner.password_hash = await asyncio.to_thread(get_password_hash, payload.password)
 
     access, raw_refresh = await _start_session(db, request, partner)
     await db.commit()
     logger.info("partner_login_succeeded partner_id=%s tenant_id=%s", partner.id, partner.tenant_id)
     return _token_response(response, partner, access, raw_refresh)
+
+
+_CODE_EXPIRED = BadRequestError(
+    title="Code Expired",
+    message="This sign-in attempt has expired. Sign in again to get a new code.",
+)
+
+
+@router.post("/verify-code", response_model=PartnerTokenOut)
+@limiter.limit(lambda: f"{settings.login_rate_limit}/{settings.login_rate_window}second")
+async def verify_code(
+    request: Request,
+    response: Response,
+    payload: PartnerVerifyCodeRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Second sign-in step: the code from the email. Wrong codes count toward the lockout."""
+    now = utcnow()
+    read = login_codes.read_challenge(payload.challenge)
+    if read is None:
+        raise _CODE_EXPIRED
+    partner_id, tenant_id, claims = read
+
+    await _enter_partner_session(db, partner_id, tenant_id)
+    partner = (
+        await db.execute(select(Partner).where(Partner.id == partner_id, Partner.tenant_id == tenant_id))
+    ).scalar_one_or_none()
+    if partner is None or not login_codes.challenge_still_valid(partner, claims):
+        raise _CODE_EXPIRED
+
+    if is_locked(partner.account_locked_until, now):
+        raise RateLimitedError(
+            title="Account Temporarily Locked",
+            message="Too many wrong attempts. Try again in 15 minutes, or reset your password.",
+        )
+
+    if not login_codes.code_matches(partner, claims, payload.code):
+        state = after_failed_login(LockoutState(partner.failed_login_attempts, partner.account_locked_until), now)
+        partner.failed_login_attempts = state.failed_login_attempts
+        partner.account_locked_until = state.account_locked_until
+        await db.commit()
+        logger.warning("partner_login_code_wrong partner_id=%s", partner.id)
+        if state.account_locked_until is not None:
+            raise RateLimitedError(
+                title="Account Temporarily Locked",
+                message="Too many wrong attempts. Try again in 15 minutes, or reset your password.",
+            )
+        raise ValidationFailedError(
+            title="Wrong Code",
+            message="That code isn't right. Check the latest email and try again.",
+            field_errors={"code": "That code isn't right"},
+        )
+
+    blocked = _account_blocked(partner)
+    if blocked:
+        raise blocked
+    if not await _agency_is_active(db, partner.tenant_id):
+        raise _AGENCY_UNAVAILABLE
+
+    partner.failed_login_attempts = 0
+    partner.account_locked_until = None
+    partner.last_login_at = now  # also makes this code (and any older one) unusable
+
+    access, raw_refresh = await _start_session(db, request, partner)
+    await db.commit()
+    device_token = login_codes.issue_device_token(partner, now) if payload.remember else None
+    logger.info(
+        "partner_login_succeeded partner_id=%s tenant_id=%s remembered=%s",
+        partner.id,
+        partner.tenant_id,
+        bool(device_token),
+    )
+    return _token_response(response, partner, access, raw_refresh, device_token)
 
 
 @router.post("/refresh", response_model=PartnerTokenOut)

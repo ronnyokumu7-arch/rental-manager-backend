@@ -91,6 +91,26 @@ async def send_partner_password_changed_email(to: str, full_name: str) -> bool:
     )
 
 
+async def send_partner_login_code_email(to: str, full_name: str, code: str, minutes: int) -> bool:
+    body = f"""
+    <p>Dear {escape(full_name)},</p>
+    <p>Use this code to finish signing in to your Rental Garage partner account:</p>
+    <p style="font-size: 32px; font-weight: 700; letter-spacing: 8px; color: {BRAND['primary']}; text-align: center; margin: 24px 0;">{escape(code)}</p>
+    <p>It works once and expires in {minutes} minutes.</p>
+    <p>If you didn't just try to sign in, someone knows your password. Change it from
+       Settings, or use "Forgot password?" on the sign-in page, and tell your agency.</p>
+    """
+    return await _send(
+        to,
+        f"Your partner sign-in code: {code}",
+        _premium_template(
+            title="Your sign-in code",
+            body=body,
+            preview_text=f"Your sign-in code is {code}.",
+        ),
+    )
+
+
 async def send_partner_access_link_email(
     to: str, full_name: str, agency_name: str, raw_token: str, expires_on: str
 ) -> bool:

@@ -74,11 +74,40 @@ class PartnerTokenOut(BaseModel):
     refresh_token: str
     token_type: str = "bearer"
     partner: PartnerOut
+    # Only after "Remember me": lets this device skip the sign-in code for 30 days.
+    device_token: Optional[str] = None
 
 
 class PartnerLoginRequest(_NormalizedEmail):
     # Login accepts any stored password; strength rules apply when setting one.
     password: str = Field(..., min_length=1, max_length=128)
+    # From an earlier "Remember me" on this device; skips the emailed code.
+    device_token: Optional[str] = Field(default=None, max_length=2048)
+
+
+class PartnerCodeChallengeOut(BaseModel):
+    """The password was right; now the code emailed to the partner is needed."""
+
+    code_required: bool = True
+    challenge: str
+    sent_to: str
+    expires_in_minutes: int
+
+
+class PartnerVerifyCodeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    challenge: str = Field(..., min_length=20, max_length=2048)
+    code: str
+    remember: bool = False
+
+    @field_validator("code")
+    @classmethod
+    def _six_digits(cls, value: str) -> str:
+        digits = "".join(value.split())
+        if len(digits) != 6 or not digits.isdigit():
+            raise ValueError("Enter the 6-digit code from the email")
+        return digits
 
 
 class PartnerRefreshRequest(BaseModel):

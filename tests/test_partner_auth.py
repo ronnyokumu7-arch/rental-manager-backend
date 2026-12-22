@@ -224,6 +224,7 @@ def test_partner_routes_are_mounted():
         "/api/v1/partner/auth/forgot-password",
         "/api/v1/partner/auth/reset-password",
         "/api/v1/partner/auth/change-password",
+        "/api/v1/partner/auth/verify-code",
         "/api/v1/partner/me",
     ):
         assert path in paths, path
