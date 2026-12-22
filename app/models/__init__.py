@@ -11,6 +11,7 @@ from app.models.payments import Payment
 from app.models.platform_settings import PlatformSettings
 from app.models.refresh_tokens import RefreshToken
 from app.models.user_device import UserDevice
+from app.models.user_sign_in import UserSignIn
 from app.models.subscriptions import Subscription
 from app.models.tenant_policies import TenantPolicy
 from app.models.tenant_profile import TenantProfile
@@ -36,6 +37,7 @@ from app.partners.models import (
     PartnerLedgerEntryType,
     PartnerNotification,
     PartnerDevice,
+    PartnerSignIn,
     PartnerRefreshToken,
     PartnerTimeOff,
     PartnerTrip,
@@ -61,6 +63,7 @@ __all__ = [
     "PlatformSettings",
     "RefreshToken",
     "UserDevice",
+    "UserSignIn",
     "Subscription",
     "TenantPolicy",
     "TenantProfile",

@@ -200,13 +200,14 @@ async def revoke_session(
     if current_hash is not None and session.token_hash == current_hash:
         raise BadRequestError(message="Use logout to end the current session.")
     
-    if session.revoked:
+    if session.revoked and session.rotated_at is None:
         # Idempotent — already revoked
         return None
     
     now = datetime.now(timezone.utc)
     session.revoked = True
-    session.revoked_at = now
+    session.revoked_at = session.revoked_at or now
+    session.rotated_at = None  # ended on purpose: no grace window
     await db.commit()
     
     # ✅ Log the revocation
@@ -264,6 +265,16 @@ async def revoke_all_sessions_except_current(
             RefreshToken.token_hash != current_hash,
         )
         .values(revoked=True, revoked_at=now)
+    )
+    # Tokens already replaced by a refresh must not use the grace window either.
+    await db.execute(
+        update(RefreshToken)
+        .where(
+            RefreshToken.user_id == current_user.id,
+            RefreshToken.rotated_at.is_not(None),
+            RefreshToken.token_hash != current_hash,
+        )
+        .values(rotated_at=None)
     )
     
     result = await db.execute(stmt)

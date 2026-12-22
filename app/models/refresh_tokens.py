@@ -35,6 +35,10 @@ class RefreshToken(Base, AuditMixin):
     ip_address = Column(String(45), nullable=True)  # Supports IPv6 (max 45 chars)
     
     revoked_at = Column(DateTime(timezone=True), nullable=True)
+    # Set only when a refresh replaced this token. Only such tokens get the short
+    # grace window for two tabs refreshing at once; a token ended by logout, a
+    # password change or removing a device has it cleared, so it can't come back.
+    rotated_at = Column(DateTime(timezone=True), nullable=True)
     
     # ✅ Timestamp removed: created_at is now provided by AuditMixin
     

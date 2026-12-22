@@ -16,7 +16,7 @@ import logging
 from datetime import datetime, timedelta
 from typing import List, Optional, Union
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, Request, Response, status
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -36,6 +36,7 @@ from app.models.tenants import Tenant
 from app.partners.dependencies import get_current_partner
 from app.partners import devices as partner_devices
 from app.partners import login_codes
+from app.partners.sign_ins import SIGN_INS
 from app.partners.emails import (
     send_partner_login_code_email,
     send_partner_new_device_email,
@@ -57,6 +58,14 @@ from app.partners.schemas import (
 )
 from app.schemas.auth import DeviceLimitOut, DeviceOut
 from app.services.remembered_devices import MAX_REMEMBERED_DEVICES
+from app.services.sign_in_history import (
+    BY_CODE,
+    BY_REMEMBERED_DEVICE,
+    SIGNED_IN,
+    WRONG_CODE,
+    WRONG_PASSWORD,
+    request_ip,
+)
 from app.partners.security import (
     PASSWORD_RESET_TTL,
     REFRESH_COOKIE_NAME,
@@ -228,7 +237,7 @@ async def _start_session(
             created_at=now,
             expires_at=expires_at,
             user_agent=(request.headers.get("User-Agent") or "Unknown")[:500],
-            ip_address=request.client.host if request.client else None,
+            ip_address=request_ip(request),
             device_id=device.id if device is not None else None,
         )
     )
@@ -299,6 +308,9 @@ async def login(
 
     if not password_ok:
         if not is_locked(partner.account_locked_until, now):
+            # Inside the partner's own session, so the attempt shows in their history.
+            await _enter_partner_session(db, partner.id, partner.tenant_id)
+            SIGN_INS.record(db, request, partner.id, partner.tenant_id, WRONG_PASSWORD, now)
             state = after_failed_login(
                 LockoutState(partner.failed_login_attempts, partner.account_locked_until), now
             )
@@ -349,9 +361,8 @@ async def login(
     partner.failed_login_attempts = 0
     partner.account_locked_until = None
     partner.last_login_at = now
-    partner_devices.book.touch(
-        device, partner_devices.account_stamp(partner), request.client.host if request.client else None, now
-    )
+    partner_devices.book.touch(device, partner_devices.account_stamp(partner), request_ip(request), now)
+    SIGN_INS.record(db, request, partner.id, partner.tenant_id, SIGNED_IN, now, BY_REMEMBERED_DEVICE)
 
     access, raw_refresh = await _start_session(db, request, partner, remember=True, device=device)
     await db.commit()
@@ -395,6 +406,7 @@ async def verify_code(
         )
 
     if not login_codes.code_matches(partner, claims, payload.code):
+        SIGN_INS.record(db, request, partner.id, partner.tenant_id, WRONG_CODE, now)
         state = after_failed_login(LockoutState(partner.failed_login_attempts, partner.account_locked_until), now)
         partner.failed_login_attempts = state.failed_login_attempts
         partner.account_locked_until = state.account_locked_until
@@ -420,7 +432,7 @@ async def verify_code(
     device: Optional[PartnerDevice] = None
     device_token: Optional[str] = None
     if payload.remember:
-        ip = request.client.host if request.client else None
+        ip = request_ip(request)
         active = await partner_devices.list_active(db, partner, now)
         if payload.replace_device_id is not None:
             gone = next((d for d in active if d.id == payload.replace_device_id), None)
@@ -450,6 +462,7 @@ async def verify_code(
     partner.failed_login_attempts = 0
     partner.account_locked_until = None
     partner.last_login_at = now  # also makes this code (and any older one) unusable
+    SIGN_INS.record(db, request, partner.id, partner.tenant_id, SIGNED_IN, now, BY_CODE)
 
     access, raw_refresh = await _start_session(db, request, partner, payload.remember, device)
     await db.commit()
@@ -541,7 +554,7 @@ async def refresh(
             _clear_refresh_cookie(response)
             raise AuthenticationError(message="This device was signed out. Please sign in again.")
         device.last_used_at = now
-        device.last_ip = request.client.host if request.client else device.last_ip
+        device.last_ip = request_ip(request) or device.last_ip
 
     if not chosen.revoked:
         chosen.revoked = True
@@ -568,11 +581,24 @@ async def logout(
     changed = False
     for raw in _refresh_candidates(request, payload.refresh_token if payload else None):
         record = await _find_refresh_token(db, raw)
-        if record is not None and not record.revoked:
+        if record is not None and (not record.revoked or record.rotated_at is not None):
             record.revoked = True
-            record.revoked_at = now
+            record.revoked_at = record.revoked_at or now
+            record.rotated_at = None  # signed out: no grace window
             # Flush while this token's lookup identity is active (RLS).
             await db.flush()
+            # Tokens this browser replaced in the last minute can't come back either.
+            await _enter_partner_session(db, record.partner_id, record.tenant_id)
+            await db.execute(
+                update(PartnerRefreshToken)
+                .where(
+                    PartnerRefreshToken.partner_id == record.partner_id,
+                    PartnerRefreshToken.user_agent == record.user_agent,
+                    PartnerRefreshToken.rotated_at >= now - ROTATION_GRACE,
+                )
+                .values(rotated_at=None)
+                .execution_options(synchronize_session=False)
+            )
             changed = True
     if changed:
         await db.commit()
@@ -760,6 +786,7 @@ async def change_password(
     response: Response,
     payload: PartnerChangePasswordRequest,
     background_tasks: BackgroundTasks,
+    x_device_token: Optional[str] = Header(default=None, max_length=256),
     partner: Partner = Depends(get_current_partner),
     db: AsyncSession = Depends(get_db),
 ):
@@ -780,6 +807,8 @@ async def change_password(
             field_errors={"new_password": "Must be different from your current password"},
         )
 
+    # The device making the change stays remembered (looked up before the stamp changes).
+    device = await partner_devices.find_active(db, partner, x_device_token, now)
     partner.password_hash = await asyncio.to_thread(get_password_hash, payload.new_password)
     partner.password_changed_at = now  # kills every access token issued before now
     partner.failed_login_attempts = 0
@@ -789,8 +818,10 @@ async def change_password(
     partner.password_reset_expires_at = None
     await db.flush()
     sessions_ended = await _revoke_all_sessions(db, partner.id)
+    if device is not None:
+        partner_devices.book.touch(device, partner_devices.account_stamp(partner), request_ip(request), now)
 
-    access, raw_refresh = await _start_session(db, request, partner)
+    access, raw_refresh = await _start_session(db, request, partner, device is not None, device)
     await db.commit()
 
     logger.info("partner_password_changed partner_id=%s other_sessions_ended=%s", partner.id, sessions_ended)

@@ -134,6 +134,24 @@ class PartnerDevice(Base):
     __table_args__ = (Index("ix_partner_devices_partner_active", "partner_id", "removed_at"),)
 
 
+class PartnerSignIn(Base):
+    """A partner's sign-in, or a wrong password or code on their account
+    (app/services/sign_in_history.py). Only the partner and the system see it."""
+
+    __tablename__ = "partner_sign_ins"
+
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
+    partner_id = Column(Integer, ForeignKey("partners.id", ondelete="CASCADE"), nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    outcome = Column(String(20), nullable=False)
+    method = Column(String(20), nullable=True)
+    label = Column(String(100), nullable=False)
+    ip = Column(String(45), nullable=True)
+
+    __table_args__ = (Index("ix_partner_sign_ins_partner_created", "partner_id", "created_at"),)
+
+
 class PartnerNotification(Base):
     __tablename__ = "partner_notifications"
 

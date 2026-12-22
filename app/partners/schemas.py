@@ -30,6 +30,8 @@ class PartnerOut(BaseModel):
     avatar_url: Optional[str] = None
     email_verified: bool
     last_login_at: Optional[datetime] = None
+    password_changed_at: Optional[datetime] = None
+    created_at: Optional[datetime] = None
 
     model_config = ConfigDict(from_attributes=True)
 

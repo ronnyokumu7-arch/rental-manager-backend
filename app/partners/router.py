@@ -12,6 +12,7 @@ from app.models.tenants import Tenant
 from app.partners.agency.router import router as agency_router
 from app.partners.auth import router as auth_router
 from app.partners.devices import router as devices_router
+from app.partners.sign_ins import router as sign_ins_router
 from app.partners.email_change import router as email_change_router
 from app.partners.dependencies import get_current_partner
 from app.partners.models import Partner
@@ -70,6 +71,7 @@ router = APIRouter()
 router.include_router(auth_router)
 router.include_router(email_change_router)
 router.include_router(devices_router)
+router.include_router(sign_ins_router)
 router.include_router(me_router)
 # The partner's own cars, trips and money (partner tokens, /partner/*).
 router.include_router(portal_router)

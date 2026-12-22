@@ -27,7 +27,7 @@ from app.models.users import User, UserRole
 from app.models.role_template import RoleTemplate
 from app.models.tenants import Tenant
 from app.core.permissions import ALL_PERMISSION_KEYS
-from app.schemas.user import UserOut, UserUpdate, SuperAdminUserCreate, SuperAdminUserUpdate, UserInviteCreate, UserCreateResponse
+from app.schemas.user import MyProfileUpdate, UserOut, UserUpdate, SuperAdminUserCreate, SuperAdminUserUpdate, UserInviteCreate, UserCreateResponse
 from app.schemas.pagination import PaginatedResponse, paginate_items, paginate_cached_items
 from app.services.email import send_welcome_email
 from app.services.cache import get_cached_user_list, set_cached_user_list, invalidate_user_cache, invalidate_tenant_cache
@@ -160,51 +160,19 @@ async def list_users(
 @limiter.limit("30/minute")
 async def update_my_profile(
     request: Request,
-    update_data: UserUpdate,
+    update_data: MyProfileUpdate,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """
-    Allows the current authenticated user to update their own profile.
-    Used to update name, phone, etc.
+    My Profile: the signed-in staff member updates their own name, phone,
+    job title and display preferences. Email and password have their own
+    endpoints (/auth/me/email, /auth/me/password) that prove the current
+    password, so a stolen session can't take the account over.
     """
-    # 1. Get the raw update data, excluding unset fields
     safe_update_data = update_data.model_dump(exclude_unset=True)
-
-    # 2. STRICTLY PROTECT sensitive fields from self-modification
-    protected_fields = {
-        "role", "tenant_id", "is_active", "is_suspended", "permissions", 
-        "is_onboarded", "invite_token", "invite_expires_at", "email_verified", 
-        "phone_verified", "account_locked_until", "last_login_at", 
-        "created_at", "updated_at", "is_tenant_owner", "suspension_reason"
-    }
-    for field in protected_fields:
-        safe_update_data.pop(field, None)
-
-    # 3. Handle Email Change (Normalization & Uniqueness Check)
-    if "email" in safe_update_data:
-        new_email = normalize_email(safe_update_data["email"])
-        if new_email != current_user.email:
-            existing_user_stmt = select(User).where(
-                User.email == new_email, 
-                User.id != current_user.id
-            )
-            existing_user = (await db.execute(existing_user_stmt)).scalars().first()
-            if existing_user:
-                raise ConflictError(
-                    title="Email Already In Use",
-                    message="This email is already in use by another account.",
-                )
-            safe_update_data["email"] = new_email
-            # Force re-verification if email changes
-            safe_update_data["email_verified"] = False
-
-    # 4. Handle Password Change (Hashing)
-    if "password" in safe_update_data:
-        safe_update_data["password_hash"] = get_password_hash(safe_update_data.pop("password"))
-        # Reset security counters on password change
-        safe_update_data["failed_login_attempts"] = 0
-        safe_update_data["account_locked_until"] = None
+    if safe_update_data.get("full_name", "") is None:
+        safe_update_data.pop("full_name")  # a name can be changed, never removed
 
     # 5. Apply Updates
     for field, value in safe_update_data.items():
@@ -311,6 +279,7 @@ async def update_user(
 
     if "password" in safe_update_data:
         safe_update_data["password_hash"] = get_password_hash(safe_update_data.pop("password"))
+        safe_update_data["password_changed_at"] = datetime.now(timezone.utc)  # ends their older sign-ins
         safe_update_data["failed_login_attempts"] = 0
         safe_update_data["account_locked_until"] = None
 

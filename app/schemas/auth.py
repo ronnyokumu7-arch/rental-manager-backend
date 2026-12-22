@@ -95,6 +95,62 @@ class VerifyLoginCodeRequest(BaseModel):
         return digits
 
 
+class SignInOut(BaseModel):
+    """One line of someone's own sign-in history (My Profile)."""
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    created_at: datetime
+    outcome: str  # signed_in | wrong_password | wrong_code
+    method: Optional[str] = None  # code | remembered
+    label: str
+    ip: Optional[str] = None
+
+
+class ChangeMyPasswordRequest(BaseModel):
+    """My Profile: change password while signed in; the current one must be proven."""
+    model_config = ConfigDict(extra="forbid")
+
+    current_password: str = Field(..., min_length=1, max_length=128)
+    new_password: str = Field(..., min_length=8, max_length=128)
+
+    @field_validator("new_password")
+    @classmethod
+    def _strong(cls, value: str) -> str:
+        from app.partners.security import validate_password_strength
+
+        return validate_password_strength(value)
+
+
+class ChangeMyEmailRequest(BaseModel):
+    """My Profile: step 1 of changing the sign-in email. A code goes to the new address."""
+    model_config = ConfigDict(extra="forbid")
+
+    new_email: EmailStr
+    current_password: str = Field(..., min_length=1, max_length=128)
+
+    @field_validator("new_email")
+    @classmethod
+    def _lower(cls, value: str) -> str:
+        return value.strip().lower()
+
+
+class ConfirmMyEmailRequest(BaseModel):
+    """My Profile: step 2, the code from the new inbox."""
+    model_config = ConfigDict(extra="forbid")
+
+    challenge: str = Field(..., min_length=20, max_length=2048)
+    code: str
+
+    @field_validator("code")
+    @classmethod
+    def _six_digits(cls, value: str) -> str:
+        digits = "".join(value.split())
+        if len(digits) != 6 or not digits.isdigit():
+            raise ValueError("Enter the 6-digit code from the email")
+        return digits
+
+
 class RefreshRequest(BaseModel):
     """
     Payload for /auth/refresh and /auth/logout endpoints.

@@ -118,6 +118,46 @@ async def send_new_device_email(to: str, full_name: str, device: str, when: str,
     )
 
 
+async def send_email_change_code_email(to_new: str, full_name: str, code: str, minutes: int) -> bool:
+    """My Profile: proves the person can read the new address before it becomes their sign-in."""
+    body = f"""
+    <p>Dear {escape(full_name)},</p>
+    <p>Use this code to make this address your Rental Garage sign-in email:</p>
+    <p style="font-size: 32px; font-weight: 700; letter-spacing: 8px; color: {BRAND['primary']}; text-align: center; margin: 24px 0;">{escape(code)}</p>
+    <p>It works once and expires in {minutes} minutes.</p>
+    <p>If you didn't ask for this, ignore this email. Nothing changes without the code.</p>
+    """
+    return await _send(
+        to_new,
+        f"Confirm your new sign-in email: {code}",
+        _premium_template(
+            title="Confirm your new email",
+            body=body,
+            preview_text=f"Your confirmation code is {code}.",
+        ),
+    )
+
+
+async def send_email_changed_email(to_old: str, full_name: str, new_email: str) -> bool:
+    """Sent to the OLD address once the change is done, so a takeover can't go unnoticed."""
+    body = f"""
+    <p>Dear {escape(full_name)},</p>
+    <p>Your Rental Garage sign-in email was changed to <strong>{escape(new_email)}</strong>.
+       Every other device was signed out and remembered devices were forgotten.</p>
+    <p>If this was you, there's nothing to do.</p>
+    <p>If it wasn't, contact your agency owner or Rental Garage support straight away.</p>
+    """
+    return await _send(
+        to_old,
+        "Your sign-in email was changed",
+        _premium_template(
+            title="Sign-in email changed",
+            body=body,
+            preview_text=f"Your sign-in email is now {new_email}.",
+        ),
+    )
+
+
 async def send_password_reset_email(to: str, full_name: str, reset_link: str) -> bool:
     # ✅ TTL now matches the actual config value (default 60 min)
     ttl_display = _format_ttl(settings.password_reset_token_expire_minutes)

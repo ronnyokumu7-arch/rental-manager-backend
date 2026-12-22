@@ -1,8 +1,9 @@
 from datetime import datetime, date
 from typing import Optional, List
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 from app.models.users import UserRole
 from app.core.permissions import ALL_PERMISSION_KEYS
+from app.core.phone import normalize_phone
 
 
 class UserBase(BaseModel):
@@ -116,6 +117,51 @@ class UserUpdate(BaseModel):
 
 
 # ✅ NEW: Super Admin Only - Allows tenant transfers + security field updates
+class MyProfileUpdate(BaseModel):
+    """What a staff member may change about themself (PATCH /users/me).
+
+    Email and password are NOT here: they have their own endpoints that prove
+    the current password (and the new inbox), so a stolen session can't take
+    the account over. Role, permissions and documents are set by the agency.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    full_name: Optional[str] = Field(default=None, min_length=1, max_length=255)
+    phone_number: Optional[str] = Field(default=None, max_length=30)
+    job_title: Optional[str] = Field(default=None, max_length=100)
+    theme_preference: Optional[str] = Field(default=None, max_length=20)
+    density_preference: Optional[str] = Field(default=None, max_length=20)
+
+    @field_validator("full_name")
+    @classmethod
+    def _name(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        value = " ".join(value.split())
+        if not value:
+            raise ValueError("Enter your name")
+        return value
+
+    @field_validator("job_title")
+    @classmethod
+    def _title(cls, value: Optional[str]) -> Optional[str]:
+        value = " ".join((value or "").split())
+        return value or None
+
+    @field_validator("phone_number")
+    @classmethod
+    def _phone(cls, value: Optional[str]) -> Optional[str]:
+        value = " ".join((value or "").split())
+        if not value:
+            return None
+        digits = sum(ch.isdigit() for ch in value)
+        allowed = set("0123456789+ ()-")
+        if any(ch not in allowed for ch in value) or "+" in value[1:] or not 9 <= digits <= 15:
+            raise ValueError("Enter a phone number like +254 712 345 678 or 0712 345 678.")
+        return normalize_phone(value)
+
+
 class SuperAdminUserUpdate(UserUpdate):
     """
     Extended user update schema for Super Admins only.
@@ -153,6 +199,7 @@ class UserOut(BaseModel):
     permissions: List[str] = Field(default_factory=list)
     two_factor_enabled: bool = False
     last_login_at: Optional[datetime] = None
+    password_changed_at: Optional[datetime] = None
 
     id_number: Optional[str] = None
     dl_number: Optional[str] = None

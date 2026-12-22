@@ -154,4 +154,11 @@ class DeviceBook:
             .values(revoked=True, revoked_at=now)
             .execution_options(synchronize_session=False)
         )
+        # Tokens already replaced by a refresh lose their short grace window too.
+        await db.execute(
+            update(self.Session)
+            .where(self.Session.device_id == device.id, self.Session.rotated_at.is_not(None))
+            .values(rotated_at=None)
+            .execution_options(synchronize_session=False)
+        )
         return result.rowcount or 0

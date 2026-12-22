@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import List, Optional, Union
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Request, Response, Body, status
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -34,6 +34,16 @@ from app.schemas.auth import (
     VerifyLoginCodeRequest,
 )
 from app.services import user_devices
+from app.models.user_sign_in import UserSignIn
+from app.services.sign_in_history import (
+    BY_CODE,
+    BY_REMEMBERED_DEVICE,
+    SIGNED_IN,
+    WRONG_CODE,
+    WRONG_PASSWORD,
+    SignInBook,
+    request_ip,
+)
 from app.core.errors import (
     AuthenticationError,
     AuthorizationError,
@@ -64,6 +74,7 @@ REMEMBERED_SESSION = timedelta(days=7)
 SHORT_SESSION = timedelta(hours=12)
 
 STAFF_CODES = LoginCodes("staff")
+SIGN_INS = SignInBook(UserSignIn, "user_id")
 
 _LOCKED = RateLimitedError(
     title="Account Temporarily Locked",
@@ -107,8 +118,13 @@ def _set_refresh_cookie(response: Response, raw: str, expires_at: datetime, now:
     )
 
 
-async def _count_failure(db: AsyncSession, user: User, now: datetime) -> bool:
-    """Count a wrong password or code; returns True if that locked the account."""
+async def _count_failure(
+    db: AsyncSession, user: User, now: datetime, request: Optional[Request] = None, outcome: Optional[str] = None
+) -> bool:
+    """Count a wrong password or code; returns True if that locked the account.
+    With request + outcome it also goes in the person's sign-in history."""
+    if request is not None and outcome is not None:
+        SIGN_INS.record(db, request, user.id, user.tenant_id, outcome, now)
     state = after_failed_login(LockoutState(user.failed_login_attempts or 0, user.account_locked_until), now)
     user.failed_login_attempts = state.failed_login_attempts
     user.account_locked_until = state.account_locked_until
@@ -134,11 +150,16 @@ async def _start_session(
     now: datetime,
     device: Optional[UserDevice] = None,
     device_token: Optional[str] = None,
+    method: Optional[str] = None,
 ) -> TokenOut:
-    """Full sign-in: clears the lockout count, records the sign-in, issues tokens."""
+    """Full sign-in: clears the lockout count, records the sign-in, issues tokens.
+    method (code / remembered) marks a real sign-in for the history; profile
+    changes that hand out fresh tokens pass None."""
     user.failed_login_attempts = 0
     user.account_locked_until = None
-    user.last_login_at = now  # also makes every earlier sign-in code unusable
+    if method is not None:
+        user.last_login_at = now  # also makes every earlier sign-in code unusable
+        SIGN_INS.record(db, request, user.id, user.tenant_id, SIGNED_IN, now, method)
 
     access_token = create_access_token(
         subject=str(user.id),
@@ -150,7 +171,7 @@ async def _start_session(
         tenant_id=user.tenant_id,
         db=db,
         user_agent=request.headers.get("User-Agent", "Unknown")[:500],
-        ip_address=request.client.host if request.client else None,
+        ip_address=request_ip(request),
         expires_at=expires_at,
         device_id=device.id if device is not None else None,
     )
@@ -258,7 +279,7 @@ async def login(
         )
         if not is_locked(user.account_locked_until, now):
             await _user_context(db, user)
-            await _count_failure(db, user, now)
+            await _count_failure(db, user, now, request, WRONG_PASSWORD)
         raise AuthenticationError(message="Invalid email or password.")
 
     # The password is right, so it's now safe to explain the account's state.
@@ -306,8 +327,10 @@ async def login(
             expires_in_minutes=minutes,
         )
 
-    user_devices.touch(device, user, request.client.host if request.client else None, now)
-    out = await _start_session(request, response, db, user, remember=True, now=now, device=device)
+    user_devices.touch(device, user, request_ip(request), now)
+    out = await _start_session(
+        request, response, db, user, remember=True, now=now, device=device, method=BY_REMEMBERED_DEVICE
+    )
     logger.info(
         "login_succeeded request_id=%s user_id=%s tenant_id=%s remembered_device=true duration_ms=%.1f",
         request_id,
@@ -349,7 +372,7 @@ async def verify_login_code(
 
     if not STAFF_CODES.code_matches(claims, user.id, payload.code):
         logger.warning("login_code_wrong user_id=%s", user.id)
-        if await _count_failure(db, user, now):
+        if await _count_failure(db, user, now, request, WRONG_CODE):
             raise _LOCKED
         raise ValidationFailedError(
             title="Wrong Code",
@@ -365,7 +388,7 @@ async def verify_login_code(
     device: Optional[UserDevice] = None
     device_token: Optional[str] = None
     if payload.remember:
-        ip = request.client.host if request.client else None
+        ip = request_ip(request)
         active = await user_devices.list_active(db, user, now)
         if payload.replace_device_id is not None:
             gone = next((d for d in active if d.id == payload.replace_device_id), None)
@@ -391,7 +414,9 @@ async def verify_login_code(
             now.strftime("%d %b %Y, %H:%M UTC"),
             ip,
         )
-    out = await _start_session(request, response, db, user, payload.remember, now, device, device_token)
+    out = await _start_session(
+        request, response, db, user, payload.remember, now, device, device_token, method=BY_CODE
+    )
     logger.info(
         "login_succeeded user_id=%s tenant_id=%s remembered=%s", user.id, user.tenant_id, payload.remember
     )
@@ -436,7 +461,11 @@ async def refresh_token(
             chosen = rec
             break
         if rec.revoked_at is not None:
-            if (now - _as_utc(rec.revoked_at)) <= timedelta(seconds=ROTATION_GRACE_SECONDS):
+            # Only a token replaced by a refresh gets the grace (rotated_at is
+            # cleared when a session is ended on purpose).
+            if rec.rotated_at is not None and (now - _as_utc(rec.rotated_at)) <= timedelta(
+                seconds=ROTATION_GRACE_SECONDS
+            ):
                 if grace_candidate is None:
                     grace_candidate = rec
 
@@ -458,6 +487,21 @@ async def refresh_token(
     user_stmt = select(User).where(User.id == chosen.user_id)
     user_res = await db.execute(user_stmt)
     user = user_res.scalar_one_or_none()
+
+    # Sessions from before the latest password change are over (covers an admin
+    # setting the password too, which doesn't end sessions itself).
+    if (
+        user is not None
+        and user.password_changed_at is not None
+        and chosen.created_at is not None
+        and _as_utc(chosen.created_at) < _as_utc(user.password_changed_at)
+    ):
+        chosen.revoked = True
+        chosen.revoked_at = chosen.revoked_at or now
+        chosen.rotated_at = None
+        await db.commit()
+        response.delete_cookie(REFRESH_COOKIE_NAME, path="/")
+        raise AuthenticationError(message="Your password was changed. Please log in again.")
 
     if not user or not user.is_active or user.is_suspended:
         chosen.revoked = True
@@ -484,15 +528,16 @@ async def refresh_token(
             response.delete_cookie(REFRESH_COOKIE_NAME, path="/")
             raise AuthenticationError(message="This device was signed out. Please log in again.")
         device.last_used_at = now
-        device.last_ip = request.client.host if request.client else device.last_ip
+        device.last_ip = request_ip(request) or device.last_ip
 
     # ROTATION: revoke the consumed token (idempotent if already revoked via grace)
     if not chosen.revoked:
         chosen.revoked = True
         chosen.revoked_at = now
+        chosen.rotated_at = now
 
     user_agent = request.headers.get("User-Agent", "Unknown")[:500]
-    ip_address = request.client.host if request.client else None
+    ip_address = request_ip(request)
 
     new_access = create_access_token(
         subject=str(user.id),
@@ -539,9 +584,33 @@ async def logout(
 
     for raw in _refresh_candidates(request, refresh_token):
         rec = await _load_record(db, raw)
-        if rec and not rec.revoked:
-            rec.revoked = True
-            rec.revoked_at = now
+        if rec and (not rec.revoked or rec.rotated_at is not None):
+            # Looking a token up by its hash only allows reading it; ending it
+            # needs the owner's identity (without this, sign-out failed and the
+            # session stayed usable until it expired).
+            token_hash = rec.token_hash
+            await set_rls_context(db, public_token_hash=token_hash, public_user_id=rec.user_id)
+            await db.execute(
+                update(RefreshToken)
+                .where(RefreshToken.token_hash == token_hash)
+                .values(revoked=True, revoked_at=func.coalesce(RefreshToken.revoked_at, now), rotated_at=None)
+                .execution_options(synchronize_session=False)
+            )
+            # Tokens this browser replaced in the last minute can't come back either
+            # (seeing them needs the owner's full identity, not just this token).
+            owner = (await db.execute(select(User).where(User.id == rec.user_id))).scalar_one_or_none()
+            if owner is not None:
+                await _user_context(db, owner)
+            await db.execute(
+                update(RefreshToken)
+                .where(
+                    RefreshToken.user_id == rec.user_id,
+                    RefreshToken.user_agent == rec.user_agent,
+                    RefreshToken.rotated_at >= now - timedelta(seconds=ROTATION_GRACE_SECONDS),
+                )
+                .values(rotated_at=None)
+                .execution_options(synchronize_session=False)
+            )
             revoked_any = True
 
     if revoked_any:

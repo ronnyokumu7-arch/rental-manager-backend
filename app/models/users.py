@@ -38,6 +38,8 @@ class User(Base, AuditMixin):
     failed_login_attempts = Column(Integer, nullable=False, default=0, server_default="0")
     account_locked_until = Column(DateTime(timezone=True), nullable=True)
     last_login_at = Column(DateTime(timezone=True), nullable=True)
+    # Access tokens issued before this stop working (set on every password change).
+    password_changed_at = Column(DateTime(timezone=True), nullable=True)
     
     # Compliance (Required for Drivers/Staff)
     id_number = Column(String(50), nullable=True)

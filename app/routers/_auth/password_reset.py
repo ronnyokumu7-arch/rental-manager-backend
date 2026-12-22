@@ -170,6 +170,12 @@ async def reset_password(
         .values(revoked=True, revoked_at=now)
     )
     revoked_count = revoke_result.rowcount
+    user.password_changed_at = now  # also ends older access tokens and grace-window refreshes
+    await db.execute(
+        update(RefreshToken)
+        .where(RefreshToken.user_id == user.id, RefreshToken.rotated_at.is_not(None))
+        .values(rotated_at=None)
+    )
 
     # ✅ Defense in depth: purge any OTHER unused reset tokens.
     # Excludes the one we just marked used (flush persisted used_at != NULL).
