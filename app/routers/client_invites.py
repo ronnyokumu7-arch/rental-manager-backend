@@ -22,7 +22,6 @@
   - After acceptance, invite-created clients are indistinguishable from
     manually-created ones, and the KYC gate passes cleanly.
 """
-import io
 import secrets
 from datetime import datetime, timedelta, timezone
 
@@ -65,11 +64,13 @@ from app.services.client_identity import (
     compute_risk_flags,
 )
 from app.services.document_security import (
+    INVITE_OWNER_TYPE,
     assert_allowed_content_type,
-    register_document,
-    secure_prepare,
+    assert_no_cross_owner_duplicate,
+    ingest_document,
 )
-from app.services.storage import upload_file, delete_file
+from app.services.storage import delete_file
+from app.services.cache import invalidate_client_cache
 
 router = APIRouter()
 
@@ -108,62 +109,35 @@ def _assert_upload_content_type(file: UploadFile, *, allow_pdf: bool) -> None:
     assert_allowed_content_type(file.content_type, allow_pdf=allow_pdf)
 
 
-async def _upload_public_document(
-    file: UploadFile,
-    tenant_id: int,
-    category: str,
-    *,
-    db: AsyncSession,
-    owner_type: str,
-    owner_id: int,
-    slot: str,
-    tenant_name: str,
-) -> str:
+async def _adopt_legacy_invite_documents(db: AsyncSession, invite: ClientInvite) -> None:
     """
-    ✅ Secure ingest: hash → duplicate guard → watermark → upload → register.
-    Returns the stored URL.
+    Uploads made before invite documents had their own owner type were
+    registered as ('client', invite.id), a number that can belong to a real
+    client. Move exactly those rows (matched by this invite's own file URLs)
+    over to the invite so they can never touch that client.
     """
-    raw_bytes = await file.read()
-    stamped_bytes, file_hash = await secure_prepare(
-        raw_bytes,
-        db=db,
-        tenant_id=tenant_id,
-        owner_type=owner_type,
-        owner_id=owner_id,
-        slot=slot,
-        tenant_name=tenant_name,
-    )
-    # Wrap stamped bytes in UploadFile for storage service
-    stamped_file = UploadFile(
-        filename=file.filename or "document",
-        file=io.BytesIO(stamped_bytes),
-        size=len(stamped_bytes),
-        headers=file.headers,
-    )
-    try:
-        file_url = await upload_file(
-            file=stamped_file, tenant_id=tenant_id, category=category
+    urls = [url for url in (invite.uploaded_files or {}).values() if url]
+    if not urls:
+        return
+    await db.execute(
+        update(DocumentRegistry)
+        .where(
+            DocumentRegistry.tenant_id == invite.tenant_id,
+            DocumentRegistry.owner_type == "client",
+            DocumentRegistry.owner_id == invite.id,
+            DocumentRegistry.file_ref.in_(urls),
         )
-    except AppException:
-        raise
-    except Exception as e:
-        print(f"⚠️ Public upload storage failure for tenant {tenant_id}: {e}")
-        raise ServerError(
-            title="Upload Failed",
-            message="We couldn't store this document. Please try again.",
-        )
-    # Register in document registry (caller commits)
-    await register_document(
-        db,
-        tenant_id=tenant_id,
-        owner_type=owner_type,
-        owner_id=owner_id,
-        slot=slot,
-        file_hash=file_hash,
-        file_ref=file_url,
-        content_type=file.content_type,
+        .values(owner_type=INVITE_OWNER_TYPE)
     )
-    return file_url
+
+
+def _invite_documents(invite: ClientInvite):
+    """Registry rows owned by this invite, always inside its own agency."""
+    return (
+        DocumentRegistry.tenant_id == invite.tenant_id,
+        DocumentRegistry.owner_type == INVITE_OWNER_TYPE,
+        DocumentRegistry.owner_id == invite.id,
+    )
 
 
 def _conflict_error(conflicts, title: str = "Duplicate Client Details") -> ConflictError:
@@ -278,6 +252,15 @@ async def revoke_invite(
         except Exception:
             pass
 
+    # ✅ Release the invite's documents: the files are gone, so the person
+    #    must be free to send the same documents through a new link.
+    await _adopt_legacy_invite_documents(db, invite)
+    await db.execute(
+        update(DocumentRegistry)
+        .where(*_invite_documents(invite), DocumentRegistry.is_active.is_(True))
+        .values(is_active=False)
+    )
+
     invite.status = ClientInviteStatus.revoked
     invite.uploaded_files = None
     await db.commit()
@@ -369,6 +352,24 @@ async def submit_invite(
     if conflicts:
         raise _conflict_error(conflicts)
 
+    # 1b) DOCUMENT CHECK — invite uploads are only checked against real people
+    #     at upload time; someone may have registered the same document since.
+    await _adopt_legacy_invite_documents(db, invite)
+    invite_docs = (await db.execute(
+        select(DocumentRegistry).where(
+            *_invite_documents(invite), DocumentRegistry.is_active.is_(True)
+        )
+    )).scalars().all()
+    for doc in invite_docs:
+        await assert_no_cross_owner_duplicate(
+            db,
+            tenant_id=invite.tenant_id,
+            owner_type=INVITE_OWNER_TYPE,
+            owner_id=invite.id,
+            file_hash=doc.file_hash,
+            slot=doc.slot,
+        )
+
     # 2) SOFT FLAGS
     is_flagged, flag_notes = await compute_risk_flags(
         db,
@@ -382,7 +383,9 @@ async def submit_invite(
     uploaded_files = invite.uploaded_files or {}
 
     # 4) BUILD CLIENT DATA — mirrors management.py::create_client
-    client_data = payload.model_dump(exclude={"driver"})
+    #    Portal access is the agency's call (invite-portal), never the
+    #    public form's: password / is_portal_user are not taken from intake.
+    client_data = payload.model_dump(exclude={"driver", "password", "is_portal_user"})
     client_data["full_name"] = _concat_full_name(payload.first_name, payload.last_name)
 
     # ✅ Client documents — copy from invite.uploaded_files
@@ -420,16 +423,33 @@ async def submit_invite(
     try:
         await db.flush()
 
-        # ✅ Re-link document registry from invite to client.
-        #    owner_type is already "client"; only owner_id changes.
+        # ✅ Hand the invite's documents to the new client, inside this
+        #    agency only. Uploads the client record doesn't use (e.g. driver
+        #    documents when there is no personal driver) are released.
+        used_urls = [
+            url for url in (
+                client_data.get("id_image_front"),
+                client_data.get("dl_image_front"),
+                client_data.get("avatar_image"),
+                client_data.get("driver_id_image_front"),
+                client_data.get("driver_dl_image_front"),
+            ) if url
+        ]
         await db.execute(
             update(DocumentRegistry)
             .where(
-                DocumentRegistry.owner_type == "client",
-                DocumentRegistry.owner_id == invite.id,
+                *_invite_documents(invite),
+                DocumentRegistry.is_active.is_(True),
+                DocumentRegistry.file_ref.not_in(used_urls),
             )
-            .values(owner_id=client.id)
+            .values(is_active=False)
         )
+        await db.execute(
+            update(DocumentRegistry)
+            .where(*_invite_documents(invite))
+            .values(owner_type="client", owner_id=client.id)
+        )
+        unused_urls = [url for url in uploaded_files.values() if url and url not in used_urls]
 
         # ✅ Mark invite accepted
         invite.status = ClientInviteStatus.accepted
@@ -445,6 +465,14 @@ async def submit_invite(
         if quotation is not None and quotation.client_id is None:
             quotation.client_id = client.id
         await db.commit()
+        # The agency's client list is cached; clear it so the new client
+        # shows on the dashboard straight away, not after the cache expires.
+        await invalidate_client_cache(invite.tenant_id)
+        for url in unused_urls:
+            try:
+                delete_file(url, tenant_id=invite.tenant_id)
+            except Exception:
+                pass
     except IntegrityError:
         await db.rollback()
         raise ConflictError(
@@ -517,19 +545,17 @@ async def upload_invite_document(
     # ✅ Use "compliance" category for all compliance docs; avatar for profile pic
     category = "avatar" if field == "avatar" else "compliance"
 
-    # Registry slot name = upload field name (1:1 mapping)
-    slot_map = {name: name for name in VALID_UPLOAD_FIELDS}
-
     try:
-        file_url = await _upload_public_document(
+        await _adopt_legacy_invite_documents(db, invite)
+        file_url = await ingest_document(
             file,
-            tenant_id=invite.tenant_id,
-            category=category,
             db=db,
-            owner_type="client",
+            tenant_id=invite.tenant_id,
+            owner_type=INVITE_OWNER_TYPE,
             owner_id=invite.id,
-            slot=slot_map[field],
+            slot=field,
             tenant_name=invite.tenant.name if invite.tenant else "Agency",
+            category=category,
         )
 
         # ✅ SLOT UPSERT — stored in invite.uploaded_files

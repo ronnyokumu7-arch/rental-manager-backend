@@ -366,3 +366,167 @@ def test_activation_requirements_do_not_include_id_back_or_licence_issue_date(dr
     )
 
     assert missing_client_verification_requirements(client) == {}
+
+
+# ── Invite submit → agency dashboard ────────────────────────────────────────
+
+class _FakeResult:
+    def __init__(self, value):
+        self.value = value
+
+    def scalars(self):
+        return self
+
+    def unique(self):
+        return self
+
+    def first(self):
+        return self.value
+
+    def all(self):
+        return [] if self.value is None else list(self.value)
+
+
+class _FakeSession:
+    def __init__(self, results=()):
+        self.results = list(results)
+        self.added = []
+        self.commits = 0
+
+    async def execute(self, _statement):
+        return _FakeResult(self.results.pop(0) if self.results else None)
+
+    def add(self, value):
+        self.added.append(value)
+
+    async def flush(self):
+        return None
+
+    async def commit(self):
+        self.commits += 1
+
+    async def refresh(self, _value):
+        return None
+
+    async def rollback(self):
+        return None
+
+
+async def _none(*_args, **_kwargs):
+    return None
+
+
+@pytest.mark.asyncio
+async def test_invite_submission_clears_cached_client_list_so_agency_sees_client(monkeypatch):
+    from datetime import datetime, timezone
+    from fastapi import Request
+
+    from app.models.client_invite import ClientInvite, ClientInviteStatus
+    from app.routers import client_invites
+
+    invite = ClientInvite(
+        id=5,
+        tenant_id=7,
+        token="tok",
+        status=ClientInviteStatus.pending,
+        expires_at=datetime.now(timezone.utc) + timedelta(days=3),
+        uploaded_files={},
+    )
+    # invite lookup, invite documents, release unused, hand over, quotation
+    db = _FakeSession(results=[invite, None, None, None, None])
+    cleared = []
+
+    async def no_conflicts(*_args, **_kwargs):
+        return []
+
+    async def no_flags(*_args, **_kwargs):
+        return False, None
+
+    async def record_clear(tenant_id):
+        cleared.append((tenant_id, db.commits))
+
+    monkeypatch.setattr(client_invites, "set_public_rls_context", _none)
+    monkeypatch.setattr(client_invites, "set_rls_context", _none)
+    monkeypatch.setattr(client_invites, "collect_client_identity_conflicts", no_conflicts)
+    monkeypatch.setattr(client_invites, "compute_risk_flags", no_flags)
+    monkeypatch.setattr(client_invites, "invalidate_client_cache", record_clear)
+
+    await client_invites.submit_invite.__wrapped__(
+        request=Request({"type": "http", "method": "POST", "path": "/clients/invite/tok", "headers": []}),
+        token="tok",
+        payload=ClientIntakeCreate(**basic_client_payload(id_type="national_id")),
+        db=db,
+    )
+
+    assert invite.status == ClientInviteStatus.accepted
+    assert len(db.added) == 1
+    # Cleared for the invite's agency, and only after the client was saved.
+    assert cleared == [(7, 1)]
+
+
+@pytest.mark.asyncio
+async def test_invite_submission_ignores_portal_fields_from_the_public_form(monkeypatch):
+    from datetime import datetime, timezone
+    from fastapi import Request
+
+    from app.models.client_invite import ClientInvite, ClientInviteStatus
+    from app.routers import client_invites
+
+    invite = ClientInvite(
+        id=5, tenant_id=7, token="tok", status=ClientInviteStatus.pending,
+        expires_at=datetime.now(timezone.utc) + timedelta(days=3), uploaded_files={},
+    )
+    db = _FakeSession(results=[invite, None, None, None, None])
+
+    async def no_conflicts(*_args, **_kwargs):
+        return []
+
+    async def no_flags(*_args, **_kwargs):
+        return False, None
+
+    monkeypatch.setattr(client_invites, "set_public_rls_context", _none)
+    monkeypatch.setattr(client_invites, "set_rls_context", _none)
+    monkeypatch.setattr(client_invites, "collect_client_identity_conflicts", no_conflicts)
+    monkeypatch.setattr(client_invites, "compute_risk_flags", no_flags)
+    monkeypatch.setattr(client_invites, "invalidate_client_cache", _none)
+
+    await client_invites.submit_invite.__wrapped__(
+        request=Request({"type": "http", "method": "POST", "path": "/clients/invite/tok", "headers": []}),
+        token="tok",
+        payload=ClientIntakeCreate(**basic_client_payload(
+            id_type="national_id", is_portal_user=True, password="sneaky-password",
+        )),
+        db=db,
+    )
+
+    client = db.added[0]
+    assert not client.is_portal_user
+    assert client.password_hash is None
+
+
+
+# ── Rate limits are per visitor ─────────────────────────────────────────────
+
+def _req(headers, client=("10.0.0.1", 1234)):
+    from fastapi import Request
+    return Request({
+        "type": "http", "method": "GET", "path": "/",
+        "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()],
+        "client": client,
+    })
+
+
+def test_rate_limit_key_uses_cloudflare_visitor_address():
+    from app.core.limiter import client_ip
+    assert client_ip(_req({"CF-Connecting-IP": "41.90.1.2"})) == "41.90.1.2"
+
+
+def test_rate_limit_key_ignores_headers_a_visitor_can_set_themselves():
+    from app.core.limiter import client_ip
+    spoofed = {"X-Forwarded-For": "1.2.3.4", "True-Client-IP": "5.6.7.8"}
+    assert client_ip(_req(spoofed)) == "10.0.0.1"
+
+
+def test_rate_limit_key_ignores_a_malformed_cloudflare_header():
+    from app.core.limiter import client_ip
+    assert client_ip(_req({"CF-Connecting-IP": "not-an-ip"})) == "10.0.0.1"
