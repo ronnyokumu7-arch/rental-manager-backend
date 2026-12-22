@@ -69,6 +69,12 @@ class CycleStatement:
     payouts: Decimal
     # Trips that can't earn because no daily rate was set when they started.
     trips_without_rate: tuple[int, ...] = field(default_factory=tuple)
+    # The same money split by how it was earned, so each partner sees what fits them.
+    trip_earned: Decimal = Decimal("0.00")
+    trip_days: int = 0
+    monthly_earned: Decimal = Decimal("0.00")
+    monthly_earning_now: Decimal = Decimal("0.00")
+    personal_use: Decimal = Decimal("0.00")  # personal-use charges, part of ``deductions``
 
     @property
     def expected_payout(self) -> Decimal:
@@ -80,6 +86,7 @@ class _Earning:
     on: date
     amount: Decimal
     cleared: bool
+    monthly: bool = False
 
 
 def _effective_entries(entries: list[EntryFacts]) -> list[EntryFacts]:
@@ -101,13 +108,13 @@ def _earnings(
         if e.entry_type == "earning" and e.reverses_entry_id is None and e.assignment_id is not None
     }
     result = [
-        _Earning(on=e.period_date, amount=e.amount, cleared=True)
+        _Earning(on=e.period_date, amount=e.amount, cleared=True, monthly=e.assignment_id is not None)
         for e in _effective_entries(entries)
         if e.entry_type == "earning" and e.period_date is not None
     ]
     for day in monthly:
         if day.amount > 0 and (day.assignment_id, day.on) not in recorded_monthly:
-            result.append(_Earning(on=day.on, amount=day.amount, cleared=day.cleared))
+            result.append(_Earning(on=day.on, amount=day.amount, cleared=day.cleared, monthly=True))
     without_rate: list[int] = []
     for trip in trips:
         if (trip.rate_type or DAILY_RATE_TYPE) != DAILY_RATE_TYPE:
@@ -173,6 +180,8 @@ def cycle_statement(
         - _sum(e.amount for e in payouts if before(e.period_date))
     )
     earned_now = [e for e in cleared if within(e.on)]
+    trip_now = [e for e in earned_now if not e.monthly]
+    in_cycle_deductions = [e for e in deductions if within(e.period_date)]
 
     return CycleStatement(
         cycle=cycle,
@@ -181,7 +190,12 @@ def cycle_statement(
         earned_days=len(earned_now),
         earning_now=_sum(e.amount for e in running),
         earning_now_days=len(running),
-        deductions=_sum(e.amount for e in deductions if within(e.period_date)),
+        deductions=_sum(e.amount for e in in_cycle_deductions),
         payouts=_sum(e.amount for e in payouts if within(e.period_date)),
         trips_without_rate=tuple(sorted(without_rate)),
+        trip_earned=_sum(e.amount for e in trip_now),
+        trip_days=len(trip_now),
+        monthly_earned=_sum(e.amount for e in earned_now if e.monthly),
+        monthly_earning_now=_sum(e.amount for e in running if e.monthly),
+        personal_use=_sum(e.amount for e in in_cycle_deductions if e.assignment_id is not None),
     )

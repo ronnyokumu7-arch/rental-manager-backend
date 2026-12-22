@@ -167,3 +167,20 @@ def test_takes_effect_says_only_what_fits():
     assert "monthly rate earns from that day" in only_monthly and "trip" not in only_monthly
     only_daily = _takes_effect({"daily"}, False, True, True)
     assert "monthly" not in only_daily and "trip already running" in only_daily and "renewed lease" in only_daily
+
+
+def test_statement_splits_trip_and_monthly_money():
+    from app.partners.statements import TripFacts  # noqa: E402
+    start = date(2027, 1, 10)
+    cycle = cycle_containing(date(2027, 1, 14), start, None)
+    now = datetime(2027, 1, 14, 9, 0, tzinfo=timezone.utc)
+    monthly = earning_days(car(earns_from=start, personal_rate=D("2000")), date(2027, 1, 14), {date(2027, 1, 12)})
+    fields = TripFacts.__dataclass_fields__
+    trip_kw = dict(trip_id=5, rate=D("2500"), rate_type="daily", started_at=datetime(2027, 1, 11, 6, tzinfo=timezone.utc),
+                   ended_at=datetime(2027, 1, 12, 6, tzinfo=timezone.utc), end_reason=None)
+    trip = TripFacts(**{k: v for k, v in trip_kw.items() if k in fields})
+    st = cycle_statement(cycle, [trip], [], now, monthly)
+    assert st.trip_days == 1 and st.trip_earned == D("2500.00")
+    assert st.monthly_earned == sum((d.amount for d in monthly if d.cleared), D("0")).quantize(D("0.01"))
+    assert st.earned == st.trip_earned + st.monthly_earned
+    assert st.monthly_earning_now > 0 and st.personal_use == D("2000.00") == st.deductions

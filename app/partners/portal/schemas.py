@@ -33,6 +33,10 @@ class PortalSummaryOut(BaseModel):
     cars_total: int
     cars_on_trip: int
     earned_total: Decimal  # every kept earning since the partnership began
+    # How the partner's current cars are paid, so screens show only what fits.
+    daily_cars: int = 0
+    monthly_cars: int = 0
+    monthly_pay: Decimal = Decimal("0.00")  # the fixed pay of all monthly cars, per month
 
 
 class PortalRunningTripOut(BaseModel):
@@ -74,6 +78,7 @@ class PortalTripOut(BaseModel):
     ended_early: bool
     end_note: Optional[str]  # plain-English reason when it ended early
     rate: Optional[Decimal]
+    rate_type: Literal["daily", "monthly"] = "daily"  # monthly: covered by the car's monthly pay
     days_earned: int
     earned: Decimal
 

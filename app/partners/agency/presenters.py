@@ -73,4 +73,9 @@ def statement_out(statement: Optional[CycleStatement]) -> Optional[CycleStatemen
         payouts=statement.payouts,
         expected_payout=statement.expected_payout,
         trips_without_rate=list(statement.trips_without_rate),
+        trip_earned=statement.trip_earned,
+        trip_days=statement.trip_days,
+        monthly_earned=statement.monthly_earned,
+        monthly_earning_now=statement.monthly_earning_now,
+        personal_use=statement.personal_use,
     )

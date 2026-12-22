@@ -91,15 +91,17 @@ async def summary(partner: Partner = Depends(get_current_partner), db: AsyncSess
     agreement = await current_agreement(db, tid, pid)
     statement = await statement_for(db, tid, pid, agreement, utcnow())
 
-    cars_total = (
+    pay = (
         await db.execute(
-            select(func.count()).select_from(PartnerVehicleAssignment).where(
+            select(PartnerVehicleAssignment.rate_type, PartnerVehicleAssignment.daily_rate).where(
                 PartnerVehicleAssignment.tenant_id == tid,
                 PartnerVehicleAssignment.partner_id == pid,
                 PartnerVehicleAssignment.unassigned_at.is_(None),
             )
         )
-    ).scalar_one()
+    ).all()
+    cars_total = len(pay)
+    monthly = [rate for kind, rate in pay if kind == "monthly"]
     cars_on_trip = (
         await db.execute(
             select(func.count(func.distinct(PartnerTrip.vehicle_id))).where(
@@ -117,6 +119,9 @@ async def summary(partner: Partner = Depends(get_current_partner), db: AsyncSess
         cars_total=cars_total,
         cars_on_trip=cars_on_trip,
         earned_total=_sum(a for _, _, a in await kept_earnings(db, tid, pid)),
+        daily_cars=cars_total - len(monthly),
+        monthly_cars=len(monthly),
+        monthly_pay=_sum(monthly),
     )
 
 
@@ -285,6 +290,7 @@ async def trips(
                 ended_early=ended_early,
                 end_note=end_note(t.end_reason),
                 rate=t.rate,
+                rate_type="monthly" if t.rate_type == "monthly" else "daily",
                 days_earned=len(earned[t.id]),
                 earned=_sum(earned[t.id]),
             )

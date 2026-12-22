@@ -199,6 +199,12 @@ class CycleStatementOut(BaseModel):
     payouts: Decimal
     expected_payout: Decimal
     trips_without_rate: list[int]
+    # Split by how the money was earned (earned = trip_earned + monthly_earned).
+    trip_earned: Decimal = Decimal("0.00")
+    trip_days: int = 0
+    monthly_earned: Decimal = Decimal("0.00")
+    monthly_earning_now: Decimal = Decimal("0.00")
+    personal_use: Decimal = Decimal("0.00")  # personal-use charges, included in deductions
 
 
 class LedgerEntryOut(BaseModel):
