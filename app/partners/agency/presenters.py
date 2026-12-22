@@ -52,7 +52,7 @@ def vehicle_out(assignment: PartnerVehicleAssignment, vehicle: Vehicle) -> Assig
 
 
 def _personal(rate, rate_type, personal):
-    """What a personal-use day costs on a monthly car: the agency's price, or monthly / 30."""
+    """What a personal-use day costs on a monthly car: the agency's price, or 5% of the monthly pay."""
     if rate is None or rate_type != "monthly":
         return None
     return personal_day_price(rate, personal)

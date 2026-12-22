@@ -337,7 +337,7 @@ class PartnerVehicleAssignment(Base, AuditMixin):
     proposed_rate_type = Column(String(10), nullable=True)
     # Monthly cars: first day they earn (the day they joined a signed partnership).
     earns_from = Column(Date, nullable=True)
-    # Monthly cars: what each approved personal-use day costs the partner. NULL = monthly / 30.
+    # Monthly cars: what each approved personal-use day costs the partner. NULL = 5% of the monthly pay.
     personal_rate = Column(Numeric(10, 2), nullable=True)
     proposed_personal_rate = Column(Numeric(10, 2), nullable=True)
     assigned_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())

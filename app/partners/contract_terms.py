@@ -89,7 +89,7 @@ DEFAULT_CLAUSES: tuple[Clause, ...] = (
         "The Agency agrees if no trip is booked on those days. "
         "The car keeps earning its share of the month. "
         "Each personal-use day costs the personal-use price listed above for that car. "
-        "If the Agency did not set one, a day costs the monthly rate divided by 30. "
+        "If the Agency did not set one, a day costs 5% of the monthly rate. "
         "The Partner sees the total cost before asking. "
         "The cost is taken from the Partner's pay for each day once it has passed, and shows in their account. "
         "Days away for a service cost nothing. "
@@ -235,7 +235,7 @@ def rate_text(rate: Decimal, rate_type: Optional[str]) -> str:
 
 def car_rate_terms(assignment, *, proposed: bool = False) -> dict:
     """A car's money terms as printed in a contract or add-on: rate, rate type and,
-    for monthly cars, what a personal-use day costs (agency price, or monthly / 30)."""
+    for monthly cars, what a personal-use day costs (agency price, or 5% of the monthly pay)."""
     from app.partners.monthly import personal_day_price  # local: keeps this module's imports light
 
     rate = assignment.proposed_daily_rate if proposed else assignment.daily_rate

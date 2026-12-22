@@ -12,7 +12,8 @@ Rule (agreed with product, 2026-12-22):
   lease's last day.
 * Personal use (revised 2026-12-22): an approved PERSONAL-use day still earns its
   share, and the partner is charged the car's personal-use price for it (set by
-  the agency in the contract; without one, the monthly amount / 30). Taking the
+  the agency in the contract; without one, 5% of the monthly amount, decided
+  2026-12-22; cars set up before then had monthly / 30 written onto them). Taking the
   car out of business can cost the agency its best days, so the agency prices it.
   Service days cost nothing.
 * A day counts once it is over (Nairobi time). Today is "earning now".
@@ -74,11 +75,15 @@ def day_share(monthly_rate: Decimal, day: date, starts_on: date, payout_day: Opt
     return _round(rate * k / days) - _round(rate * (k - 1) / days)
 
 
+# Without an agency price, a personal-use day costs this share of the monthly pay.
+DEFAULT_PERSONAL_SHARE = Decimal("0.05")
+
+
 def personal_day_price(monthly_rate: Decimal, personal_rate: Optional[Decimal]) -> Decimal:
-    """What one personal-use day costs the partner."""
+    """What one personal-use day costs the partner: the agency's price, or 5% of the monthly pay."""
     if personal_rate is not None and Decimal(personal_rate) > 0:
         return _round(Decimal(personal_rate))
-    return _round(Decimal(monthly_rate) / 30)
+    return _round(Decimal(monthly_rate) * DEFAULT_PERSONAL_SHARE)
 
 
 def earning_days(car: MonthlyCar, today: date, personal_days: Iterable[date] = ()) -> list[MonthlyDay]:

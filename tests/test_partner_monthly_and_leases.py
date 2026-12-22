@@ -63,9 +63,13 @@ def test_personal_days_earn_their_share_and_are_charged_the_agency_price():
     assert all(d.amount > 0 for d in days)
 
 
-def test_personal_price_falls_back_to_a_thirtieth():
-    assert personal_day_price(D("45000"), None) == D("1500.00")
+def test_personal_price_falls_back_to_five_percent():
+    # Default since 2026-12-22: 5% of the monthly pay (was monthly / 30).
+    assert personal_day_price(D("45000"), None) == D("2250.00")
+    assert personal_day_price(D("55000"), None) == D("2750.00")
+    assert personal_day_price(D("33333"), None) == D("1666.65")
     assert personal_day_price(D("45000"), D("2500")) == D("2500.00")
+    assert personal_day_price(D("45000"), D("0")) == D("2250.00")
 
 
 def test_statement_counts_monthly_days_and_charges_once():

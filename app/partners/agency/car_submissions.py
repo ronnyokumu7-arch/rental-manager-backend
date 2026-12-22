@@ -45,7 +45,7 @@ class ApproveCarIn(BaseModel):
 
     # The partner's rate, per day or per month as the partner chose in the offer.
     partner_daily_rate: Decimal = Field(..., gt=0, le=MAX_AMOUNT, max_digits=10, decimal_places=2)
-    # Monthly cars: what a personal-use day costs the partner (empty = monthly / 30).
+    # Monthly cars: what a personal-use day costs the partner (empty = 5% of the monthly pay).
     personal_rate: Optional[Decimal] = Field(default=None, gt=0, le=MAX_AMOUNT, max_digits=10, decimal_places=2)
     client_daily_rate: Decimal = Field(..., gt=0, le=MAX_AMOUNT, max_digits=10, decimal_places=2)
     current_mileage: Optional[int] = Field(default=None, ge=0, le=2_000_000)

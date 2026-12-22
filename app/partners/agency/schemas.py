@@ -85,7 +85,7 @@ RateType = Literal["daily", "monthly"]
 
 class _CarRate(_Strict):
     """A car's partner rate: per day (trip days) or per month (fixed), and for monthly
-    cars what a personal-use day costs the partner (empty = monthly amount / 30)."""
+    cars what a personal-use day costs the partner (empty = 5% of the monthly amount)."""
 
     daily_rate: Decimal = Field(..., gt=0, le=MAX_AMOUNT, max_digits=10, decimal_places=2)
     rate_type: Optional[RateType] = None
@@ -180,8 +180,8 @@ class AssignedVehicleOut(BaseModel):
     assigned_at: datetime
     waiting_for_contract: bool = False  # assigned before the contract is signed; earns nothing yet
     rate_type: str = "daily"  # daily_rate is per month when "monthly"
-    personal_rate: Optional[Decimal] = None  # monthly: what a personal-use day costs (agency price or monthly / 30)
-    personal_rate_set: bool = False  # the agency set its own price (else monthly / 30)
+    personal_rate: Optional[Decimal] = None  # monthly: what a personal-use day costs (agency price or 5% of monthly)
+    personal_rate_set: bool = False  # the agency set its own price (else 5% of monthly)
     proposed_daily_rate: Optional[Decimal] = None  # a new rate waiting for the partner to sign an add-on
     proposed_rate_type: Optional[str] = None
     proposed_personal_rate: Optional[Decimal] = None

@@ -203,7 +203,7 @@ def _rate_change(a: PartnerVehicleAssignment, v: Vehicle) -> dict:
         "new_rate": new["daily_rate"],
         "new_rate_type": new["rate_type"],
         "new_personal_rate": new["personal_rate"],
-        # What the agency actually set (None = monthly / 30), so signing applies exactly it.
+        # What the agency actually set (None = 5% of the monthly pay), so signing applies exactly it.
         "new_personal_price_set": money_text(a.proposed_personal_rate) if a.proposed_personal_rate else None,
     }
 
