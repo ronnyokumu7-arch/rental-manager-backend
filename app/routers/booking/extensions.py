@@ -83,6 +83,7 @@ async def apply_booking_change(
         new_pickup_raw=payload.new_pickup_at,
         new_return_raw=payload.new_return_at,
         note=payload.note,
+        refund=payload.refund,
     )
 
 

@@ -489,19 +489,20 @@ async def refresh_token(
     user = user_res.scalar_one_or_none()
 
     # Sessions from before the latest password change are over (covers an admin
-    # setting the password too, which doesn't end sessions itself).
+    # setting the password too, which doesn't end sessions itself), and so are
+    # sessions from before an admin signed this person out everywhere.
     if (
         user is not None
-        and user.password_changed_at is not None
+        and user.sessions_valid_from is not None
         and chosen.created_at is not None
-        and _as_utc(chosen.created_at) < _as_utc(user.password_changed_at)
+        and _as_utc(chosen.created_at) < _as_utc(user.sessions_valid_from)
     ):
         chosen.revoked = True
         chosen.revoked_at = chosen.revoked_at or now
         chosen.rotated_at = None
         await db.commit()
         response.delete_cookie(REFRESH_COOKIE_NAME, path="/")
-        raise AuthenticationError(message="Your password was changed. Please log in again.")
+        raise AuthenticationError(message="You were signed out. Please log in again.")
 
     if not user or not user.is_active or user.is_suspended:
         chosen.revoked = True

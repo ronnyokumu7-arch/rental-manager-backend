@@ -63,10 +63,14 @@ from app.routers import (
     users,
     vehicles,
     vault,
+    refunds,
+    cancellation_rules,
 )
 
 from app.endpoints.health import router as agency_health_router
 from app.partners.router import router as partner_router
+from app.realtime.router import router as live_router
+from app.realtime.hub import hub as live_hub, listen_dsn
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
@@ -104,6 +108,9 @@ async def lifespan(app: FastAPI):
 
     # ✅ 4. Start background scheduler
     start_scheduler()
+
+    # ✅ 5. Listen for saved changes so open screens update themselves (see app/realtime)
+    live_hub.start(listen_dsn(settings.database_url))
     
     yield
     
@@ -111,6 +118,7 @@ async def lifespan(app: FastAPI):
     print("🔄 Shutting down application gracefully...")
     
     stop_scheduler()
+    await live_hub.stop()
     
     try:
         from app.services.browser_pool import browser_pool
@@ -226,6 +234,8 @@ routers = [
     system,
     user_preferences,
     vault,
+    refunds,
+    cancellation_rules,
     files,
     health,
     notifications,  # ✅ ADDED: Notifications router
@@ -239,3 +249,5 @@ for router in routers:
 app.include_router(agency_health_router, prefix="/api/v1")
 # Partner portal: its own auth, its own tokens, isolated by RLS.
 app.include_router(partner_router, prefix="/api/v1")
+# Live change streams for every portal (Server-Sent Events).
+app.include_router(live_router, prefix="/api/v1")

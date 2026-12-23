@@ -1,4 +1,4 @@
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Text, Index
+from sqlalchemy import Numeric, Boolean, Column, DateTime, ForeignKey, Integer, String, Text, Index
 from sqlalchemy.orm import relationship
 
 from app.core.phone import standard_phone_fields
@@ -51,6 +51,13 @@ class TenantProfile(Base, AuditMixin):
     bank_name = Column(String(100), nullable=True)             # EFT/RTGS bank
     bank_account = Column(String(34), nullable=True)           # Bank account number
     bank_account_name = Column(String(150), nullable=True)     # Falls back to company_name
+
+    # ✅ Cancellation rules (used by guided cancel; defaults match the default
+    #    contract wording: free until 24h before pickup, then one day's rental;
+    #    a no-show pays the whole booking).
+    cancel_free_hours = Column(Integer, nullable=False, default=24, server_default="24")
+    cancel_late_fee_days = Column(Numeric(4, 1), nullable=False, default=1, server_default="1")
+    no_show_fee_percent = Column(Integer, nullable=False, default=100, server_default="100")
 
     # Relationships
     tenant = relationship("Tenant", back_populates="profile", foreign_keys=[tenant_id])

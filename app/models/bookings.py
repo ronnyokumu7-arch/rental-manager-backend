@@ -97,6 +97,18 @@ class Booking(Base, AuditMixin):
     is_archived = Column(Boolean, default=False, nullable=False)
     archived_at = Column(DateTime(timezone=True), nullable=True)
 
+    # ── Close-out (phase 7) ──
+    # Security deposit asked for this booking (copied from the car; staff can change
+    # it until check-in). Held money: paid on its own "deposit" invoice.
+    deposit_amount = Column(Numeric(10, 2), nullable=False, default=0, server_default="0")
+    # Odometer readings (km). Pickup: when the trip starts; return: at check-in.
+    pickup_mileage = Column(Integer, nullable=True)
+    return_mileage = Column(Integer, nullable=True)
+    # When the car was checked in (mileage, extra charges, deposit settled).
+    checked_in_at = Column(DateTime(timezone=True), nullable=True)
+    checked_in_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    check_in_note = Column(Text, nullable=True)
+
     # Relationships
     tenant = relationship("Tenant", back_populates="bookings", foreign_keys=[tenant_id])
     client = relationship("Client", back_populates="bookings", foreign_keys=[client_id])
@@ -116,6 +128,11 @@ class Booking(Base, AuditMixin):
             name="ck_bookings_early_end_reason",
         ),
         CheckConstraint("total_amount >= 0", name="ck_bookings_total_amount_non_negative"),
+        CheckConstraint("deposit_amount >= 0", name="ck_bookings_deposit_non_negative"),
+        CheckConstraint(
+            "return_mileage IS NULL OR pickup_mileage IS NULL OR return_mileage >= pickup_mileage",
+            name="ck_bookings_return_mileage_after_pickup",
+        ),
         CheckConstraint("daily_rate >= 0", name="ck_bookings_daily_rate_non_negative"),
         CheckConstraint("toll_fees >= 0", name="ck_bookings_toll_fees_non_negative"),
         CheckConstraint("parking_fees >= 0", name="ck_bookings_parking_fees_non_negative"),

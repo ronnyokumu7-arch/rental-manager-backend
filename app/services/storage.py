@@ -38,12 +38,13 @@ MAX_FILE_SIZES = {
     "avatar": 10 * 1024 * 1024,      # 10MB raw (compressed to 1MB stored)
     "compliance": 25 * 1024 * 1024,   # 25MB raw (compressed to 4MB stored)
     "contract": 10 * 1024 * 1024,     # 10MB (PDFs, no compression)
-    "vetting": 15 * 1024 * 1024,      # ✅ NEW: 15MB for selfie with ID (compressed to ~2MB)
+    "vetting": 15 * 1024 * 1024,
+    "vehicle": 15 * 1024 * 1024,     # car photos (compressed like compliance images)      # ✅ NEW: 15MB for selfie with ID (compressed to ~2MB)
     "default": 10 * 1024 * 1024,      # 10MB fallback
 }
 
 # ✅ SECURITY: Valid categories (prevents arbitrary folder creation)
-VALID_CATEGORIES = {"avatar", "compliance", "contract", "vetting", "misc"}
+VALID_CATEGORIES = {"avatar", "compliance", "contract", "vetting", "misc", "vehicle"}
 
 # Cloudinary is an optional dependency; module still works if not installed.
 try:

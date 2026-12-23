@@ -18,6 +18,10 @@ from app.models.tenant_profile import TenantProfile
 from app.models.tenants import Tenant
 from app.models.users import User
 from app.models.vehicles import Vehicle
+from app.models.vehicle_photo import VehiclePhoto
+from app.models.refunds import Refund, RefundKind, RefundStatus
+from app.models.contract_versions import ContractVersion
+from app.models.booking_charges import BookingCharge, ChargeKind, ChargeStatus
 from app.models.activity_log import ActivityLog
 from app.models.role_template import RoleTemplate
 from app.models.task import Task
@@ -84,6 +88,14 @@ __all__ = [
     "QuotationStatus",
     "ClientLoginCode",
     "ClientTrustedDevice",
+    "VehiclePhoto",
+    "Refund",
+    "ContractVersion",
+    "RefundStatus",
+    "RefundKind",
+    "BookingCharge",
+    "ChargeKind",
+    "ChargeStatus",
 ]
 from app.models.quotations import Quotation, QuotationStatus
 from app.models.client_login_code import ClientLoginCode, ClientTrustedDevice

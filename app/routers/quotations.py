@@ -123,6 +123,7 @@ async def view_public_quotation(request: Request, token: str, db: AsyncSession =
             Invoice.booking_id == quotation.booking_id,
             Invoice.tenant_id == quotation.tenant_id,
             Invoice.doc_type == "invoice",
+            Invoice.invoice_kind.notin_(("deposit", "extras")),
         ).order_by(Invoice.created_at.desc()))).scalars().first()
         contract = (await db.execute(select(Contract).where(
             Contract.booking_id == quotation.booking_id,

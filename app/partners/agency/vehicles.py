@@ -19,7 +19,7 @@ from app.partners.agency.presenters import vehicle_out
 from app.partners.agency.schemas import VehicleAssignIn, VehicleRateIn
 from app.partners.addendums import record_take_back, replace_rate
 from app.partners.contracts import ensure_cars_can_change, reference as contract_reference, signed_contract, signer_name
-from app.partners.models import PartnerNotification, PartnerTrip, PartnerTripStatus, PartnerVehicleAssignment
+from app.partners.models import Partner, PartnerNotification, PartnerTrip, PartnerTripStatus, PartnerVehicleAssignment
 from app.partners.security import utcnow
 from app.schemas.standard_response import success_with_data
 from app.services.activity_logs.service import ActivityLogService
@@ -277,3 +277,37 @@ async def remove_vehicle(
         f"{vehicle.plate_number} no longer belongs to {partner.full_name}. Its earnings history is kept.",
         {"vehicle_id": vehicle.id},
     )
+
+
+@router.get("/vehicles/{vehicle_id}/owner")
+async def vehicle_owner(
+    vehicle_id: int,
+    user: User = Depends(require_partner_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Who owns this car, for the car's page: the partner it's assigned to now, or null."""
+    row = (
+        await db.execute(
+            select(PartnerVehicleAssignment, Partner)
+            .join(Partner, Partner.id == PartnerVehicleAssignment.partner_id)
+            .where(
+                PartnerVehicleAssignment.tenant_id == user.tenant_id,
+                PartnerVehicleAssignment.vehicle_id == vehicle_id,
+                PartnerVehicleAssignment.unassigned_at.is_(None),
+            )
+        )
+    ).first()
+    if row is None:
+        return {"owner": None}
+    assignment, partner = row
+    return {
+        "owner": {
+            "partner_id": partner.id,
+            "full_name": partner.full_name,
+            "phone_number": partner.phone_number,
+            "rate": float(assignment.daily_rate),
+            "rate_type": assignment.rate_type,
+            "earns_from": assignment.earns_from.isoformat() if assignment.earns_from else None,
+            "assigned_at": assignment.assigned_at.isoformat() if assignment.assigned_at else None,
+        }
+    }

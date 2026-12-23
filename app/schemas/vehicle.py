@@ -26,6 +26,8 @@ class VehicleBase(BaseModel):
     
     # ✅ AGENCY PRICING: What the end-client pays per day.
     daily_rate: Decimal = Field(..., ge=0, decimal_places=2)
+    # Security deposit the client pays for this car (0 = none). Bookings copy it.
+    deposit_amount: Decimal = Field(default=Decimal("0"), ge=0, le=100_000_000, decimal_places=2)
     
     current_mileage: int = Field(default=0, ge=0)
     next_service_km: Optional[int] = Field(default=None, ge=0)
@@ -81,6 +83,7 @@ class VehicleUpdate(BaseModel):
     body_type: Optional[BodyType] = None
     seats: Optional[int] = Field(default=None, ge=1, le=MAX_SEATS)
     daily_rate: Optional[Decimal] = Field(default=None, ge=0, decimal_places=2)
+    deposit_amount: Optional[Decimal] = Field(default=None, ge=0, le=100_000_000, decimal_places=2)
     current_mileage: Optional[int] = Field(default=None, ge=0)
     next_service_km: Optional[int] = Field(default=None, ge=0)
     insurance_number: Optional[str] = Field(default=None, max_length=100)

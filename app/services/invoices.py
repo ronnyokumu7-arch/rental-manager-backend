@@ -109,6 +109,132 @@ def apply_booking_change_to_invoice(
         invoice.discount_reason = None
 
 
+def _lower_invoice(invoice: Invoice, cut: Decimal, now: datetime) -> bool:
+    """Lower an invoice by `cut` for a shorter booking. It may drop below what was
+    paid: the difference is then owed back to the client (booking_money). Any
+    discount keeps its amount. Returns True when the invoice became void."""
+    new_due = (Decimal(invoice.amount_due or 0) - cut).quantize(CENT, rounding=ROUND_HALF_UP)
+    discount = Decimal(invoice.discount_amount or 0)
+    invoice.amount_due, invoice.discount_amount, invoice.discount_percent = calculate_invoice_adjustment(
+        new_due + discount, new_due
+    )
+    paid = Decimal(invoice.amount_paid or 0)
+    if new_due == 0 and paid == 0:
+        invoice.status = InvoiceStatus.void
+        invoice.share_token = None          # its payment link stops
+        return True
+    if paid >= new_due:
+        invoice.status = InvoiceStatus.paid
+        invoice.paid_at = invoice.paid_at or now
+    return False
+
+
+def _raise_invoice(invoice: Invoice, add: Decimal) -> None:
+    """Raise an overpaid invoice back up (the client's extra money pays for added days)."""
+    new_due = (Decimal(invoice.amount_due or 0) + add).quantize(CENT, rounding=ROUND_HALF_UP)
+    discount = Decimal(invoice.discount_amount or 0)
+    invoice.amount_due, invoice.discount_amount, invoice.discount_percent = calculate_invoice_adjustment(
+        new_due + discount, new_due
+    )
+
+
+async def match_invoices_to_change(
+    booking: Booking,
+    db: AsyncSession,
+    delta: Decimal,
+    *,
+    credit: Decimal = Decimal("0"),
+) -> dict:
+    """Make the booking's invoices follow a price change (booking.total_amount is
+    already the new price). Flush-only.
+
+    Shorter (delta < 0): unpaid amounts are lowered first, then paid invoices,
+      newest first. An invoice may end below what was paid → money owed back.
+      An unpaid invoice lowered to 0 is voided.
+    Longer (delta > 0): first uses `credit` (money the client is owed back) by
+      raising overpaid invoices; the rest goes on an open invoice, or a new
+      "extra days" invoice when everything is paid.
+    No real invoice yet: a live quotation takes the new price (it becomes the
+      invoice when accepted); with no quotation either, the invoice is made now.
+    """
+    delta = Decimal(delta)
+    now = datetime.now(timezone.utc)
+    docs = (
+        await db.execute(
+            select(Invoice)
+            .where(
+                Invoice.booking_id == booking.id,
+                Invoice.tenant_id == booking.tenant_id,
+                Invoice.status != InvoiceStatus.void,
+            )
+            .order_by(Invoice.created_at.desc(), Invoice.id.desc())
+            .with_for_update()
+        )
+    ).scalars().all()
+    # The booking's price only: the deposit and extra charges don't follow its dates.
+    real = [inv for inv in docs if inv.doc_type == "invoice" and inv.invoice_kind not in ("deposit", "extras")]
+    quotes = [inv for inv in docs if inv.doc_type == "quotation"]
+    out: dict = {"lowered": [], "raised": [], "voided": [], "extension_invoice": None, "quotation": None}
+
+    if not real:
+        if quotes:
+            quotes[0].amount_due = booking.total_amount
+            out["quotation"] = quotes[0].id
+        else:
+            out["created"] = (await ensure_invoice_for_booking(booking, db)).id
+        return out
+
+    if delta < 0:
+        remaining = -delta
+        # 1) unpaid amounts first
+        for inv in real:
+            unpaid = max(Decimal(0), Decimal(inv.amount_due or 0) - Decimal(inv.amount_paid or 0))
+            cut = min(remaining, unpaid)
+            if cut > 0:
+                if _lower_invoice(inv, cut, now):
+                    out["voided"].append(inv.id)
+                else:
+                    out["lowered"].append(inv.id)
+                remaining -= cut
+        # 2) then what was paid (becomes money owed back)
+        for inv in real:
+            if remaining <= 0:
+                break
+            if inv.status == InvoiceStatus.void:
+                continue
+            cut = min(remaining, Decimal(inv.amount_due or 0))
+            if cut > 0:
+                if _lower_invoice(inv, cut, now):
+                    out["voided"].append(inv.id)
+                elif inv.id not in out["lowered"]:
+                    out["lowered"].append(inv.id)
+                remaining -= cut
+        return out
+
+    if delta > 0:
+        remaining = delta
+        absorb = min(remaining, max(Decimal(0), Decimal(credit)))
+        for inv in real:
+            if absorb <= 0:
+                break
+            over = Decimal(inv.amount_paid or 0) - Decimal(inv.amount_due or 0)
+            add = min(absorb, over)
+            if add > 0:
+                _raise_invoice(inv, add)
+                out["raised"].append(inv.id)
+                absorb -= add
+                remaining -= add
+        if remaining > 0:
+            open_invoice = next((inv for inv in real if inv.status in OPEN_INVOICE_STATUSES), None)
+            if open_invoice:
+                apply_booking_change_to_invoice(open_invoice, booking.total_amount, remaining)
+                open_invoice.due_date = booking.end_date
+                out["raised"].append(open_invoice.id)
+            else:
+                out["extension_invoice"] = (await create_extension_invoice(booking, db, remaining)).id
+    return out
+
+
 async def create_extension_invoice(
     booking: Booking,
     db: AsyncSession,
@@ -174,7 +300,11 @@ async def create_invoice_for_booking(
     """
     existing_stmt = (
         select(Invoice)
-        .where(Invoice.booking_id == booking.id, Invoice.doc_type == "invoice")
+        .where(
+            Invoice.booking_id == booking.id,
+            Invoice.doc_type == "invoice",
+            Invoice.invoice_kind.notin_(("deposit", "extras")),
+        )
         .order_by(Invoice.created_at.desc())
         .with_for_update()
     )
@@ -302,6 +432,8 @@ async def create_invoice_for_booking(
         notes=notes,
     )
     db.add(db_invoice)
+    await db.flush()
+    await _sync_deposit(db, booking)
 
     await db.commit()
     await db.refresh(db_invoice)
@@ -344,7 +476,15 @@ async def ensure_invoice_for_booking(
     _ensure_share_token(invoice, days=30)
     db.add(invoice)
     await db.flush()
+    await _sync_deposit(db, booking)
     return invoice
+
+
+async def _sync_deposit(db: AsyncSession, booking: Booking) -> None:
+    """The deposit is asked for together with the booking invoice."""
+    from app.services.deposits import sync_deposit
+
+    await sync_deposit(db, booking)
 
 
 # =============================================================================
@@ -424,4 +564,5 @@ async def morph_quotation_to_invoice(
     _ensure_share_token(quotation)
 
     await db.flush()      # caller commits
+    await _sync_deposit(db, booking)
     return quotation

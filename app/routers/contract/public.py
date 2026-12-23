@@ -188,6 +188,7 @@ async def view_contract_public(request: Request, token: str, db=Depends(get_db))
             Invoice.booking_id == booking.id,
             Invoice.tenant_id == contract.tenant_id,
             Invoice.doc_type == "invoice",
+            Invoice.invoice_kind.notin_(("deposit", "extras")),
             Invoice.status != InvoiceStatus.void,
             Invoice.status != InvoiceStatus.paid,
             Invoice.amount_due > func.coalesce(Invoice.amount_paid, 0),

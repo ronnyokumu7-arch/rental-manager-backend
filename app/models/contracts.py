@@ -52,6 +52,10 @@ class Contract(Base, AuditMixin):
     handover_signature_image_path = Column(String(500), nullable=True)
     # 4. Timestamp of when the client signed the handover checklist
     handover_signed_at = Column(DateTime(timezone=True), nullable=True)
+
+    # Which version the client is (re)signing. Goes up by one each time the dates
+    # change after the client signed; the signed version is kept in contract_versions.
+    version = Column(Integer, nullable=False, default=1, server_default="1")
     
     # Relationships
     booking = relationship("Booking", back_populates="contract", foreign_keys=[booking_id])

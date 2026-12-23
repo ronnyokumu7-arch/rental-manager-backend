@@ -40,6 +40,14 @@ class User(Base, AuditMixin):
     last_login_at = Column(DateTime(timezone=True), nullable=True)
     # Access tokens issued before this stop working (set on every password change).
     password_changed_at = Column(DateTime(timezone=True), nullable=True)
+    # Set when an admin signs this person out everywhere; sign-ins from before it stop working.
+    sessions_ended_at = Column(DateTime(timezone=True), nullable=True)
+
+    @property
+    def sessions_valid_from(self):
+        """Sign-ins (access and refresh tokens) from before this moment are over."""
+        stamps = [s for s in (self.password_changed_at, self.sessions_ended_at) if s is not None]
+        return max(stamps) if stamps else None
     
     # Compliance (Required for Drivers/Staff)
     id_number = Column(String(50), nullable=True)

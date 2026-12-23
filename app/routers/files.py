@@ -38,7 +38,7 @@ SIGNED_URL_TTL_SECONDS = 600
 
 # ✅ SECURITY: Valid categories (prevents arbitrary folder access)
 # ✅ FIX: Added "vetting" to allow signed URL generation for vetting selfies
-VALID_CATEGORIES = {"avatar", "compliance", "contract", "vetting", "misc"}
+VALID_CATEGORIES = {"avatar", "compliance", "contract", "vetting", "misc", "vehicle"}
 
 
 def _get_upload_dir() -> Path:

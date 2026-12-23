@@ -55,8 +55,11 @@ async def _reset_schema(conn):
 
 
 @asynccontextmanager
-async def fresh_database(wanted_tables):
-    """Yield (session, engine) on a freshly built schema; wipe it afterwards."""
+async def fresh_database(wanted_tables, *, autoflush=True):
+    """Yield (session, engine) on a freshly built schema; wipe it afterwards.
+
+    autoflush=False matches the app's real sessions (app/db/database.py): code
+    must flush itself before reading back what it just changed."""
     assert is_safe_local_test_db(TEST_DB), "refusing to touch a non-test database"
 
     import app.models  # noqa: F401  (register every table)
@@ -69,7 +72,9 @@ async def fresh_database(wanted_tables):
         await conn.run_sync(
             Base.metadata.create_all, tables=tables_with_references(Base.metadata, wanted_tables)
         )
-    session = async_sessionmaker(engine, class_=RlsAsyncSession, expire_on_commit=False)()
+    session = async_sessionmaker(
+        engine, class_=RlsAsyncSession, expire_on_commit=False, autoflush=autoflush
+    )()
     try:
         yield session, engine
     finally:

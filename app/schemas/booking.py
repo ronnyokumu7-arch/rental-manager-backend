@@ -88,6 +88,11 @@ class CancelBookingPayload(BaseModel):
         ..., description="client_cancelled | agency_cancelled | no_show | expired_unpaid",
     )
     note: Optional[str] = Field(default=None, max_length=500)
+    # What the client pays for cancelling. Left out: the agency's rule decides.
+    fee: Optional[Decimal] = Field(default=None, ge=0, decimal_places=2)
+    # How much of any overpayment goes back to the client (0 = no refund).
+    # Required when the client paid more than the fee.
+    refund: Optional[Decimal] = Field(default=None, ge=0, decimal_places=2)
 
 
 class EndTripEarlyPayload(BaseModel):
@@ -111,6 +116,8 @@ class ActivateBookingPayload(BaseModel):
     bypass_handover defaults to False so existing calls without a body keep working.
     """
     bypass_handover: bool = False
+    # Odometer at pickup (km). Left out: the car's last reading is used.
+    pickup_mileage: Optional[int] = Field(default=None, ge=0, le=5_000_000)
 
 
 class BookingOut(BaseModel):
@@ -159,6 +166,12 @@ class BookingOut(BaseModel):
 
     driver_id: Optional[int] = None
 
+    # Close-out: deposit asked, odometer readings, check-in.
+    deposit_amount: Decimal = Decimal("0")
+    pickup_mileage: Optional[int] = None
+    return_mileage: Optional[int] = None
+    checked_in_at: Optional[datetime] = None
+
     client_provided_driver: bool = False
     client_driver_name: Optional[str] = None
     client_driver_phone: Optional[str] = None
@@ -198,6 +211,9 @@ class ChangeBookingPayload(BaseModel):
     new_pickup_at: Optional[datetime] = None
     new_return_at: Optional[datetime] = None
     note: Optional[str] = Field(default=None, max_length=500)
+    # How much of any overpayment goes back to the client (0 = no refund).
+    # Required when the change leaves the client overpaid.
+    refund: Optional[Decimal] = Field(default=None, ge=0, decimal_places=2)
 
     @model_validator(mode="after")
     def check_something(self):
@@ -240,6 +256,16 @@ class ChangeSideOut(BaseModel):
     lines: List[QuoteLineOut] = []
 
 
+class ChangeMoneyOut(BaseModel):
+    """The booking's money after the change (same rules as the booking page)."""
+    kept: Decimal              # what the client has paid, less refunds
+    charged_before: Decimal
+    charged_after: Decimal
+    overpaid: Decimal = Decimal(0)  # most that could go back; the agency chooses
+    refund_owed: Decimal       # same as overpaid (kept for older screens)
+    client_owes: Decimal       # still to collect after the change
+
+
 class ChangeQuoteOut(BaseModel):
     kind: str                 # extend | reduce | reschedule
     current: ChangeSideOut
@@ -249,3 +275,7 @@ class ChangeQuoteOut(BaseModel):
     direction: str            # charge | credit | none
     new_total: Decimal
     currency_code: str
+    money: Optional[ChangeMoneyOut] = None
+    # "resign": the client signed, so the signed version is kept and they sign again
+    # "updates": not signed yet, the contract simply shows the new dates
+    contract: Optional[str] = None

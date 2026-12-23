@@ -44,6 +44,7 @@ from ._helpers import (
 
 router = APIRouter() 
 
+STAFF_DEFAULT_PERMISSIONS = ("view_dashboard", "view_bookings", "view_clients")
 admin_or_above = Depends(require_role([UserRole.super_admin, UserRole.tenant_admin]))
 super_admin_only = Depends(require_role([UserRole.super_admin]))
 
@@ -288,6 +289,18 @@ async def update_user(
         # tenant_id cannot change here, so we validate against the user's existing tenant
         await _validate_tenant_for_role(db, new_role, user.tenant_id)
         _enforce_create_permission(current_user, new_role, user.tenant_id)
+
+    # Demoting an admin: their full access must not carry over into a staff role.
+    if (
+        safe_update_data.get("role") == UserRole.tenant_staff
+        and user.role == UserRole.tenant_admin
+        and "permissions" not in safe_update_data
+    ):
+        template = (await db.execute(select(RoleTemplate).where(
+            RoleTemplate.tenant_id == user.tenant_id,
+            RoleTemplate.job_title == safe_update_data.get("job_title", user.job_title),
+        ))).scalars().first()
+        safe_update_data["permissions"] = template.permissions if template else list(STAFF_DEFAULT_PERMISSIONS)
 
     if "job_title" in safe_update_data or "department" in safe_update_data:
         _validate_job_title_and_department(

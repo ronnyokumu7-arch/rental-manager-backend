@@ -22,7 +22,7 @@ from app.models.bookings import Booking
 from app.models.invoices import Invoice, InvoiceStatus
 from app.models.payments import Payment, PaymentStatus
 from app.models.users import User
-from app.schemas.payment import PaymentOut, PaymentVoid
+from app.schemas.payment import PaymentOut, PaymentReject, PaymentVoid
 from app.services.cache import (
     invalidate_invoice_cache,
     invalidate_payment_cache,
@@ -264,3 +264,57 @@ async def void_payment(
         logger.exception("Failed to log payment void")
     
     return payment
+
+
+@router.post("/{payment_id}/reject", response_model=PaymentOut)
+@limiter.limit("10/minute")
+async def reject_payment(
+    request: Request,
+    payment_id: int,
+    payload: PaymentReject,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_active_subscription),
+):
+    """Turn down a payment the client reported (the money never arrived, wrong
+    amount, wrong reference). The invoice is unchanged, the report stays as a
+    record marked failed, and the client can report a payment again."""
+    payment = await get_authorized_payment_async(payment_id, current_user, db, for_update=True)
+    if payment.status != PaymentStatus.pending:
+        raise BadRequestError(
+            title="Payment Is Not Awaiting Confirmation",
+            message="Only payments the client reported and nobody has checked yet can be rejected.",
+        )
+
+    reason = payload.reason.strip()
+    payment.status = PaymentStatus.failed
+    note = f"Not accepted by the agency: {reason}"  # read back by the booking overview
+    payment.notes = f"{payment.notes}\n{note}".strip() if payment.notes else note
+    await db.commit()
+    await db.refresh(payment)
+    await invalidate_payment_cache(payment.tenant_id)
+    await invalidate_invoice_cache(payment.tenant_id)
+
+    try:
+        invoice = await db.get(Invoice, payment.invoice_id)
+        await PaymentActivityLogger.on_failed(
+            db=db,
+            tenant_id=payment.tenant_id,
+            user_id=current_user.id,
+            payment=payment,
+            reason=reason,
+            invoice_number=invoice.invoice_number if invoice else None,
+        )
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        logger.exception("Failed to log rejected payment")
+
+    # Reload with its invoice → booking → client so the reply can be built
+    # without lazy loading (which async sessions can't do).
+    return (
+        await db.execute(
+            select(Payment)
+            .options(selectinload(Payment.invoice).selectinload(Invoice.booking).selectinload(Booking.client))
+            .where(Payment.id == payment_id, Payment.tenant_id == payment.tenant_id)
+        )
+    ).scalars().unique().first()

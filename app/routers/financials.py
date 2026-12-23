@@ -10,13 +10,15 @@ from decimal import Decimal
 from typing import List
 
 from fastapi import APIRouter, Depends, Request
-from sqlalchemy import func, extract, select
+from sqlalchemy import func, extract, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.database import get_db  # ✅ Updated to async DB path
 from app.core.limiter import limiter   # 🚨 Rate limiter
 from app.dependencies.auth import get_current_user
 from app.dependencies.subscription import require_active_subscription
+from types import SimpleNamespace
+
 from app.models.users import User
 from app.models.invoices import Invoice, InvoiceStatus
 from app.models.contracts import Contract, ContractStatus
@@ -47,12 +49,37 @@ async def get_financial_overview(
     # 1. REVENUE OVERVIEW
     # =====================================================
     
+    # Deposits are held for the client, not income (user decision 2026-12-23):
+    # payments on deposit invoices don't count; only the part of a deposit used
+    # for extra charges at check-in does (the deposit invoice then asks for just that).
+    deposit_invoice_ids = select(Invoice.id).where(
+        Invoice.tenant_id == tenant_id, Invoice.invoice_kind == "deposit"
+    )
+    not_deposit = or_(Payment.invoice_id.is_(None), Payment.invoice_id.notin_(deposit_invoice_ids))
+    deposit_used = func.least(Invoice.amount_due, Invoice.amount_paid)
+    used_filters = (
+        Invoice.tenant_id == tenant_id,
+        Invoice.invoice_kind == "deposit",
+        Invoice.status != InvoiceStatus.void,
+        Booking.tenant_id == tenant_id,
+        Booking.checked_in_at.is_not(None),
+    )
+
     # Total Revenue (sum of completed payments)
     total_revenue_stmt = select(func.sum(Payment.amount)).where(
         Payment.tenant_id == tenant_id,
-        Payment.status == PaymentStatus.completed
+        Payment.status == PaymentStatus.completed,
+        not_deposit,
     )
     total_revenue_result = (await db.execute(total_revenue_stmt)).scalar() or Decimal("0.00")
+    total_revenue_result += (
+        await db.execute(
+            select(func.coalesce(func.sum(deposit_used), 0))
+            .select_from(Invoice)
+            .join(Booking, Booking.id == Invoice.booking_id)
+            .where(*used_filters)
+        )
+    ).scalar() or Decimal("0.00")
 
     # Total Pending (sum of unpaid amounts on sent/partially_paid invoices)
     # ✅ FIXED: Changed Payment.tenant_id to Invoice.tenant_id (was a bug in original code)
@@ -71,14 +98,31 @@ async def get_financial_overview(
     ).where(
         Payment.tenant_id == tenant_id,
         Payment.status == PaymentStatus.completed,
-        Payment.paid_at >= six_months_ago
+        Payment.paid_at >= six_months_ago,
+        not_deposit,
     ).group_by(
         extract('month', Payment.paid_at)
     ).order_by(
         extract('month', Payment.paid_at)
     )
     
-    monthly_revenue_query = (await db.execute(monthly_revenue_stmt)).all()
+    monthly_revenue_query = list((await db.execute(monthly_revenue_stmt)).all())
+    # Deposits used for extra charges count in the month the car was checked in.
+    used_by_month = (
+        await db.execute(
+            select(extract('month', Booking.checked_in_at).label('month'), func.sum(deposit_used).label('amount'))
+            .select_from(Invoice)
+            .join(Booking, Booking.id == Invoice.booking_id)
+            .where(*used_filters, Booking.checked_in_at >= six_months_ago)
+            .group_by(extract('month', Booking.checked_in_at))
+        )
+    ).all()
+    if used_by_month:
+        merged: dict = {}
+        for row in [*monthly_revenue_query, *used_by_month]:
+            if row.month is not None and row.amount:
+                merged[row.month] = merged.get(row.month, Decimal("0")) + Decimal(str(row.amount))
+        monthly_revenue_query = [SimpleNamespace(month=m, amount=merged[m]) for m in sorted(merged)]
 
     month_names = {
         1: "Jan", 2: "Feb", 3: "Mar", 4: "Apr", 5: "May", 6: "Jun",

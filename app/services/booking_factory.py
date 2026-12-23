@@ -37,6 +37,7 @@ from app.core.errors import (
 )
 from app.models.bookings import Booking, BookingStatus
 from app.models.clients import Client, ClientStatus
+from app.models.contracts import ContractStatus
 from app.models.drivers import Driver, DriverStatus, DriverEmploymentType
 from app.models.invoices import Invoice, InvoiceStatus
 from app.models.users import User
@@ -50,10 +51,12 @@ from app.services.number_generator import generate_booking_number
 from app.services.contracts import ensure_contract_for_booking
 from app.services.invoices import (
     OPEN_INVOICE_STATUSES,
-    apply_booking_change_to_invoice,
-    create_extension_invoice,
     ensure_invoice_for_booking,
+    match_invoices_to_change,
 )
+from app.services.booking_money import booking_money
+from app.services import contract_versions
+from app.services.refund_decisions import check_choice, keep_overpaid
 from app.services.pricing_airport import quote_airport_transfer
 from app.services.pricing_prodriver import quote_prodriver
 from app.services.pricing_selfdrive import quote_selfdrive
@@ -467,7 +470,14 @@ async def create_booking(db: AsyncSession, intent: BookingCreate, user: User) ->
             else BookingStatus.pending
         ),
         booking_number=booking_number,
+        # The car's deposit (none for trips typed in after the fact).
+        deposit_amount=(
+            Decimal(0) if intent.is_historical or is_ongoing_backfill else Decimal(vehicle.deposit_amount or 0)
+        ),
     )
+    if intent.is_historical and not is_ongoing_backfill:
+        # A past trip typed in later: nothing left to check in.
+        db_booking.checked_in_at = actual_return or ret
     db.add(db_booking)
     await db.flush()
 
@@ -637,6 +647,21 @@ async def _reprice_change(db: AsyncSession, booking: Booking, new_p: datetime, n
             "delta": delta, "lines": _lines_payload(new_quote)}
 
 
+def _day(dt: datetime) -> str:
+    local = dt.astimezone(timeutils.PLATFORM_TZ)
+    return f"{local.day} {local:%b} {local:%H:%M}"
+
+
+def change_words(old_p: datetime, old_r: datetime, new_p: datetime, new_r: datetime) -> str:
+    """The change in plain words, e.g. "Return moved from 15 Jul 10:00 to 13 Jul 10:00"."""
+    bits = []
+    if new_p != old_p:
+        bits.append(f"Pickup moved from {_day(old_p)} to {_day(new_p)}")
+    if new_r != old_r:
+        bits.append(f"{'return' if bits else 'Return'} moved from {_day(old_r)} to {_day(new_r)}")
+    return ", ".join(bits) or "Dates unchanged"
+
+
 async def quote_change(
     db: AsyncSession, booking: Booking, *,
     new_pickup_raw: Optional[Any] = None, new_return_raw: Optional[Any] = None,
@@ -672,6 +697,27 @@ async def quote_change(
     re = await _reprice_change(db, booking, new_p, new_r)
     current_total = Decimal(booking.total_amount)
     delta = re["delta"]
+
+    # What happens to the money and the contract (the window shows this before saving).
+    money = await booking_money(db, booking)
+    has_real_invoice = (
+        await db.execute(
+            select(func.count(Invoice.id)).where(
+                Invoice.booking_id == booking.id,
+                Invoice.tenant_id == booking.tenant_id,
+                Invoice.doc_type == "invoice",
+                Invoice.status != InvoiceStatus.void,
+            )
+        )
+    ).scalar_one() > 0
+    # The deposit is its own pot: a date change moves the booking's charge only.
+    booking_after = (money.booking_charged + delta) if has_real_invoice else (current_total + delta)
+    charged_after = booking_after + money.deposit_asked
+    owed_back_after, owes_after = money.after(booking_charged=booking_after)
+    contract = await contract_versions.booking_contract(db, booking)
+    contract_effect = None
+    if contract and contract.status != ContractStatus.void:
+        contract_effect = "resign" if contract_versions.client_signed(contract) else "updates"
     return {
         "kind": kind,
         "current": {
@@ -692,6 +738,17 @@ async def quote_change(
         "direction": "charge" if delta > 0 else ("credit" if delta < 0 else "none"),
         "new_total": current_total + delta,
         "currency_code": booking.currency_code or "KES",
+        "money": {
+            "kept": money.kept,
+            "charged_before": money.charged,
+            "charged_after": charged_after,
+            # What the client would have overpaid. Nothing is refunded unless the
+            # agency chooses to (see refund_decisions): this is the most they can give back.
+            "overpaid": owed_back_after,
+            "refund_owed": owed_back_after,
+            "client_owes": owes_after,
+        },
+        "contract": contract_effect,
     }
 
 
@@ -699,13 +756,28 @@ async def apply_change(
     db: AsyncSession, booking: Booking, *, user: User,
     new_pickup_raw: Optional[Any] = None, new_return_raw: Optional[Any] = None,
     note: Optional[str] = None,
+    refund: Optional[Decimal] = None,
 ) -> Dict[str, Any]:
-    """Commit a quoted change: mutate snapshot, sync invoice document, log, invalidate."""
-    payload = await quote_change(db, booking, new_pickup_raw=new_pickup_raw, new_return_raw=new_return_raw)
+    """Commit a quoted change: mutate snapshot, sync invoice document, log, invalidate.
 
+    If the change leaves the client overpaid, `refund` says how much of it goes
+    back (0 = no refund). It must be given then: refunds are the agency's choice."""
+    payload = await quote_change(db, booking, new_pickup_raw=new_pickup_raw, new_return_raw=new_return_raw)
+    cur = booking.currency_code or "KES"
+    keep_amount = check_choice(payload["money"]["overpaid"], refund, cur)
+
+    old_p = timeutils.normalize(booking.pickup_at or booking.start_date)
     old_r = timeutils.normalize(booking.scheduled_return_at or booking.end_date)
     new_p = timeutils.parse_datetime(payload["new"]["pickup_at"])
     new_r = timeutils.parse_datetime(payload["new"]["scheduled_return_at"])
+    words = change_words(old_p, old_r, new_p, new_r)
+
+    # Money the client is owed back before the change (it pays for added days first).
+    credit = (await booking_money(db, booking)).refund_owed
+    # Keep what the client signed BEFORE the dates move (it records the old ones).
+    kept_version = await contract_versions.retire_signed_version(
+        db, booking, reason=words, user_id=user.id
+    )
 
     # ✅ Audit trail: capture the original end on first modification only
     if booking.original_end_date is None and payload["kind"] in ("extend", "reduce"):
@@ -720,32 +792,59 @@ async def apply_change(
         booking.computed_total = payload["new"]["total"]
     booking.total_amount = payload["new_total"]
 
-    invoice_result = await db.execute(
-        select(Invoice)
-        .where(Invoice.booking_id == booking.id, Invoice.doc_type == "invoice")
-        .order_by(Invoice.created_at.desc())
-        .with_for_update()
-    )
-    invoices = invoice_result.scalars().all()
-    open_invoice = next(
-        (invoice for invoice in invoices if invoice.status in OPEN_INVOICE_STATUSES),
-        None,
-    )
     delta = Decimal(payload["delta_amount"])
-    if open_invoice:
-        apply_booking_change_to_invoice(open_invoice, booking.total_amount, delta)
-        open_invoice.due_date = new_r
-    elif delta > 0 and any(invoice.status == InvoiceStatus.paid for invoice in invoices):
-        await create_extension_invoice(booking, db, delta)
-    elif not invoices:
-        await ensure_invoice_for_booking(booking, db)
+    await match_invoices_to_change(booking, db, delta, credit=credit)
+    if delta == 0:
+        # Same price: an unpaid invoice still follows the new return date.
+        open_invoice = (
+            await db.execute(
+                select(Invoice).where(
+                    Invoice.booking_id == booking.id,
+                    Invoice.tenant_id == booking.tenant_id,
+                    Invoice.doc_type == "invoice",
+                    Invoice.invoice_kind.notin_(("deposit", "extras")),
+                    Invoice.status.in_(OPEN_INVOICE_STATUSES),
+                )
+            )
+        ).scalars().first()
+        if open_invoice:
+            open_invoice.due_date = new_r
 
+    # The app's sessions don't flush by themselves: save the invoice changes
+    # before reading the money back, or it would show the old figures.
+    await db.flush()
+    if keep_amount > 0:
+        await keep_overpaid(
+            db, booking, keep_amount,
+            reason=note or ("No refund for the changed dates" if not refund else "Part refund for the changed dates"),
+            user_id=user.id,
+        )
+    after = await booking_money(db, booking)
+    def fmt(v: Decimal) -> str:
+        return f"{cur} {v:,.2f}".replace(".00", "")
+
+    parts = [f"{words}."]
+    if delta > 0:
+        parts.append(f"Price up {fmt(delta)} to {fmt(Decimal(payload['new_total']))}.")
+    elif delta < 0:
+        parts.append(f"Price down {fmt(-delta)} to {fmt(Decimal(payload['new_total']))}.")
+    if keep_amount > 0:
+        parts.append(f"{fmt(keep_amount)} kept, no refund.")
+    if after.refund_owed > 0:
+        parts.append(f"{fmt(after.refund_owed)} to pay back to the client.")
+    elif after.client_owes > 0:
+        parts.append(f"The client owes {fmt(after.client_owes)}.")
+    if kept_version:
+        parts.append(f"Signed contract kept as version {kept_version.version}; the client signs version {kept_version.version + 1}.")
     try:
         await ActivityLogService.log(
             db=db, tenant_id=booking.tenant_id, user_id=user.id,
-            action=f"booking_{payload['kind']}", target_type="booking", target_id=booking.id,
+            action=f"booking_{payload['kind']}", label="Dates Changed",
+            target_type="booking", target_id=booking.id,
+            summary={"headline": " ".join(parts), "note": note},
             details={"delta_amount": str(payload["delta_amount"]),
-                     "new_total": str(payload["new_total"]), "note": note},
+                     "new_total": str(payload["new_total"]), "note": note,
+                     "contract_version_kept": kept_version.version if kept_version else None},
         )
     except Exception as e:
         print(f"⚠️ Warning: Failed to log booking change: {e}")

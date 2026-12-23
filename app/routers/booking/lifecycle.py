@@ -54,7 +54,10 @@ async def activate_booking(
 ):
     """Start a confirmed trip. Sets vehicle→rented + commission."""
     bypass_handover = payload.bypass_handover if payload else False
-    return await BookingLifecycleService.start_trip(db, booking_id, current_user, bypass_handover=bypass_handover)
+    return await BookingLifecycleService.start_trip(
+        db, booking_id, current_user, bypass_handover=bypass_handover,
+        pickup_mileage=payload.pickup_mileage if payload else None,
+    )
 
 
 @router.post("/{booking_id}/complete", response_model=BookingOut)
@@ -100,7 +103,12 @@ async def cancel_booking(
     agency_cancelled when omitted (operator-initiated).
     """
     reason = payload.reason if payload else CancellationReason.agency_cancelled
-    return await BookingLifecycleService.cancel(db, booking_id, current_user, reason)
+    return await BookingLifecycleService.cancel(
+        db, booking_id, current_user, reason,
+        fee=payload.fee if payload else None,
+        note=payload.note if payload else None,
+        refund=payload.refund if payload else None,
+    )
 
 
 @router.post("/{booking_id}/no-show", response_model=BookingOut)

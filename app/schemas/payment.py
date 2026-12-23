@@ -29,6 +29,10 @@ class PaymentVoid(BaseModel):
     reason: str = Field(..., min_length=1, max_length=500, description="Reason for voiding the payment")
 
 
+class PaymentReject(BaseModel):
+    reason: str = Field(..., min_length=1, max_length=300, description="Why the reported payment wasn't accepted")
+
+
 class PaymentOut(BaseModel):
     id: int
     invoice_id: int

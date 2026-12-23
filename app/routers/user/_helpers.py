@@ -115,6 +115,17 @@ async def _enforce_update_permission(current_user: User, target_user: User, upda
 
     # 1. SELF-UPDATE RULES
     if current_user.id == target_user.id:
+        # Your own email and password change only on My Profile, which proves the
+        # current password (and the new inbox), so an open session can't take the
+        # account over. An unchanged email (e.g. a settings form re-sending it) is fine.
+        new_email = update_data.get("email")
+        if "password" in update_data or (
+            new_email is not None and str(new_email).strip().lower() != (target_user.email or "").strip().lower()
+        ):
+            raise AuthorizationError(
+                title="Use My Profile",
+                message="Change your own email or password on My Profile. It asks for your current password first.",
+            )
         if current_user.role == UserRole.tenant_admin:
             # Tenant Admins can update everything about themselves except their tenant_id
             # (Note: tenant_id is already stripped from UserUpdate schema, but this is defense-in-depth)

@@ -18,7 +18,7 @@ from typing import Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import exists, select
+from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -40,7 +40,7 @@ from app.db.database import (
     set_system_rls_context,
 )
 from app.models.bookings import Booking, BookingStatus, CancellationReason
-from app.models.contracts import ContractStatus
+from app.models.contracts import Contract, ContractStatus
 from app.models.drivers import Driver
 from app.models.invoices import Invoice, InvoiceStatus
 from app.models.payments import Payment, PaymentStatus
@@ -49,7 +49,8 @@ from app.models.vehicles import Vehicle
 from app.models.payment_gateways.mpesa import MpesaConfig
 from app.models.payment_gateways.bank import BankAccountConfig
 from app.models.payment_gateways.airtel import AirtelMoneyConfig
-from app.schemas.invoice import PublicInvoiceView, PublicPaymentDetails, PublicPaymentCreate
+from app.schemas.invoice import PublicDepositLine, PublicInvoiceView, PublicPaymentDetails, PublicPaymentCreate
+from app.services.booking_factory import _assert_vehicle_free as assert_vehicle_free
 from app.services.booking_lifecycle import BookingLifecycleService
 from app.services.contracts import ensure_contract_for_booking, render_and_store_contract_pdf
 from app.services.invoices import morph_quotation_to_invoice
@@ -215,6 +216,38 @@ async def _build_public_view(
                 await invalidate_contract_cache(contract.tenant_id)
             contract_token = contract.share_token
 
+    deposit_line = None
+    if booking and invoice.doc_type == "invoice" and invoice.invoice_kind not in ("deposit", "extras"):
+        dep = (await db.execute(
+            select(Invoice).where(
+                Invoice.booking_id == booking.id,
+                Invoice.tenant_id == invoice.tenant_id,
+                Invoice.doc_type == "invoice",
+                Invoice.invoice_kind == "deposit",
+                Invoice.status != InvoiceStatus.void,
+            ).order_by(Invoice.id.desc())
+        )).scalars().first()
+        if dep is not None:
+            dep_pending = await db.scalar(
+                select(Payment.amount).where(
+                    Payment.invoice_id == dep.id,
+                    Payment.tenant_id == dep.tenant_id,
+                    Payment.status == PaymentStatus.pending,
+                )
+            )
+            now = datetime.now(timezone.utc)
+            if not dep.share_token or (dep.share_token_expires_at and dep.share_token_expires_at < now):
+                dep.share_token = str(uuid.uuid4())
+                dep.share_token_expires_at = now + timedelta(days=30)
+                await db.commit()
+            deposit_line = PublicDepositLine(
+                amount_due=dep.amount_due,
+                amount_paid=dep.amount_paid or 0,
+                remaining_balance=max(Decimal("0"), (dep.amount_due or 0) - (dep.amount_paid or 0)),
+                payment_reported=bool(dep_pending),
+                token=dep.share_token,
+            )
+
     payment_details = None
     mpesa_config = (await db.execute(select(MpesaConfig).where(
         MpesaConfig.tenant_id == tenant.id, MpesaConfig.is_active == True))).scalars().first()
@@ -277,6 +310,7 @@ async def _build_public_view(
         driver_phone=driver.phone if driver else None,
         driver_dl_number=driver.dl_number if driver else None,
         payment_details=payment_details,
+        deposit=deposit_line,
     )
 
 
@@ -395,9 +429,9 @@ async def cancel_booking_public(
             action=_PUBLIC_HOME,
         )
 
+    # Settles the money by the agency's cancellation rule: invoices are voided,
+    # or trimmed to the cancellation fee (then this link asks only for the fee).
     await BookingLifecycleService.cancel_client(db, booking, CancellationReason.client_cancelled)
-    if invoice.status != InvoiceStatus.void:
-        invoice.status = InvoiceStatus.void
 
     await db.commit()
     await invalidate_booking_cache(booking.tenant_id)
@@ -443,6 +477,35 @@ async def reschedule_booking_public(
             message="This booking was cancelled and can't be rescheduled. Contact the agency for help.",
             action=_PUBLIC_HOME,
         )
+
+    # Once money came in or the contract was signed, the agency changes the dates
+    # (their Change dates keeps the money and the signed contract straight).
+    paid_any = (
+        await db.execute(
+            select(func.coalesce(func.sum(Invoice.amount_paid), 0)).where(
+                Invoice.booking_id == booking.id, Invoice.tenant_id == booking.tenant_id
+            )
+        )
+    ).scalar_one()
+    contract = (
+        await db.execute(
+            select(Contract).where(Contract.booking_id == booking.id, Contract.tenant_id == booking.tenant_id)
+        )
+    ).scalars().first()
+    if Decimal(paid_any or 0) > 0 or (contract and (contract.signed_by_client or contract.status == ContractStatus.signed)):
+        raise BadRequestError(
+            title="Contact the Agency",
+            message="This booking is already paid or signed, so the agency needs to change the dates for you. Contact them.",
+            action=_PUBLIC_HOME,
+        )
+    # The car must be free for the new dates.
+    vehicle = (await db.execute(select(Vehicle).where(Vehicle.id == booking.vehicle_id))).scalars().first()
+    await assert_vehicle_free(
+        db, tenant_id=booking.tenant_id, vehicle_id=booking.vehicle_id,
+        pickup=payload.pickup_at, ret=payload.scheduled_return_at,
+        plate=vehicle.plate_number if vehicle else "The car",
+        exclude_booking_id=booking.id,
+    )
 
     booking.pickup_at = payload.pickup_at
     booking.scheduled_return_at = payload.scheduled_return_at

@@ -19,11 +19,12 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Optional
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import (
     BadRequestError,
+    ValidationFailedError,
     ConflictError,
     NotFoundError,
 )
@@ -173,10 +174,15 @@ class BookingLifecycleService:
                 issues.append("handover")
 
         # 3. Payment recorded? (partial or full)
-        invoice = (await db.execute(
-            select(Invoice).where(Invoice.booking_id == booking.id)
-        )).scalars().first()
-        if not invoice or float(invoice.amount_paid or 0) <= 0:
+        # (the booking's price, not its deposit)
+        paid = (await db.execute(
+            select(func.coalesce(func.sum(Invoice.amount_paid), 0)).where(
+                Invoice.booking_id == booking.id,
+                Invoice.tenant_id == booking.tenant_id,
+                Invoice.invoice_kind.notin_(("deposit", "extras")),
+            )
+        )).scalar_one()
+        if float(paid or 0) <= 0:
             issues.append("payment")
 
         return issues
@@ -216,7 +222,14 @@ class BookingLifecycleService:
 
     # ─── START TRIP (activate) ─────────────────────────────────────────────
     @classmethod
-    async def start_trip(cls, db: AsyncSession, booking_id: int, current_user: User, bypass_handover: bool = False) -> Booking:
+    async def start_trip(
+        cls,
+        db: AsyncSession,
+        booking_id: int,
+        current_user: User,
+        bypass_handover: bool = False,
+        pickup_mileage: Optional[int] = None,
+    ) -> Booking:
         booking = await cls._load_booking_locked(db, booking_id, current_user.tenant_id)
 
         if booking.status == BookingStatus.active:
@@ -262,6 +275,17 @@ class BookingLifecycleService:
                 title="Vehicle Unavailable",
                 message="This vehicle is not available. Choose another vehicle or check its current booking.",
             )
+
+        # Odometer at pickup: typed by staff, else the car's last reading.
+        last = int(vehicle.current_mileage or 0)
+        if pickup_mileage is not None and pickup_mileage < last:
+            raise ValidationFailedError(
+                title="Check the Mileage",
+                message=f"This car's last reading is {last:,} km, so it can't go out with less.",
+                field_errors={"pickup_mileage": f"At least {last:,} km"},
+            )
+        booking.pickup_mileage = pickup_mileage if pickup_mileage is not None else last
+        vehicle.current_mileage = booking.pickup_mileage
 
         old_status = booking.status
         booking.status = BookingStatus.active
@@ -398,6 +422,109 @@ class BookingLifecycleService:
 
         return await cls._reload(db, booking.id)
 
+    # ─── CANCELLATION MONEY (guided cancel) ───────────────────────────────
+    @staticmethod
+    async def _settle_cancellation(
+        db: AsyncSession,
+        booking: Booking,
+        reason: CancellationReason,
+        fee: Optional[Decimal],
+        user_id: Optional[int],
+        note: Optional[str],
+        refund: Optional[Decimal] = None,
+        decide_refund: bool = True,
+    ) -> None:
+        """`refund`: how much of any overpayment goes back (0 = none). Staff must
+        choose when the client overpaid. A client cancelling online can't decide
+        for the agency (decide_refund=False): the overpayment then shows as owed
+        back, and the agency can still keep some or all of it from the booking."""
+        from app.services import cancellation
+        from app.services.activity_log import ActivityLogService
+        from app.services.booking_money import booking_money
+        from app.services.refund_decisions import check_choice, keep_overpaid
+
+        now = datetime.now(timezone.utc)
+        before = await booking_money(db, booking)
+        rules = await cancellation.rules_for(db, booking.tenant_id)
+        suggested = cancellation.suggest_fee(booking, reason, rules, before.rent, now)
+        if fee is None:
+            fee = suggested.fee
+        fee = Decimal(fee)
+        if fee < 0 or fee > before.rent:
+            raise BadRequestError(
+                title="Fee Out of Range",
+                message=(
+                    f"The cancellation fee must be between 0 and the booking's price "
+                    f"({before.currency} {before.rent:,.2f})."
+                ),
+            )
+        # After settling, the booking costs exactly the fee. Worked out here, not
+        # re-read: the booking isn't marked cancelled yet at this point.
+        # The deposit is voided, so all of it that came in is owed back too.
+        overpaid, owes_after = before.after(booking_charged=fee, deposit_due=Decimal(0))
+        keep_amount = check_choice(overpaid, refund, before.currency) if decide_refund else Decimal(0)
+
+        done = await cancellation.settle(db, booking, fee)
+        if keep_amount > 0:
+            await keep_overpaid(
+                db, booking, keep_amount,
+                reason=note or ("No refund on cancelling" if not refund else "Part refund on cancelling"),
+                user_id=user_id,
+            )
+        refund_owed = overpaid - keep_amount
+        client_owes = owes_after
+
+        cur = before.currency
+        def fmt(v: Decimal) -> str:
+            return f"{cur} {v:,.2f}".replace(".00", "")
+
+        who = {
+            CancellationReason.client_cancelled: "Cancelled by the client",
+            CancellationReason.agency_cancelled: "Cancelled by the agency",
+            CancellationReason.no_show: "Client didn't show up",
+            CancellationReason.expired_unpaid: "Cancelled for not paying in time",
+        }[reason]
+        parts = [f"{who}.", f"Cancellation fee {fmt(fee)}." if fee > 0 else "No cancellation fee."]
+        if keep_amount > 0:
+            parts.append(f"{fmt(keep_amount)} kept, no refund.")
+        if refund_owed > 0:
+            parts.append(f"{fmt(refund_owed)} to pay back to the client.")
+        elif client_owes > 0:
+            parts.append(f"The client still owes {fmt(client_owes)}.")
+        if done.contract == "voided":
+            parts.append("Unsigned contract voided.")
+        changed = fee != suggested.fee
+        if changed:
+            parts.append(f"(The rule suggested {fmt(suggested.fee)}.)")
+        await ActivityLogService.log(
+            db=db,
+            tenant_id=booking.tenant_id,
+            user_id=user_id,
+            action="booking_cancel_settled",
+            label="Cancellation Settled",
+            target_type="booking",
+            target_id=booking.id,
+            summary={
+                "headline": " ".join(parts),
+                "reason": reason.value,
+                "fee": fmt(fee),
+                "suggested_fee": fmt(suggested.fee),
+                "rule": suggested.rule,
+                "refund_owed": fmt(refund_owed),
+                "kept_no_refund": fmt(keep_amount),
+                "client_owes": fmt(client_owes),
+                "note": note,
+            },
+            details={
+                "fee": str(fee),
+                "suggested_fee": str(suggested.fee),
+                "voided_invoices": done.voided_invoices,
+                "fee_invoice": done.fee_invoice,
+                "contract": done.contract,
+            },
+            priority=3,
+        )
+
     # ─── CANCEL (with reason) ──────────────────────────────────────────────
     @classmethod
     async def cancel(
@@ -407,7 +534,13 @@ class BookingLifecycleService:
         current_user: User,
         reason: CancellationReason,
         cancelled_by: Optional[int] = None,
+        fee: Optional[Decimal] = None,
+        note: Optional[str] = None,
+        refund: Optional[Decimal] = None,
     ) -> Booking:
+        """Cancel and settle the money (app/services/cancellation.py). `fee` is
+        what the client pays for cancelling; left out, the agency's rule decides.
+        `refund`: how much of any overpayment goes back (required if overpaid)."""
         booking = await cls._load_booking_locked(db, booking_id, current_user.tenant_id)
 
         if booking.status == BookingStatus.cancelled:
@@ -424,6 +557,8 @@ class BookingLifecycleService:
                 title="Trip Already Started",
                 message="This trip has started, so it can't be cancelled. Use Complete trip, or End early and choose a reason.",
             )
+
+        await cls._settle_cancellation(db, booking, reason, fee, current_user.id, note, refund=refund)
 
         old_status = booking.status
         was_active = booking.status == BookingStatus.active
@@ -570,6 +705,9 @@ class BookingLifecycleService:
                 message="Active trips can't be cancelled online. Contact the agency to end your trip.",
             )
 
+        # The agency's cancellation rule decides the fee (same as staff get suggested).
+        await cls._settle_cancellation(db, booking, reason, None, None, None, decide_refund=False)
+
         old_status = booking.status
         was_active = booking.status == BookingStatus.active
         booking.status = BookingStatus.cancelled
@@ -650,6 +788,8 @@ class BookingLifecycleService:
             )
 
         old_status = booking.status
+        # Started by the system: the car's last reading is the pickup reading.
+        booking.pickup_mileage = int(vehicle.current_mileage or 0)
         booking.status = BookingStatus.active
         vehicle.status = VehicleStatus.rented
 

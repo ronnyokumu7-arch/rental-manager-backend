@@ -93,6 +93,7 @@ async def materialize_verified_quotation(
             currency_code=quotation.currency_code,
             status=BookingStatus.confirmed,
             created_by=user_id,
+            deposit_amount=vehicle.deposit_amount or 0,
         )
         db.add(booking)
         await db.flush()
@@ -102,6 +103,7 @@ async def materialize_verified_quotation(
         Invoice.booking_id == booking.id,
         Invoice.tenant_id == quotation.tenant_id,
         Invoice.doc_type == "invoice",
+        Invoice.invoice_kind.notin_(("deposit", "extras")),
     ))).scalars().first()
     if not invoice:
         invoice = Invoice(
@@ -121,6 +123,9 @@ async def materialize_verified_quotation(
             created_by=user_id,
         )
         db.add(invoice)
+        await db.flush()
+    from app.services.deposits import sync_deposit
+    await sync_deposit(db, booking)
 
     contract = await ensure_contract_for_booking(booking, db)
     if not contract.share_token:

@@ -46,6 +46,8 @@ class Vehicle(Base, AuditMixin):
     
     # Financial & Operational Metrics
     daily_rate = Column(Numeric(10, 2), nullable=False, default=0, server_default="0")
+    # Security deposit a client pays for this car (0 = none). New bookings copy it.
+    deposit_amount = Column(Numeric(10, 2), nullable=False, default=0, server_default="0")
     
     current_mileage = Column(Integer, nullable=False, default=0, server_default="0")
     next_service_km = Column(Integer, nullable=True)
@@ -92,6 +94,7 @@ class Vehicle(Base, AuditMixin):
         UniqueConstraint("tenant_id", "vin", name="uq_tenant_vin"),
         CheckConstraint("year >= 1900", name="ck_vehicles_year_valid"),
         CheckConstraint("current_mileage >= 0", name="ck_vehicles_mileage_non_negative"),
+        CheckConstraint("deposit_amount >= 0", name="ck_vehicles_deposit_non_negative"),
         CheckConstraint("(supports_airport_transfer = false) OR (airport_transfer_base_rate > 0)", name="ck_vehicles_airport_transfer_base_rate_non_negative"),
         CheckConstraint("(supports_wedding_service = false) OR (wedding_base_rate > 0)", name="ck_vehicles_wedding_base_rate_non_negative"),
         Index("ix_vehicles_tenant_archived_created", "tenant_id", "is_archived", "created_at"),

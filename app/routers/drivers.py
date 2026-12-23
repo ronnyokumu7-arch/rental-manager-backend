@@ -23,7 +23,9 @@ from datetime import datetime, timezone
 from typing import Optional, List
 
 from fastapi import APIRouter, Depends, Query, Request, status
+from pydantic import BaseModel
 from sqlalchemy import select, or_
+from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AuthorizationError, BadRequestError, ConflictError, NotFoundError
@@ -342,3 +344,60 @@ async def restore_driver(
 
     await invalidate_driver_cache(tenant_id)
     return driver
+
+
+# ---------------------------------------------------------------------------
+# TRIPS (driver profile page)
+# ---------------------------------------------------------------------------
+
+class DriverTripOut(BaseModel):
+    """One booking this driver is assigned to. No prices."""
+    id: int
+    booking_number: str
+    status: str
+    service_type: str
+    start_date: datetime
+    end_date: datetime
+    billable_days: Optional[int] = None
+    vehicle_name: Optional[str] = None
+    vehicle_plate: Optional[str] = None
+    client_name: Optional[str] = None
+
+
+@router.get("/{driver_id}/trips", response_model=List[DriverTripOut])
+async def list_driver_trips(
+    request: Request,
+    driver_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """The driver's bookings, newest first — strictly within the tenant."""
+    tenant_id = _require_tenant_id(current_user)
+    await _get_driver_or_404(db, driver_id, tenant_id)
+    stmt = (
+        select(Booking)
+        .options(selectinload(Booking.vehicle), selectinload(Booking.client))
+        .where(
+            Booking.tenant_id == tenant_id,
+            Booking.driver_id == driver_id,
+            Booking.is_archived == False,  # noqa: E712
+        )
+        .order_by(Booking.start_date.desc())
+        .limit(200)
+    )
+    bookings = (await db.execute(stmt)).scalars().all()
+    return [
+        DriverTripOut(
+            id=b.id,
+            booking_number=b.booking_number,
+            status=b.status.value if hasattr(b.status, "value") else str(b.status),
+            service_type=b.service_type,
+            start_date=b.start_date,
+            end_date=b.end_date,
+            billable_days=b.billable_days,
+            vehicle_name=f"{b.vehicle.make} {b.vehicle.model}" if b.vehicle else None,
+            vehicle_plate=b.vehicle.plate_number if b.vehicle else None,
+            client_name=b.client.full_name if b.client else None,
+        )
+        for b in bookings
+    ]

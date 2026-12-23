@@ -138,6 +138,17 @@ class PublicPaymentCreate(BaseModel):
         return v
 
 
+class PublicDepositLine(BaseModel):
+    """The booking's security deposit, shown next to the rent on the payment page.
+    Paid through its own link (token); held for the client, given back at return
+    less any extra charges."""
+    amount_due: Decimal
+    amount_paid: Decimal = Decimal("0")
+    remaining_balance: Decimal = Decimal("0")
+    payment_reported: bool = False
+    token: Optional[str] = None
+
+
 class PublicInvoiceView(BaseModel):
     """
     ✅ CLEAN CONTRACT: Declares EVERY field the public router returns.
@@ -196,3 +207,5 @@ class PublicInvoiceView(BaseModel):
 
     # ✅ Dynamic Payment Channels (from Gateway Config Tables)
     payment_details: Optional[PublicPaymentDetails] = None
+    # Rent invoice only: the booking's deposit, if it has one.
+    deposit: Optional[PublicDepositLine] = None

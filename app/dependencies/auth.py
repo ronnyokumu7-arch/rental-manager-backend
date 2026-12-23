@@ -118,10 +118,11 @@ async def _authenticate_user(
             message="Your account is suspended. Please contact support.",
         )
 
-    # A password change ends every sign-in from before it, not just the refresh tokens.
-    if token_issued_before_password_change(payload.get("iat"), user.password_changed_at):
+    # A password change (or an admin signing them out everywhere) ends every
+    # sign-in from before it, not just the refresh tokens.
+    if token_issued_before_password_change(payload.get("iat"), user.sessions_valid_from):
         raise AuthenticationError(
-            message="Your password was changed. Please log in again.",
+            message="You were signed out. Please log in again.",
             headers=_WWW,
         )
 

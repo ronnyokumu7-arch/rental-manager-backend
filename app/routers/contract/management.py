@@ -129,3 +129,35 @@ async def download_contract_pdf(
         media_type="application/pdf",
         headers={"Content-Disposition": f"attachment; filename=contract-{contract.contract_number}.pdf"}
     )
+
+
+@router.get("/{contract_id}/versions/{version}/pdf")
+@limiter.limit("20/minute")
+async def download_contract_version_pdf(
+    request: Request,
+    contract_id: int,
+    version: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """An earlier version the client signed, drawn exactly as it was signed."""
+    from app.services.contract_versions import render_version_pdf
+
+    contract = await get_authorized_contract_async(contract_id, current_user, db)
+    number = contract.contract_number
+    tenant_id = contract.tenant_id
+    try:
+        pdf_bytes = await render_version_pdf(db, contract_id, tenant_id, version)
+    except (AppException,):
+        raise
+    except Exception as e:
+        print(f"⚠️ Contract version PDF failed for {contract_id} v{version}: {e}")
+        raise ServerError(
+            title="PDF Not Available Yet",
+            message="We couldn't draw that version just now. Please try again in a moment.",
+        )
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f"attachment; filename=contract-{number}-v{version}.pdf"},
+    )
