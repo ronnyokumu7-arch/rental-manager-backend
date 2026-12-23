@@ -37,6 +37,7 @@ from app.models.bookings import Booking
 from app.models.contracts import Contract, ContractStatus
 from app.models.invoices import Invoice, InvoiceStatus
 from app.models.tenant_profile import TenantProfile
+from app.models.vehicles import Vehicle
 from app.schemas.contract import ContractSignPayload, ContractHandoverPayload, PublicContractView
 from app.services.notification_triggers import NotificationTriggers
 from app.services.cache import (
@@ -47,6 +48,7 @@ from app.services.contract_pdf import generate_contract_pdf
 from app.services.activity_logs.contract import ContractActivityLogger
 from app.services.storage import upload_file
 # ✅ NEW: Import to fetch the merged policy document (defaults + tenant overrides)
+from app.services import contract_terms
 from app.services.business_policy import get_effective_policy_document
 
 router = APIRouter()
@@ -220,6 +222,9 @@ async def view_contract_public(request: Request, token: str, db=Depends(get_db))
     if booking.tenant_id:
         try:
             policy_doc = await get_effective_policy_document(db, booking.tenant_id)
+            policy_doc = contract_terms.apply_terms(
+                policy_doc, contract_terms.terms_for(contract, booking, booking.vehicle)
+            )
             flat = []
             for cat, clauses in (policy_doc or {}).items():
                 for c in (clauses or []):
@@ -339,6 +344,8 @@ async def sign_contract_public(
         )
     contract.signature_image_path = signature_url
 
+    # What they signed: the deposit and the car's insurance/excess as they are now.
+    contract_terms.freeze(contract, booking, await db.get(Vehicle, booking.vehicle_id) if booking.vehicle_id else None)
     contract.signed_by_client = True
     contract.client_signed_at = now
     contract.status = ContractStatus.signed

@@ -4,7 +4,7 @@ When a booking's dates change after the client signed, what they signed is kept
 here exactly (dates, days, price, their signature) and the contract goes back
 for signing as the next version. Nothing here is ever edited or deleted.
 """
-from sqlalchemy import Column, DateTime, ForeignKey, Index, Integer, Numeric, String, UniqueConstraint
+from sqlalchemy import JSON, Column, DateTime, ForeignKey, Index, Integer, Numeric, String, UniqueConstraint
 
 from app.db.database import AuditMixin, Base
 
@@ -29,6 +29,8 @@ class ContractVersion(Base, AuditMixin):
     # Their signature on that version.
     signature_image_path = Column(String(500), nullable=True)
     client_signed_at = Column(DateTime(timezone=True), nullable=True)
+    # The deposit and insurance terms that version was signed with.
+    signed_terms = Column(JSON, nullable=True)
 
     # Why it was replaced, in plain words ("Return moved from 15 Jul to 13 Jul").
     reason = Column(String(300), nullable=True)

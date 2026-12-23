@@ -65,6 +65,14 @@ class Vehicle(Base, AuditMixin):
     insurance_number = Column(String(100), nullable=True)
     insurance_expiry = Column(DateTime(timezone=True), nullable=True)
     insurance_doc = Column(String(500), nullable=True)
+    # The car's own cover, shown in the contract's Insurance Excess clause (user 2026-12-24).
+    insurance_company = Column(String(120), nullable=True)
+    # "comprehensive" | "third_party_fire_theft" | "third_party_only" (app.services.contract_terms.COVERS)
+    insurance_cover = Column(String(40), nullable=True)
+    # Excess the renter pays per incident: a fixed amount, or a percentage of the
+    # claim with excess_amount as its minimum. Both empty = no excess clause.
+    excess_amount = Column(Numeric(12, 2), nullable=True)
+    excess_percent = Column(Numeric(5, 2), nullable=True)
     registration_doc = Column(String(500), nullable=True)
     inspection_doc = Column(String(500), nullable=True)
     service_doc = Column(String(500), nullable=True)  # latest service record (optional)
@@ -95,6 +103,8 @@ class Vehicle(Base, AuditMixin):
         CheckConstraint("year >= 1900", name="ck_vehicles_year_valid"),
         CheckConstraint("current_mileage >= 0", name="ck_vehicles_mileage_non_negative"),
         CheckConstraint("deposit_amount >= 0", name="ck_vehicles_deposit_non_negative"),
+        CheckConstraint("excess_amount IS NULL OR excess_amount >= 0", name="ck_vehicles_excess_amount_non_negative"),
+        CheckConstraint("excess_percent IS NULL OR (excess_percent > 0 AND excess_percent <= 100)", name="ck_vehicles_excess_percent_range"),
         CheckConstraint("(supports_airport_transfer = false) OR (airport_transfer_base_rate > 0)", name="ck_vehicles_airport_transfer_base_rate_non_negative"),
         CheckConstraint("(supports_wedding_service = false) OR (wedding_base_rate > 0)", name="ck_vehicles_wedding_base_rate_non_negative"),
         Index("ix_vehicles_tenant_archived_created", "tenant_id", "is_archived", "created_at"),

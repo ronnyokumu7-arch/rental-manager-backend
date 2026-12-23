@@ -56,6 +56,9 @@ class Contract(Base, AuditMixin):
     # Which version the client is (re)signing. Goes up by one each time the dates
     # change after the client signed; the signed version is kept in contract_versions.
     version = Column(Integer, nullable=False, default=1, server_default="1")
+    # The deposit and the car's insurance/excess as they were when the client
+    # signed (app.services.contract_terms). Unsigned contracts show the live figures.
+    signed_terms = Column(JSON, nullable=True)
     
     # Relationships
     booking = relationship("Booking", back_populates="contract", foreign_keys=[booking_id])

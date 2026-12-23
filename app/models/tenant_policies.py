@@ -57,21 +57,27 @@ DEFAULT_POLICY_DOCUMENT = {
             "Pre-existing damage will be noted on the vehicle condition report at the time of pickup. "
             "The renter must report any new damage immediately and before returning the vehicle."
         ), 3),
+        _clause("insurance_excess", "Insurance Excess", (
+            "This car is insured by {insurer} under {cover}. If it is damaged, stolen or in an accident "
+            "during the rental, you pay the excess of {excess} for each incident, and the insurance covers the rest. "
+            "Where the insurance does not pay (for example an unapproved driver, driving under the influence, "
+            "or use against these terms), you pay the full cost."
+        ), 4),
         _clause("late_return", "Late Return Policy", (
             "The vehicle must be returned by the agreed date and time. "
             "Returns after the agreed time will be charged at the daily rate pro-rated per hour. "
             "Please contact us in advance if you require an extension."
-        ), 4),
-        _clause("deposit", "Security Deposit", (
-            "A refundable security deposit is held at the time of booking confirmation. "
-            "The deposit will be released within 7 business days of vehicle return, "
-            "subject to inspection and clearance of any outstanding charges."
         ), 5),
+        _clause("deposit", "Security Deposit", (
+            "A refundable security deposit of {deposit} is paid with the booking. "
+            "It is given back when the car is returned, less any extra charges such as fuel, damage, "
+            "tolls or fines."
+        ), 6),
         _clause("cancellation", "Cancellation Policy", (
             "Cancellations made more than 24 hours before the rental start time are eligible for a full refund. "
             "Cancellations within 24 hours of the rental start time will incur a charge equivalent to one day's rental. "
             "No-shows will be charged the full booking amount."
-        ), 6),
+        ), 7),
     ],
     PolicyCategory.statutory_declaration: [
         _clause("lawful_use", "Lawful Use", "I will use this vehicle strictly for legal purposes.", 1),

@@ -66,6 +66,7 @@ async def retire_signed_version(
         currency_code=booking.currency_code or "KES",
         signature_image_path=contract.signature_image_path,
         client_signed_at=contract.client_signed_at or contract.signed_at,
+        signed_terms=contract.signed_terms,
         reason=reason[:300],
         replaced_by=user_id,
         created_by=user_id,
@@ -77,6 +78,7 @@ async def retire_signed_version(
     contract.client_signed_at = None
     contract.signature_image_path = None
     contract.signed_at = None
+    contract.signed_terms = None        # the new version shows the live figures until signed
     contract.status = ContractStatus.sent
     contract.pdf_path = None            # the next download shows the new dates
     now = datetime.now(timezone.utc)
@@ -138,6 +140,7 @@ async def render_version_pdf(db: AsyncSession, contract_id: int, tenant_id: int,
             contract.status = ContractStatus.signed
             contract.signature_image_path = kept.signature_image_path
             contract.client_signed_at = kept.client_signed_at
+            contract.signed_terms = kept.signed_terms
             return await generate_contract_pdf(contract, db)
     finally:
         await db.rollback()

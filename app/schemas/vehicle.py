@@ -4,6 +4,9 @@ from typing import Literal, Optional, List
 from pydantic import BaseModel, Field, field_validator, ConfigDict
 from app.models.vehicles import MAX_SEATS, VehicleStatus
 
+# Must match app.services.contract_terms.COVERS.
+InsuranceCover = Literal["comprehensive", "third_party_fire_theft", "third_party_only"]
+
 # Must match app.models.vehicles.BODY_TYPES (checked in tests).
 BodyType = Literal[
     "hatchback", "sedan", "station_wagon", "mid_suv", "suv",
@@ -35,6 +38,13 @@ class VehicleBase(BaseModel):
     # ✅ Optional: Shouldn't block onboarding, required for activation later
     insurance_number: Optional[str] = Field(default=None, max_length=100)
     insurance_expiry: Optional[datetime] = None
+    # The car's own cover, used in the contract's Insurance Excess clause. The
+    # excess is a fixed amount, or a percentage of the claim (excess_amount is
+    # then its minimum). Both empty = no excess clause.
+    insurance_company: Optional[str] = Field(default=None, max_length=120)
+    insurance_cover: Optional[InsuranceCover] = None
+    excess_amount: Optional[Decimal] = Field(default=None, ge=0, le=100_000_000, decimal_places=2)
+    excess_percent: Optional[Decimal] = Field(default=None, gt=0, le=100, decimal_places=2)
     inspection_doc: Optional[str] = None
     
     notes: Optional[str] = None
@@ -63,6 +73,11 @@ class VehicleBase(BaseModel):
             return None
         return v.strip().upper()
 
+    @field_validator("insurance_company")
+    @classmethod
+    def blank_insurer_is_none(cls, v: Optional[str]) -> Optional[str]:
+        return (v or "").strip() or None
+
 
 class VehicleCreate(VehicleBase):
     # Every new car is classified when it's added.
@@ -88,6 +103,13 @@ class VehicleUpdate(BaseModel):
     next_service_km: Optional[int] = Field(default=None, ge=0)
     insurance_number: Optional[str] = Field(default=None, max_length=100)
     insurance_expiry: Optional[datetime] = None
+    # The car's own cover, used in the contract's Insurance Excess clause. The
+    # excess is a fixed amount, or a percentage of the claim (excess_amount is
+    # then its minimum). Both empty = no excess clause.
+    insurance_company: Optional[str] = Field(default=None, max_length=120)
+    insurance_cover: Optional[InsuranceCover] = None
+    excess_amount: Optional[Decimal] = Field(default=None, ge=0, le=100_000_000, decimal_places=2)
+    excess_percent: Optional[Decimal] = Field(default=None, gt=0, le=100, decimal_places=2)
     inspection_doc: Optional[str] = None
     notes: Optional[str] = None
 
@@ -120,6 +142,11 @@ class VehicleUpdate(BaseModel):
         if v is None:
             return None
         return v.strip().upper()
+
+    @field_validator("insurance_company")
+    @classmethod
+    def blank_insurer_is_none(cls, v: Optional[str]) -> Optional[str]:
+        return (v or "").strip() or None
 
 
 class VehicleOut(VehicleBase):

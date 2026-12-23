@@ -20,6 +20,7 @@ from app.models.tenants import Tenant
 from app.models.tenant_profile import TenantProfile
 from app.services.browser_pool import browser_pool
 from app.services.storage import get_backend
+from app.services import contract_terms
 from app.services.business_policy import get_effective_policy_document
 from app.services.markdown_lite import markdown_to_html
 
@@ -147,6 +148,8 @@ async def generate_contract_pdf(contract: Contract, db: AsyncSession) -> bytes:
 
     # ✅ POLICY DOCUMENT: 3-category merged doc (defaults + overrides + custom clauses)
     policy_doc = await get_effective_policy_document(db, loaded_contract.tenant_id)
+    # The deposit and the car's insurance/excess filled in (frozen once signed).
+    policy_doc = contract_terms.apply_terms(policy_doc, contract_terms.terms_for(loaded_contract, booking, vehicle))
 
     # ✅ PHASE 1: Booking snapshot is the source of truth.
     daily_rate = Decimal("0.00")
