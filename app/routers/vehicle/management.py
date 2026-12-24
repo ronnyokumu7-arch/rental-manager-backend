@@ -71,6 +71,25 @@ def _assert_future_insurance(expiry) -> None:
             )
 
 
+async def _assert_no_live_bookings(db: AsyncSession, vehicle_id: int, action: str) -> None:
+    """A car with a pending, confirmed or active booking can't be archived or deleted.
+
+    Restored 2026-12-24: commit 4540812 removed this while archive and delete still
+    called it, so archiving or deleting any car not out on a trip crashed (NameError).
+    """
+    live_booking = (await db.execute(
+        select(Booking).where(
+            Booking.vehicle_id == vehicle_id,
+            Booking.status.in_(ACTIVE_BLOCKING_STATUSES),
+        )
+    )).scalars().first()
+    if live_booking:
+        raise BadRequestError(
+            title="Vehicle Has Active Bookings",
+            message=f"This vehicle has active bookings. Complete or cancel them before {action} it.",
+        )
+
+
 # ---------------------------------------------------------------------------
 # CREATE
 # ---------------------------------------------------------------------------
@@ -162,7 +181,9 @@ async def read_vehicles(
         stmt = stmt.where(Vehicle.tenant_id == scope.tenant_id)
     if status_filter:
         stmt = stmt.where(Vehicle.status == status_filter)
-        
+    # A fixed order, so page 2 continues page 1 with no car missed or repeated.
+    stmt = stmt.order_by(Vehicle.id)
+
     result = await db.execute(stmt)
     vehicles = result.scalars().all()
     
@@ -195,7 +216,9 @@ async def read_archived_vehicles(
         stmt = stmt.where(Vehicle.tenant_id == scope.tenant_id)
     if status_filter:
         stmt = stmt.where(Vehicle.status == status_filter)
-        
+    # A fixed order, so page 2 continues page 1 with no car missed or repeated.
+    stmt = stmt.order_by(Vehicle.id)
+
     result = await db.execute(stmt)
     vehicles = result.scalars().all()
     

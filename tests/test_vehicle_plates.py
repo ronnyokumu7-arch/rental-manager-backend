@@ -97,3 +97,75 @@ def test_adding_a_car_checks_the_plate():
     from app.routers.vehicle import management
 
     assert "assert_plate_free" in inspect.getsource(management.create_vehicle)
+
+
+# ── Archive and delete (bug 2026-12-24: a removed helper made both crash for any car not on a trip) ──
+
+@pytest_asyncio.fixture
+async def fleet():
+    import app.models.airport_transfer  # noqa: F401  (Booking refers to it by name)
+    from datetime import datetime, timedelta, timezone
+    from decimal import Decimal
+
+    async with fresh_database(["tenants", "users", "clients", "vehicles", "bookings"], autoflush=False) as (session, _e):
+        from app.models.bookings import Booking, BookingStatus
+        from app.models.clients import Client, ClientStatus
+        from app.models.tenants import Tenant
+        from app.models.vehicles import Vehicle
+
+        session.add(Tenant(id=1, name="Agency 1", email="agency1@example.test"))
+        await session.commit()
+        session.add(Client(id=1, tenant_id=1, status=ClientStatus.active, first_name="Jane", last_name="W",
+                           full_name="Jane W", phone="+254700000001", id_type="national_id", id_number="ID1"))
+        session.add_all([
+            Vehicle(id=10, tenant_id=1, make="Toyota", model="Axio", year=2018, plate_number="KDA 001A"),
+            Vehicle(id=11, tenant_id=1, make="Mazda", model="Demio", year=2017, plate_number="KBB 002B"),
+            Vehicle(id=12, tenant_id=1, make="Honda", model="Fit", year=2016, plate_number="KCC 003C"),
+        ])
+        await session.commit()
+        soon = datetime.now(timezone.utc) + timedelta(days=3)
+        session.add(Booking(id=1, booking_number="B1", tenant_id=1, client_id=1, vehicle_id=11,
+                            status=BookingStatus.confirmed, start_date=soon, end_date=soon + timedelta(days=2),
+                            total_amount=Decimal("6000")))
+        await session.commit()
+        yield session
+
+
+@pytest.fixture
+def no_cache(monkeypatch):
+    from app.routers.vehicle import management
+
+    async def nothing(*_a, **_k):
+        return None
+
+    monkeypatch.setattr(management, "invalidate_vehicle_cache", nothing)
+
+
+async def test_a_free_car_can_be_archived(fleet, no_cache):
+    from app.models.vehicles import Vehicle
+    from app.routers.vehicle.management import archive_vehicle
+
+    await archive_vehicle(_request(), 10, db=fleet, current_user=_staff())
+    fleet.expire_all()
+    assert (await fleet.get(Vehicle, 10)).is_archived is True
+
+
+async def test_a_car_with_a_coming_booking_is_not_archived(fleet, no_cache):
+    from app.core.errors import BadRequestError
+    from app.models.vehicles import Vehicle
+    from app.routers.vehicle.management import archive_vehicle
+
+    with pytest.raises(BadRequestError) as err:
+        await archive_vehicle(_request(), 11, db=fleet, current_user=_staff())
+    await fleet.rollback()
+    assert "active bookings" in err.value.response.message
+    assert (await fleet.get(Vehicle, 11)).is_archived is False
+
+
+async def test_a_free_car_can_be_deleted(fleet, no_cache):
+    from app.models.vehicles import Vehicle
+    from app.routers.vehicle.management import delete_vehicle
+
+    await delete_vehicle(_request(), 12, db=fleet, current_user=_staff())
+    fleet.expire_all()
+    assert await fleet.get(Vehicle, 12) is None
