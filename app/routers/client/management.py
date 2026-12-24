@@ -11,7 +11,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -41,6 +41,9 @@ from app.services.client_identity import (
 from app.services.client_tasks import ClientTaskService
 from app.services.storage import delete_file
 from app.services.notification_triggers import NotificationTriggers
+from app.models.tenants import Tenant
+from app.routers.client_auth import issue_client_token
+from app.services._email.client_portal import send_client_portal_invite
 from ._helpers import get_authorized_client_async
 
 settings = get_settings()
@@ -63,9 +66,9 @@ class ClientPasswordUpdate(BaseModel):
 
 
 class PortalInviteRequest(BaseModel):
-    """Schema for staff to invite a client to the portal."""
+    """Schema for staff to invite a client to the portal (always emailed; the link can also be copied)."""
     client_id: int
-    channel: Literal["sms", "email"] = "sms"
+    channel: Literal["sms", "email"] = "email"
 
 
 # ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -222,9 +225,17 @@ async def change_client_password(
 
     # ✅ FIXED: Use get_password_hash instead of hash_password
     current_client.password_hash = get_password_hash(payload.new_password)
+    # Every other device is signed out; this one carries on with a fresh pass.
+    current_client.sessions_valid_from = datetime.now(timezone.utc)
+    access_token = issue_client_token(current_client)
     await db.commit()
-    
-    return {"type": "success", "title": "Password Updated", "message": "Your password has been changed successfully."}
+
+    return {
+        "type": "success",
+        "title": "Password Updated",
+        "message": "Your password has been changed. Any other device you were signed in on has been signed out.",
+        "access_token": access_token,
+    }
 
 
 # ✅ Portal Invite Endpoint
@@ -233,13 +244,13 @@ async def change_client_password(
 async def invite_client_to_portal(
     request: Request,
     payload: PortalInviteRequest,
+    background: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_active_subscription),
 ):
     """
-    Generate a secure setup link for an existing client.
-    The link contains a short-lived token that lets the client set their password.
-    Token is valid for 48 hours.
+    Email the client a setup link (valid 48 hours) to choose their portal password.
+    Clients sign in with email only, so an email address is required first.
     """
     client = await get_authorized_client_async(payload.client_id, current_user, db)
 
@@ -247,6 +258,12 @@ async def invite_client_to_portal(
         raise BadRequestError(
             title="Already Invited",
             message="This client has already been invited to the portal.",
+        )
+    email = (client.email or "").strip()
+    if not email:
+        raise BadRequestError(
+            title="Email Needed",
+            message="Add the client's email address first. They sign in to the portal with it.",
         )
 
     # Generate a secure setup token (valid for 48 hours)
@@ -259,15 +276,17 @@ async def invite_client_to_portal(
     # (Was getattr(settings, "FRONTEND_URL", ...): no such setting, so live links pointed at localhost.)
     setup_url = f"{app_url()}/client/setup?token={setup_token}&client_id={client.id}&tenant_id={client.tenant_id}"
 
-    # TODO: Trigger SMS/Email via your notification service
-    # await NotificationTriggers.send_portal_invite(client, setup_url, payload.channel)
+    agency = await db.scalar(select(Tenant.name).where(Tenant.id == client.tenant_id))
+    background.add_task(
+        send_client_portal_invite, email, client.full_name or "there", agency or "Your agency", setup_url, 48
+    )
 
     return {
         "type": "success",
-        "title": "Invite Generated",
-        "message": f"Setup link generated for {client.full_name}. Link expires in 48 hours.",
+        "title": "Invite Sent",
+        "message": f"We emailed {client.full_name} a setup link at {email}. It expires in 48 hours.",
         "setup_url": setup_url,
-        "channel": payload.channel,
+        "channel": "email",
     }
 
 

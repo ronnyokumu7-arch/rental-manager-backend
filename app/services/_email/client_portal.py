@@ -1,9 +1,17 @@
 # app/services/_email/client_portal.py
-"""Emails for the client portal: one-time codes."""
+"""Emails for the client portal: one-time codes, the portal invite and password reset."""
 from html import escape
 
+from app.core.brand import current_brand
 from app.services._email.client import _send
 from app.services._email.templates import BRAND, _premium_template
+
+
+def _link_fallback(link: str) -> str:
+    return (
+        '<p style="font-size: 12px; color: #A8A39E;">Or copy this link into your browser:<br>'
+        f'<span style="color: {BRAND["primary"]}; word-break: break-all;">{escape(link)}</span></p>'
+    )
 
 
 def _code_block(code: str) -> str:
@@ -20,7 +28,7 @@ async def send_client_login_code(to: str, code: str, minutes: int) -> bool:
     <p>It expires in {minutes} minutes and works once.</p>
     <p>We only send this code after the right email and password. If you didn't
     just try to sign in, someone may know your password: change it in your client
-    portal, or ask your agency to reset it. Never share this code.</p>
+    portal, or use "Forgot password" on the sign-in page. Never share this code.</p>
     """
     return await _send(
         to,
@@ -47,5 +55,51 @@ async def send_client_email_change_code(to: str, code: str, minutes: int, agency
             title="Confirm your email",
             body=body,
             preview_text=f"Your confirmation code is {code}",
+        ),
+    )
+
+
+async def send_client_portal_invite(to: str, full_name: str, agency_name: str, link: str, hours: int) -> bool:
+    body = f"""
+    <p>Dear {escape(full_name)},</p>
+    <p>{escape(agency_name)} has opened a client portal account for you. Use it to see your
+       bookings, sign contracts, pay invoices and manage your drivers.</p>
+    <p>Choose a password to get started. You'll sign in with this email address
+       ({escape(to)}), your password and a code we email you.</p>
+    <p>This link expires in <strong>{hours} hours</strong>.</p>
+    {_link_fallback(link)}
+    """
+    return await _send(
+        to,
+        f"{agency_name} invited you to your client portal",
+        _premium_template(
+            title="Your client portal",
+            body=body,
+            cta_text="Set Up My Account",
+            cta_url=link,
+            preview_text=f"{agency_name} opened a client portal account for you.",
+        ),
+    )
+
+
+async def send_client_password_reset(to: str, full_name: str, agency_name: str, link: str) -> bool:
+    body = f"""
+    <p>Dear {escape(full_name)},</p>
+    <p>We received a request to reset the password for your {escape(agency_name)} client portal
+       account. This link expires in <strong>1 hour</strong>.</p>
+    <p style="margin-top: 16px; font-size: 13px; color: #78716C;">
+        If you didn't ask for this, you can ignore this email. Your password won't change.
+    </p>
+    {_link_fallback(link)}
+    """
+    return await _send(
+        to,
+        f"Reset your {current_brand().name} client portal password",
+        _premium_template(
+            title="Password reset",
+            body=body,
+            cta_text="Reset My Password",
+            cta_url=link,
+            preview_text="Reset your client portal password.",
         ),
     )

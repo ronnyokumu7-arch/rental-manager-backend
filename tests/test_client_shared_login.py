@@ -3,7 +3,7 @@
 Covers: wrong email/password look the same, codes only after the right
 password, agencies only where email AND password match, remembered devices
 (30 days, dropped on password/email change), limits and expiry, one-use
-passes, email change, the agency-link login staying unchanged, and the new
+passes, email change, email as the only way in (setup, forgot/reset), and the new
 tables' access policy. Needs a THROWAWAY Postgres: see tests/_realdb.py.
 """
 import re
@@ -161,12 +161,12 @@ async def test_accounts_without_portal_or_password_cannot_sign_in(db):
             await _start(db, email)
 
 
-async def test_ten_wrong_passwords_pause_that_email(db):
+async def test_five_wrong_passwords_pause_that_email(db):
     from app.core.errors import BadRequestError, RateLimitedError
 
     await _tenant(db, 1, "Alpha Rentals")
     await _client(db, client_id=10, tenant_id=1)
-    for _ in range(10):
+    for _ in range(5):
         with pytest.raises(BadRequestError):
             await _start(db, password="wrong")
     with pytest.raises(RateLimitedError):
@@ -404,20 +404,163 @@ async def test_codes_passes_and_devices_are_not_stored_in_plain_text(db):
     assert re.fullmatch(r"[0-9a-f]{64}", row.code_hash)
 
 
-# ── Agency link login is unchanged ──────────────────────────────────────────
+# ── Email is the only way in ────────────────────────────────────────────────
 
-async def test_agency_link_login_still_works_without_email(db):
+async def test_phone_or_id_sign_in_is_gone():
+    from app.routers import client_auth
+
+    paths = {(route.path, tuple(sorted(route.methods))) for route in client_auth.router.routes}
+    assert ("/clients/login", ("POST",)) not in paths
+    assert not hasattr(client_auth, "ClientLoginRequest")
+
+
+async def _invite(db, client_id, token="setup-token-123", hours=48):
+    from datetime import datetime, timezone
+    from app.models.clients import Client
+
+    client = await db.get(Client, client_id)
+    client.verification_token = token
+    client.verification_expires_at = datetime.now(timezone.utc) + timedelta(hours=hours)
+    await db.commit()
+    return token
+
+
+async def _setup(db, client_id, token, password="New-pass-2027"):
+    from app.routers import client_auth
+
+    return await client_auth.setup_portal_account.__wrapped__(
+        request=_request(),
+        payload=client_auth.PortalSetupRequest(token=token, client_id=client_id, tenant_id=1, password=password),
+        db=db,
+    )
+
+
+async def test_setup_sets_password_then_email_sign_in_needs_a_code(db):
+    await _tenant(db, 1, "Alpha Rentals")
+    await _client(db, client_id=10, tenant_id=1, portal=False, password=False)
+    token = await _invite(db, 10)
+
+    done = await _setup(db, 10, token)
+    assert done.model_dump() == {"email": "amina@example.com", "tenant_id": 1}
+    assert not hasattr(done, "access_token")  # no pass without the emailed code
+
+    start, sent = await _start(db, password="New-pass-2027")
+    assert start.status == "code_sent" and "amina@example.com" in sent
+    verified = await _verify(db, start.challenge_id, sent["amina@example.com"])
+    login = await _complete(db, verified.ticket, 1)
+    assert login.client.id == 10
+
+
+async def test_setup_link_works_once(db):
+    from fastapi import HTTPException
+
+    await _tenant(db, 1, "Alpha Rentals")
+    await _client(db, client_id=10, tenant_id=1, portal=False, password=False)
+    token = await _invite(db, 10)
+    await _setup(db, 10, token)
+    with pytest.raises(HTTPException) as again:
+        await _setup(db, 10, token)
+    assert again.value.status_code == 400
+
+
+async def test_setup_needs_an_email_on_file(db):
+    from fastapi import HTTPException
+
+    await _tenant(db, 1, "Alpha Rentals")
+    await _client(db, client_id=10, tenant_id=1, email=None, portal=False, password=False)
+    token = await _invite(db, 10)
+    with pytest.raises(HTTPException) as no_email:
+        await _setup(db, 10, token)
+    assert "email" in no_email.value.detail.lower()
+
+
+async def test_setup_needs_a_strong_password():
+    from pydantic import ValidationError
+    from app.routers import client_auth
+
+    with pytest.raises(ValidationError):
+        client_auth.PortalSetupRequest(token="t", client_id=1, tenant_id=1, password="alllowercase")
+
+
+async def _forgot(db, email="amina@example.com"):
+    from app.routers import client_auth
+
+    background = BackgroundTasks()
+    reply = await client_auth.forgot_password.__wrapped__(
+        request=_request(), payload=client_auth.ForgotPasswordRequest(email=email), background=background, db=db,
+    )
+    return reply, [task.args for task in background.tasks]
+
+
+def _token_from(link):
+    return re.search(r"token=([^&]+)", link).group(1)
+
+
+async def test_forgot_password_same_reply_and_only_real_accounts_get_mail(db):
+    await _tenant(db, 1, "Alpha Rentals")
+    await _client(db, client_id=10, tenant_id=1)
+
+    known, sent = await _forgot(db)
+    unknown, none_sent = await _forgot(db, "nobody@example.com")
+    assert known == unknown
+    assert none_sent == []
+    assert len(sent) == 1
+    to, _name, agency, link = sent[0]
+    assert to == "amina@example.com" and agency == "Alpha Rentals"
+    assert "/client/reset-password?email=amina@example.com&token=" in link
+
+
+async def test_reset_changes_password_once_and_signs_out_everywhere(db):
+    from fastapi import HTTPException
+    from app.models.clients import Client
     from app.routers import client_auth
 
     await _tenant(db, 1, "Alpha Rentals")
-    await _client(db, client_id=10, tenant_id=1, email=None)
+    await _client(db, client_id=10, tenant_id=1)
+    _reply, sent = await _forgot(db)
+    token = _token_from(sent[0][3])
 
-    login = await client_auth.client_login.__wrapped__(
-        request=_request(),
-        payload=client_auth.ClientLoginRequest(tenant_id=1, login_identifier="0711000111", password=PASSWORD),
-        db=db,
-    )
-    assert login.client.id == 10
+    stored = (await db.get(Client, 10)).password_reset_token_hash
+    assert stored and token not in stored  # only a hash is kept
+
+    payload = client_auth.ResetPasswordRequest(email="amina@example.com", token=token, new_password="Fresh-pass-2027")
+    await client_auth.reset_password.__wrapped__(request=_request(), payload=payload, db=db)
+    client = await db.get(Client, 10)
+    await db.refresh(client)
+    assert client.sessions_valid_from is not None and client.password_reset_token_hash is None
+
+    with pytest.raises(HTTPException):  # the link works once
+        await client_auth.reset_password.__wrapped__(request=_request(), payload=payload, db=db)
+
+    start, codes_sent = await _start(db, password="Fresh-pass-2027")
+    assert start.status == "code_sent" and codes_sent
+
+
+async def test_reset_refuses_wrong_or_expired_token(db):
+    from datetime import datetime, timezone
+    from fastapi import HTTPException
+    from app.models.clients import Client
+    from app.routers import client_auth
+
+    await _tenant(db, 1, "Alpha Rentals")
+    await _client(db, client_id=10, tenant_id=1)
+    _reply, sent = await _forgot(db)
+    token = _token_from(sent[0][3])
+
+    wrong = client_auth.ResetPasswordRequest(email="amina@example.com", token="x" * 43, new_password="Fresh-pass-2027")
+    with pytest.raises(HTTPException):
+        await client_auth.reset_password.__wrapped__(request=_request(), payload=wrong, db=db)
+
+    other_email = client_auth.ResetPasswordRequest(email="eve@example.com", token=token, new_password="Fresh-pass-2027")
+    with pytest.raises(HTTPException):
+        await client_auth.reset_password.__wrapped__(request=_request(), payload=other_email, db=db)
+
+    client = await db.get(Client, 10)
+    client.password_reset_expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+    await db.commit()
+    late = client_auth.ResetPasswordRequest(email="amina@example.com", token=token, new_password="Fresh-pass-2027")
+    with pytest.raises(HTTPException):
+        await client_auth.reset_password.__wrapped__(request=_request(), payload=late, db=db)
 
 
 async def test_agency_brand_shows_name_only(db):

@@ -134,6 +134,12 @@ class Client(Base, AuditMixin):
     password_hash = Column(String(255), nullable=True)
     is_portal_user = Column(Boolean, nullable=False, default=False, server_default="false")
     last_login_at = Column(DateTime(timezone=True), nullable=True)
+    # Portal passes issued before this are refused: set on sign-out, password change
+    # and account setup, so one sign-out ends the portal on every device at once.
+    sessions_valid_from = Column(DateTime(timezone=True), nullable=True)
+    # "Forgot password": only a hash of the emailed reset token is kept (1 hour).
+    password_reset_token_hash = Column(String(128), nullable=True)
+    password_reset_expires_at = Column(DateTime(timezone=True), nullable=True)
     
     # Relationships
     tenant = relationship("Tenant", back_populates="clients")

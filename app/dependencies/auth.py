@@ -244,6 +244,13 @@ async def _authenticate_client(
             headers=_WWW,
         )
 
+    # Signed out (or password changed) since this pass was issued: refuse it on every device.
+    if token_issued_before_password_change(payload.get("iat"), client.sessions_valid_from):
+        raise AuthenticationError(
+            message="You were signed out. Please sign in again.",
+            headers=_WWW,
+        )
+
     if client.is_archived:
         raise AuthenticationError(
             title="Account Unavailable",

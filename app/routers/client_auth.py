@@ -7,23 +7,29 @@ SECURITY NOTES
   * Account-state errors (suspended / inactive / no portal access) are only
     revealed AFTER the password is verified.
   * Responses use PortalClientOut — no internal flags/notes reach the browser.
-  * Agency link login (/clients/login) is scoped to payload.tenant_id; a
-    client can never be resolved outside the agency whose link they used.
-  * Shared login (/clients/login/start → verify → complete) proves an email
-    address with a one-time code first; see app.services.client_login_codes.
+  * The only sign-in is email + password + an emailed code, like staff and
+    partners (/clients/login/start → verify → complete); see
+    app.services.client_login_codes. An agency's own link opens the same
+    sign-in with that agency picked. Phone/ID sign-in was removed.
+  * Portal setup (invite link) only sets the password; the client then signs
+    in the normal way, so the first sign-in already proves the inbox.
+  * Forgot password: a 1-hour emailed link per account; the same reply whether
+    or not the email has an account.
 """
 import logging
 import secrets
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
-from pydantic import BaseModel, EmailStr, Field
-from sqlalchemy import or_, select
+from pydantic import BaseModel, EmailStr, Field, field_validator
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.brand import app_url
+from app.core.config import get_settings
 from app.core.limiter import limiter
-from app.core.security import create_access_token, get_password_hash, verify_password
+from app.core.security import create_access_token, get_password_hash
 from app.db.database import get_db, set_rls_context, set_system_rls_context
 from app.models.clients import Client, ClientStatus
 from app.core.errors import NotFoundError
@@ -31,39 +37,53 @@ from app.models.tenant_profile import TenantProfile
 from app.models.tenants import Tenant
 from app.routers.client_portal import PortalClientOut
 from app.services import client_login_codes as codes
-from app.services._email.client_portal import send_client_login_code
-from app.services.client_identity import _phone_variants
+from app.partners.security import new_opaque_token, tokens_match, validate_password_strength
+from app.services._email.client_portal import send_client_login_code, send_client_password_reset
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/clients", tags=["client-portal-auth"])
 
-_INVALID_LOGIN = "Invalid login credentials"
+settings = get_settings()
 _INVALID_SETUP = "Invalid or expired setup link."
-
-# Hash used to burn the same CPU time when the account doesn't exist, so
-# response time can't be used to discover which phone/ID numbers are registered.
-_dummy_hash: Optional[str] = None
-
-
-def _get_dummy_hash() -> str:
-    global _dummy_hash
-    if _dummy_hash is None:
-        _dummy_hash = get_password_hash("dummy-password-for-timing-only")
-    return _dummy_hash
-
-
-class ClientLoginRequest(BaseModel):
-    tenant_id: int = Field(...)
-    login_identifier: str = Field(..., min_length=1, max_length=100)
-    password: str = Field(..., min_length=1, max_length=128)
+RESET_TTL = timedelta(hours=1)
+_RESET_REPLY = {
+    "type": "info",
+    "title": "Check Your Email",
+    "message": "If that email has a client portal account, we've sent a reset link.",
+}
 
 
 class PortalSetupRequest(BaseModel):
     token: str = Field(..., min_length=1, max_length=200)
     client_id: int
     tenant_id: int
-    identifier: str = Field(..., min_length=1, max_length=100)
     password: str = Field(..., min_length=8, max_length=128)
+
+    @field_validator("password")
+    @classmethod
+    def _strong(cls, value: str) -> str:
+        return validate_password_strength(value)
+
+
+class PortalSetupDone(BaseModel):
+    """Setup only sets the password; the client then signs in with this email (and a code)."""
+    email: str
+    tenant_id: int
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: EmailStr
+
+
+class ResetPasswordRequest(BaseModel):
+    email: EmailStr
+    token: str = Field(..., min_length=32, max_length=128)
+    new_password: str = Field(..., min_length=8, max_length=128)
+
+    @field_validator("new_password")
+    @classmethod
+    def _strong(cls, value: str) -> str:
+        return validate_password_strength(value)
 
 
 class ClientLoginResponse(BaseModel):
@@ -72,15 +92,8 @@ class ClientLoginResponse(BaseModel):
     client: PortalClientOut
 
 
-def _unauthorized(detail: str) -> HTTPException:
-    return HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail=detail,
-        headers={"WWW-Authenticate": "Bearer"},
-    )
-
-
-def _issue_token(client: Client) -> str:
+def issue_client_token(client: Client) -> str:
+    """The portal pass (60 min). Refused early once the client signs out or changes password."""
     return create_access_token(
         subject=str(client.id),
         claims={
@@ -89,46 +102,6 @@ def _issue_token(client: Client) -> str:
             "sub_type": "client",
         },
     )
-
-
-@router.post("/login", response_model=ClientLoginResponse)
-@limiter.limit("20/minute")
-async def client_login(
-    request: Request,
-    payload: ClientLoginRequest,
-    db: AsyncSession = Depends(get_db),
-):
-    """Authenticate a client and issue a portal JWT strictly scoped to their agency."""
-    identifier = payload.login_identifier.strip()
-    phones = set(_phone_variants(identifier)) | {identifier}
-    id_number = identifier.upper()
-
-    # Try tenant-scoped read first
-    await set_rls_context(db, tenant_id=payload.tenant_id)
-    stmt = select(Client).where(
-        Client.tenant_id == payload.tenant_id,
-        or_(Client.phone.in_(phones), Client.id_number == id_number),
-        Client.is_archived == False,  # noqa: E712
-    )
-    client = (await db.execute(stmt)).scalars().first()
-
-    # If RLS hid the row, retry with system context (still filtered by tenant_id)
-    if client is None:
-        await set_system_rls_context(db)
-        client = (await db.execute(stmt)).scalars().first()
-
-    logger.info("client_login tenant=%s found=%s", payload.tenant_id, client is not None)
-
-    # Unknown account / no password: do the same hashing work, same answer.
-    if client is None or not client.password_hash:
-        verify_password(payload.password, _get_dummy_hash())
-        raise _unauthorized(_INVALID_LOGIN)
-
-    if not verify_password(payload.password, client.password_hash):
-        logger.info("client_login password_mismatch tenant=%s client_id=%s", payload.tenant_id, client.id)
-        raise _unauthorized(_INVALID_LOGIN)
-
-    return await _finish_login(db, client)
 
 
 async def _finish_login(db: AsyncSession, client: Client) -> ClientLoginResponse:
@@ -149,7 +122,7 @@ async def _finish_login(db: AsyncSession, client: Client) -> ClientLoginResponse
             detail="Portal access is not enabled for this account.",
         )
 
-    access_token = _issue_token(client)
+    access_token = issue_client_token(client)
     client.last_login_at = datetime.now(timezone.utc)
 
     # Serialize BEFORE commit, with the portal-safe schema.
@@ -159,7 +132,7 @@ async def _finish_login(db: AsyncSession, client: Client) -> ClientLoginResponse
     return ClientLoginResponse(access_token=access_token, client=client_out)
 
 
-@router.post("/setup-portal", response_model=ClientLoginResponse)
+@router.post("/setup-portal", response_model=PortalSetupDone)
 @limiter.limit("10/minute")
 async def setup_portal_account(
     request: Request,
@@ -167,8 +140,8 @@ async def setup_portal_account(
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Validates an invite token, verifies client identity, sets password,
-    and issues a JWT to auto-login the client.
+    Validates an invite token and sets the password. No pass is issued here:
+    the client signs in next with their email, the new password and a code.
 
     Every failure before the token is proven returns the SAME generic error,
     so client IDs can't be probed for existence or state.
@@ -199,12 +172,10 @@ async def setup_portal_account(
         raise generic  # already active: same answer as an invalid link
 
     # Token proven — this person holds a real invite. Specific help is now safe.
-    identifier = payload.identifier.strip()
-    phones = set(_phone_variants(identifier)) | {identifier}
-    if client.phone not in phones and client.id_number != identifier.upper():
+    if not (client.email or "").strip():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="The Phone/ID number does not match our records for this invite.",
+            detail="Your agency hasn't added your email address yet. Ask them to add it and send a new invite.",
         )
 
     if client.status == ClientStatus.suspended:
@@ -222,15 +193,86 @@ async def setup_portal_account(
     client.is_portal_user = True
     client.verification_token = None
     client.verification_expires_at = None
-    client.last_login_at = datetime.now(timezone.utc)
-
-    access_token = _issue_token(client)
-
-    # Serialize BEFORE commit, with the portal-safe schema.
-    client_out = PortalClientOut.model_validate(client)
+    client.sessions_valid_from = datetime.now(timezone.utc)  # a new password ends any older portal pass
+    email, tenant_id = client.email.strip().lower(), client.tenant_id
     await db.commit()
+    logger.info("client_portal_setup client_id=%s tenant_id=%s", client.id, tenant_id)
+    return PortalSetupDone(email=email, tenant_id=tenant_id)
 
-    return ClientLoginResponse(access_token=access_token, client=client_out)
+
+# ─── Forgot password ─────────────────────────────────────────────────────────
+
+@router.post("/password/forgot")
+@limiter.limit(lambda: f"{settings.password_reset_rate_limit}/{settings.password_reset_rate_window}second")
+async def forgot_password(
+    request: Request,
+    payload: ForgotPasswordRequest,
+    background: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+):
+    """Emails a 1-hour reset link for each portal account with this email.
+    Same reply whether or not one exists; emails go out after the response."""
+    await set_system_rls_context(db)
+    accounts = await codes.portal_accounts_for_email(db, payload.email)
+    now = datetime.now(timezone.utc)
+    sends = []
+    for client in accounts:
+        if client.status in (ClientStatus.suspended, ClientStatus.inactive):
+            continue
+        raw, token_hash = new_opaque_token()
+        client.password_reset_token_hash = token_hash
+        client.password_reset_expires_at = now + RESET_TTL
+        agency = await db.scalar(select(Tenant.name).where(Tenant.id == client.tenant_id))
+        link = app_url(f"/client/reset-password?email={client.email.strip().lower()}&token={raw}")
+        sends.append((client.email, client.full_name or "there", agency or "your agency", link))
+    await db.commit()
+    for args in sends:
+        background.add_task(send_client_password_reset, *args)
+    logger.info("client_password_forgot accounts=%s", len(sends))
+    return _RESET_REPLY
+
+
+@router.post("/password/reset")
+@limiter.limit("5/minute")
+async def reset_password(
+    request: Request,
+    payload: ResetPasswordRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Sets the new password from the emailed link and signs the client out everywhere."""
+    invalid = HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail="This reset link is invalid or has expired. Please request a new one.",
+    )
+    await set_system_rls_context(db)
+    now = datetime.now(timezone.utc)
+    match = next(
+        (
+            c for c in await codes.portal_accounts_for_email(db, payload.email)
+            if tokens_match(payload.token, c.password_reset_token_hash)
+            and c.password_reset_expires_at is not None
+            and c.password_reset_expires_at > now
+        ),
+        None,
+    )
+    if match is None:
+        raise invalid
+    if match.status in (ClientStatus.suspended, ClientStatus.inactive):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your account is on hold. Please contact your agency.",
+        )
+    match.password_hash = get_password_hash(payload.new_password)
+    match.password_reset_token_hash = None
+    match.password_reset_expires_at = None
+    match.sessions_valid_from = now  # every device signs in again
+    await db.commit()
+    logger.info("client_password_reset client_id=%s tenant_id=%s", match.id, match.tenant_id)
+    return {
+        "type": "success",
+        "title": "Password Updated",
+        "message": "Your password was changed and you were signed out everywhere. Sign in with your new password.",
+    }
 
 
 # ─── SHARED LOGIN LINK (/client/login) ──────────────────────────────────────
@@ -331,7 +373,7 @@ async def complete_shared_login(
     payload: LoginCompleteRequest,
     db: AsyncSession = Depends(get_db),
 ):
-    """Step 3. The chosen agency, then the same login as the agency link."""
+    """Step 3. Opens the chosen agency's account (account-state checks, then the portal pass)."""
     client = await codes.complete_login(db, payload.ticket, payload.tenant_id)
     return await _finish_login(db, client)
 

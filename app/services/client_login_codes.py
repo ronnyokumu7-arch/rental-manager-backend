@@ -3,7 +3,7 @@
 ✅ Client-portal sign-in with email + password + an emailed code, and email
 confirmation for a logged-in client.
 
-SHARED LOGIN (/client/login, no agency in the link)
+SIGN-IN (/client/login, with or without an agency in the link)
   1. start_login(email, password, device_token): the password is checked on
      every portal account with that email (several agencies may share one).
      Wrong → one plain "email or password is incorrect". Right → a code is
@@ -14,8 +14,9 @@ SHARED LOGIN (/client/login, no agency in the link)
      both email and password. Optionally a device token to skip the code next time.
   3. complete_login(ticket, tenant_id): opens the chosen agency's account.
 
-The agency's own link (/client/login?tenant_id=…, phone or ID + password)
-is in app/routers/client_auth.py and does not use any of this.
+This is the only way into the client portal (like staff and partners): the
+agency's own link (/client/login?tenant_id=…) opens this same email sign-in
+with that agency picked. Sign-in by phone or ID number was removed.
 
 EMAIL CHANGE (logged-in client)
   start_email_change / confirm_email_change: a new address is saved only after
@@ -28,7 +29,7 @@ SECURITY
     the earlier ones for that email.
   * A code is only ever sent after the right password, so nobody can fill a
     stranger's inbox. Sends per email address are limited too.
-  * Wrong passwords at one email address are counted: after 10 in 15 minutes
+  * Wrong passwords at one email address are counted: after 5 in 15 minutes
     that email is paused for the rest of the window.
   * A remembered device stops working after 30 days, or when the password,
     the email or the set of accounts changes.
@@ -64,7 +65,7 @@ DEVICE_TTL_DAYS = 30
 MAX_CODE_ATTEMPTS = 5
 SEND_WINDOW = timedelta(minutes=15)
 MAX_SENDS_PER_EMAIL = 5
-MAX_PASSWORD_FAILURES = 10
+MAX_PASSWORD_FAILURES = 5
 MAX_EMAIL_CHANGE_SENDS = 3
 
 
@@ -85,14 +86,14 @@ def sign_in_expired() -> BadRequestError:
 def invalid_credentials() -> BadRequestError:
     return BadRequestError(
         title="Sign-In Failed",
-        message="That email or password is not right. Try again, or use the login link your agency sent you.",
+        message="That email or password is not right. Try again, or use Forgot password.",
     )
 
 
 def too_many_attempts() -> RateLimitedError:
     return RateLimitedError(
         title="Too Many Attempts",
-        message="Sign-in for this email is paused for 15 minutes. Try again later, or use the login link your agency sent you.",
+        message="Too many wrong attempts. Sign-in for this email is paused for 15 minutes, or use Forgot password.",
     )
 
 
@@ -168,6 +169,11 @@ class LoginStart:
 
 
 # ── Shared login ────────────────────────────────────────────────────────────
+
+async def portal_accounts_for_email(db: AsyncSession, email: str):
+    """Every portal account (any agency) that signs in with this email. Caller sets system RLS."""
+    return await _accounts_for(db, normalize_email_address(email))
+
 
 async def _accounts_for(db: AsyncSession, email: str, client_ids=None):
     stmt = select(Client).where(func.lower(Client.email) == email, *_portal_ready())

@@ -366,6 +366,21 @@ def _to_portal_driver(d: Driver) -> PortalDriverOut:
     )
 
 
+# ─── SIGN OUT ────────────────────────────────────────────────────────────────
+
+@router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
+@limiter.limit("20/minute")
+async def sign_out_everywhere(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_client: Client = Depends(get_current_client),
+):
+    """Signs the client out of the portal on every device: older passes stop working at once."""
+    current_client.sessions_valid_from = datetime.now(timezone.utc)
+    await db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 # ─── PROFILE ─────────────────────────────────────────────────────────────────
 
 @router.get("", response_model=PortalClientOut)

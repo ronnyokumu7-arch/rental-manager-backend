@@ -244,28 +244,6 @@ async def test_migration_rewrites_saved_numbers_and_leaves_agency_duplicates(eng
 
 @pytest.mark.asyncio
 @requires_test_db
-@pytest.mark.parametrize("typed", ["0712345678", "0712 345 678", "712345678", "+254 712 345 678", "254712345678"])
-async def test_client_signs_in_however_the_number_is_typed(engine_db, typed):
-    from app.models.clients import Client
-    from app.routers import client_auth
-
-    session, _ = engine_db
-    await _seed(session)
-    client = await session.get(Client, 10)
-    client.phone = "0712 345 678"          # stored as +254712345678 by the model
-    await session.commit()
-
-    login = await client_auth.client_login.__wrapped__(
-        request=_request(),
-        payload=client_auth.ClientLoginRequest(tenant_id=1, login_identifier=typed, password="correct-horse-1"),
-        db=session,
-    )
-    assert login.client.id == 10
-    assert login.client.phone == STANDARD
-
-
-@pytest.mark.asyncio
-@requires_test_db
 async def test_same_number_typed_differently_is_still_a_duplicate(engine_db):
     from app.services.client_identity import check_identity_conflicts
 
