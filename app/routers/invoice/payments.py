@@ -27,6 +27,7 @@ from app.schemas.payment import PaymentCreate, PaymentOut
 # ✅ FIX 1: Added invalidate_payment_cache to imports
 from app.services.cache import invalidate_subscription_cache, invalidate_invoice_cache, invalidate_payment_cache
 from app.services.activity_logs.payment import PaymentActivityLogger
+from app.services.payment_references import assert_reference_free_for_agency
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -79,6 +80,9 @@ async def record_offline_payment(
             message=f"The remaining balance is {remaining} {invoice.currency_code}. Record that amount or less.",
             field_errors={"amount": f"Maximum {remaining} {invoice.currency_code}"},
         )
+
+    # One reference, one payment: the client may already have reported this money.
+    await assert_reference_free_for_agency(db, current_user.tenant_id, payload.reference)
 
     now = datetime.now(timezone.utc)
 

@@ -269,8 +269,24 @@ class NotificationService:
         notification.is_archived = True
         notification.archived_at = datetime.now(timezone.utc)
         await db.commit()
+        # updated_at is set by the database on save, so read it back here; the
+        # response needs it and an async session can't fetch it lazily later.
+        await db.refresh(notification)
         await cls._invalidate_user_cache(user_id)
         return notification
+
+    @classmethod
+    async def archive_all(cls, db: AsyncSession, user_id: int) -> int:
+        """Clears the user's whole feed ("Clear all"): every active notification is archived."""
+        stmt = update(Notification).where(
+            Notification.user_id == user_id,
+            Notification.is_archived == False,
+        ).values(is_archived=True, archived_at=datetime.now(timezone.utc))
+        result = await db.execute(stmt)
+        await db.commit()
+        if result.rowcount > 0:
+            await cls._invalidate_user_cache(user_id)
+        return result.rowcount
 
     @classmethod
     async def clear_read_notifications(cls, db: AsyncSession, user_id: int) -> int:

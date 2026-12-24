@@ -82,5 +82,5 @@ async def test_auto_completion_notification_identifies_system_completion(monkeyp
         automated=True,
     )
 
-    assert captured["title"] == "Trip Auto-Completed & Mileage Due"
+    assert captured["title"] == "Trip ended automatically"
     assert captured["payload"]["automated_completion"] is True

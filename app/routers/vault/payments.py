@@ -29,6 +29,7 @@ from app.models.payments import Payment, PaymentStatus
 from app.models.users import User, UserRole
 from app.schemas.pagination import PaginatedResponse, paginate_items
 from app.schemas.payment import PaymentOut
+from app.services.payment_references import assert_reference_free_for_agency
 from app.services.activity_log import ActivityLogService
 from app.services.cache import invalidate_invoice_cache, invalidate_payment_cache
 
@@ -124,6 +125,11 @@ async def restore_vault_payment(
             title="Invoice Is Void",
             message="This payment's invoice was voided, so the payment can't be restored onto it.",
         )
+    # Its reference may have been used again while it was voided.
+    await assert_reference_free_for_agency(
+        db, current_user.tenant_id, payment.reference, exclude_payment_id=payment.id
+    )
+
     remaining = (invoice.amount_due or Decimal("0")) - (invoice.amount_paid or Decimal("0"))
     if payment.amount > remaining:
         raise BadRequestError(

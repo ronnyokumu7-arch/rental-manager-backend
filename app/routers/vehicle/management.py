@@ -27,6 +27,7 @@ from app.models.users import User
 from app.models.vehicles import Vehicle, VehicleStatus
 from app.schemas.pagination import PaginatedResponse, paginate_items
 from app.schemas.vehicle import VehicleCreate, VehicleOut, VehicleUpdate
+from app.services.vehicle_plates import assert_plate_free, plate_key
 from app.services.cache import get_cached_vehicle_list, set_cached_vehicle_list, invalidate_vehicle_cache
 from app.services.vehicle_tasks import VehicleTaskService
 # ✅ NEW: Import notification triggers
@@ -89,6 +90,9 @@ async def create_vehicle(
     # ✅ Phase B: reject expired insurance at creation (parity with update)
     _assert_future_insurance(data.get("insurance_expiry"))
     
+    # One plate, one car: "KAA 001A" and "KAA001A" are the same car.
+    await assert_plate_free(db, scope.tenant_id, data.get("plate_number"))
+
     # ✅ SECURE: scope.tenant_id is guaranteed to be valid by the dependency
     db_vehicle = Vehicle(**data, tenant_id=scope.tenant_id)
     db.add(db_vehicle)
@@ -237,6 +241,9 @@ async def update_vehicle(
     if "insurance_expiry" in update_data:
         _assert_future_insurance(update_data["insurance_expiry"])
             
+    if update_data.get("plate_number") and plate_key(update_data["plate_number"]) != plate_key(vehicle.plate_number):
+        await assert_plate_free(db, vehicle.tenant_id, update_data["plate_number"], exclude_vehicle_id=vehicle.id)
+
     for field, value in update_data.items():
         setattr(vehicle, field, value)
         

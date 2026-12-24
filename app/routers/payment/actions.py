@@ -29,6 +29,7 @@ from app.services.cache import (
     invalidate_subscription_cache,
 )
 from ._helpers import get_authorized_payment_async
+from app.services.payment_references import assert_reference_free_for_agency
 
 # ✅ NEW: Import Activity Loggers
 from app.services.activity_logs.payment import PaymentActivityLogger
@@ -96,6 +97,11 @@ async def confirm_payment(
             title="Invoice Is Void",
             message="A payment report for a void invoice can't be confirmed.",
         )
+
+    # The agency may have recorded this same money by hand before confirming.
+    await assert_reference_free_for_agency(
+        db, tenant_id, payment.reference, exclude_payment_id=payment.id, confirming=True
+    )
 
     remaining = (invoice.amount_due or Decimal("0")) - (invoice.amount_paid or Decimal("0"))
     if payment.amount > remaining:

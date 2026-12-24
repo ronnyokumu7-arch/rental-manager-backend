@@ -50,6 +50,7 @@ from app.models.payment_gateways.mpesa import MpesaConfig
 from app.models.payment_gateways.bank import BankAccountConfig
 from app.models.payment_gateways.airtel import AirtelMoneyConfig
 from app.schemas.invoice import PublicDepositLine, PublicInvoiceView, PublicPaymentDetails, PublicPaymentCreate
+from app.services.payment_references import assert_reference_free_for_client
 from app.services.booking_factory import _assert_vehicle_free as assert_vehicle_free
 from app.services.booking_lifecycle import BookingLifecycleService
 from app.services.contracts import ensure_contract_for_booking, render_and_store_contract_pdf
@@ -627,6 +628,9 @@ async def record_payment_public(
             message=f"The remaining balance is {remaining} {invoice.currency_code}. Enter that amount or less.",
             field_errors={"amount": f"Maximum {remaining} {invoice.currency_code}"},
         )
+
+    # One reference, one payment: the agency may already have recorded this money.
+    await assert_reference_free_for_client(db, invoice.tenant_id, payload.reference)
 
     db_payment = Payment(
         invoice_id=invoice.id, tenant_id=invoice.tenant_id, amount=payload.amount,

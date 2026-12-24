@@ -11,6 +11,12 @@ from app.services.notification import NotificationService
 from app.models.notifications import NotificationType, NotificationPriority
 
 
+def _num(amount) -> str:
+    """1500.0 → "1,500"; 1500.5 → "1,500.50"."""
+    value = float(amount or 0)
+    return f"{value:,.0f}" if value.is_integer() else f"{value:,.2f}"
+
+
 def _fmt_recorded_at() -> tuple[str, str]:
     """Returns (date_str, time_str) for 'recorded on {date} at {time}' copy."""
     now = datetime.now(timezone.utc)
@@ -116,8 +122,8 @@ class NotificationTriggers:
             user_ids=target_user_id,
             type=NotificationType.contract,
             priority=NotificationPriority.high,
-            title="Contract Signed",
-            message=f"{client_name} signed contract {contract_number} for booking {booking_number}.",
+            title="Contract signed",
+            message=f"{client_name} signed {contract_number} for booking {booking_number}.",
             action_url=f"/dashboard/financials?tab=contracts&search={contract_number}",
             payload={
                 "booking_id": booking_id,
@@ -144,8 +150,8 @@ class NotificationTriggers:
             user_ids=target_user_id,
             type=NotificationType.booking,
             priority=NotificationPriority.normal,
-            title="Booking Confirmed",
-            message=f"Booking {booking_number} for {client_name} is confirmed and ready for contract & trip.",
+            title="Booking confirmed",
+            message=f"{booking_number} for {client_name}. Next: contract and handover.",
             action_url=f"/dashboard/bookings/{booking_id}",
             payload={
                 "booking_id": booking_id,
@@ -170,8 +176,8 @@ class NotificationTriggers:
             user_ids=target_user_id,
             type=NotificationType.vehicle,
             priority=NotificationPriority.high,
-            title="Trip Started",
-            message=f"Trip started for {client_name} on booking {booking_number} — vehicle now marked as rented.",
+            title="Trip started",
+            message=f"{client_name} has the car. Booking {booking_number}.",
             action_url=f"/dashboard/bookings/{booking_id}",
             payload={
                 "booking_id": booking_id,
@@ -191,11 +197,11 @@ class NotificationTriggers:
         automated: bool = False,
     ) -> None:
         """Triggered when a trip is completed and mileage is due."""
-        title = "Trip Auto-Completed & Mileage Due" if automated else "Trip Completed & Mileage Due"
+        title = "Trip ended automatically" if automated else "Trip completed"
         message = (
-            f"Trip for {client_name} on booking {booking_number} was automatically completed after the return grace period — mileage update now due."
+            f"{booking_number} for {client_name} passed its return time. Add the mileage."
             if automated
-            else f"Trip for {client_name} on booking {booking_number} completed — mileage update now due."
+            else f"{client_name} returned the car ({booking_number}). Add the mileage."
         )
         await NotificationService.create(
             db=db,
@@ -231,8 +237,8 @@ class NotificationTriggers:
             user_ids=target_user_id,
             type=NotificationType.booking,
             priority=NotificationPriority.high,
-            title="Booking Cancelled",
-            message=f"Booking {booking_number} for {client_name} was cancelled ({reason}).",
+            title="Booking cancelled",
+            message=f"{booking_number} for {client_name}. Reason: {reason}.",
             action_url=f"/dashboard/bookings/{booking_id}",
             payload={
                 "booking_id": booking_id,
@@ -258,8 +264,8 @@ class NotificationTriggers:
             user_ids=target_user_id,
             type=NotificationType.client,
             priority=NotificationPriority.low,
-            title="New Client Added",
-            message=f"New client {client_name} added to your roster.",
+            title="New client",
+            message=f"{client_name} was added to your clients.",
             action_url=f"/dashboard/clients/{client_id}",
             payload={
                 "client_id": client_id,
@@ -283,13 +289,13 @@ class NotificationTriggers:
             user_ids=target_user_id,
             type=NotificationType.vehicle,
             priority=NotificationPriority.low,
-            title="New Vehicle Added",
-            message=f"New vehicle {vehicle_plate} added to your fleet.",
+            title="New car",
+            message=f"{vehicle_plate} was added to your fleet.",
             action_url=f"/dashboard/fleet/{vehicle_id}",
             payload={
                 "vehicle_id": vehicle_id,
                 "vehicle_plate": vehicle_plate,
-                "action_label": "View vehicle",
+                "action_label": "View car",
             },
         )
 
@@ -309,8 +315,8 @@ class NotificationTriggers:
             user_ids=target_user_id,
             type=NotificationType.system,
             priority=NotificationPriority.low,
-            title="Commission Accrued",
-            message=f"Commission of {amount} accrued for booking {booking_number}.",
+            title="Commission added",
+            message=f"{_num(amount)} on booking {booking_number}.",
             action_url="/commission/pay",
             payload={
                 "amount": amount,
@@ -341,8 +347,8 @@ class NotificationTriggers:
                 user_ids=super_admin_ids,
                 type=NotificationType.payment,
                 priority=NotificationPriority.normal,
-                title="Commission Payment Submitted",
-                message=f"A commission payment of {amount} (Ref: {reference}) is awaiting verification.",
+                title="Commission payment to verify",
+                message=f"{_num(amount)} · Ref {reference}.",
                 action_url="/super-admin",
                 payload={
                     "payment_id": payment_id,
@@ -368,8 +374,8 @@ class NotificationTriggers:
             user_ids=target_user_id,
             type=NotificationType.payment,
             priority=NotificationPriority.high,
-            title="Commission Payment Verified",
-            message=f"Your commission payment of {amount} (Ref: {reference}) has been verified. Your account is now in good standing.",
+            title="Commission payment verified",
+            message=f"{_num(amount)} · Ref {reference}. Your account is in good standing.",
             action_url="/commission/pay",
             payload={
                 "payment_id": payment_id,

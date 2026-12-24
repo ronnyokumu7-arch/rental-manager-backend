@@ -118,6 +118,18 @@ async def delete_multiple_notifications(
 
 
 # ─── CLEANUP ─────────────────────────────────────────────────────────────
+@router.post("/clear-all", status_code=status.HTTP_204_NO_CONTENT)
+@limiter.limit("10/minute")
+async def clear_all_notifications(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Clear every notification from the current user's feed (the "Clear all" button)."""
+    await NotificationService.archive_all(db, current_user.id)
+    return None
+
+
 @router.post("/clear-read", status_code=status.HTTP_204_NO_CONTENT)
 @limiter.limit("10/minute")
 async def clear_read_notifications(
