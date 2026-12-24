@@ -1,4 +1,5 @@
 import asyncio
+import base64
 from decimal import Decimal
 from pathlib import Path
 from jinja2 import Environment, FileSystemLoader, select_autoescape
@@ -19,6 +20,12 @@ template_env = Environment(
     loader=FileSystemLoader(BASE_DIR / "templates"),
     autoescape=select_autoescape(['html', 'xml'])
 )
+
+# Rental Garage's wordmark, for invoices of agencies with no logo of their own. Built
+# into the page (not a web address) so it is there before the PDF is drawn.
+_RG_WORDMARK = "data:image/png;base64," + base64.b64encode(
+    (BASE_DIR / "templates" / "assets" / "rental-garage-wordmark.png").read_bytes()
+).decode()
 
 
 async def generate_invoice_pdf(invoice: Invoice, db: AsyncSession) -> bytes:
@@ -139,6 +146,7 @@ async def generate_invoice_pdf(invoice: Invoice, db: AsyncSession) -> bytes:
         "is_extension_invoice": is_extension_invoice,
         "has_discount": has_discount,
         "driver_fees": driver_fees_breakdown,  # ✅ MILESTONE 2
+        "platform_wordmark": _RG_WORDMARK,
     }
 
     # 4. RENDER HTML

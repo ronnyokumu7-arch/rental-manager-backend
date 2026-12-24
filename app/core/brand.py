@@ -35,7 +35,15 @@ class Brand:
     #: The app address for links. None: the FRONTEND_URL setting.
     app_url: Optional[str] = None
     #: The brand's own logo, at a public address (email images must be public). None: initials.
+    #: Emails show it on a dark header.
     logo_url: Optional[str] = None
+    #: Logo height in emails (px), and corner rounding (for logos on their own white box).
+    logo_height: int = 40
+    logo_radius: int = 12
+    #: Logo width at that height (px). Some email apps (Outlook) need it to scale the image.
+    logo_width: Optional[int] = None
+    #: Logo for the emails' light footer (dark letters). None: the name in text.
+    footer_logo_url: Optional[str] = None
 
     @property
     def is_platform(self) -> bool:
@@ -48,6 +56,12 @@ PLATFORM = Brand(
     wordmark=("Rental", "Garage"),
     initials="RG",
     tagline="Enterprise Fleet Management",
+    # Served by the frontend (public/brand/rental-garage/, 824×128): light letters, see-through.
+    logo_url="https://app.rentalgarage.co.ke/brand/rental-garage/wordmark-on-dark.png",
+    logo_height=30,
+    logo_width=193,
+    logo_radius=0,
+    footer_logo_url="https://app.rentalgarage.co.ke/brand/rental-garage/wordmark-on-light.png",
 )
 
 ROYRIDE = Brand(

@@ -65,9 +65,12 @@ def test_template_shows_royride_and_never_rental_garage(royride):
     assert '<img src="https://app.royride.com/brand/royride-logo.png" alt="Royride Car Hire"' in html
 
 
-def test_template_unchanged_for_rental_garage():
+RG_LOGO = '<img src="https://app.rentalgarage.co.ke/brand/rental-garage/wordmark-on-dark.png" alt="Rental Garage" height="30"'
+
+
+def test_template_shows_the_rental_garage_logo():
     html = _premium_template(title="Hi", body="<p>x</p>")
-    assert "Rental<span>Garage</span>" in html
+    assert RG_LOGO in html
     assert "© " in html and "Rental Garage. All rights reserved." in html
 
 
@@ -102,7 +105,7 @@ async def test_rental_garage_billing_never_white_labelled(royride, sent):
     """Rental Garage billing an agency stays Rental Garage, even from app.royride.com."""
     await billing_emails.send_subscription_past_due("owner@example.com", "Royride Car Hire", "1 Jan")
     (mail,) = sent
-    assert "Rental<span>Garage</span>" in mail["html"]
+    assert RG_LOGO in mail["html"]
     assert mail["from"] == get_settings().from_name
     assert current_brand() is ROYRIDE  # back to the request's brand afterwards
 

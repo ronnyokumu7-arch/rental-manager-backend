@@ -46,8 +46,10 @@ def _premium_template(
     name_part, accent_part = brand.wordmark
     if brand.logo_url:
         header_brand = (
-            f'<img src="{brand.logo_url}" alt="{brand.name}" height="40" '
-            'style="height: 40px; width: auto; border-radius: 12px; display: block;">'
+            f'<img src="{brand.logo_url}" alt="{brand.name}" height="{brand.logo_height}"'
+            + (f' width="{brand.logo_width}"' if brand.logo_width else "")
+            + ' '
+            f'style="height: {brand.logo_height}px; width: auto; border-radius: {brand.logo_radius}px; display: block;">'
         )
     else:
         header_brand = f"""<div class="header-logo">{brand.initials}</div>
@@ -55,6 +57,13 @@ def _premium_template(
                         <div class="header-title">{name_part}<span>{accent_part}</span></div>
                         <div class="header-subtitle">{brand.tagline}</div>
                     </div>"""
+    if brand.footer_logo_url:
+        footer_brand = (
+            f'<img src="{brand.footer_logo_url}" alt="{brand.name}" height="18" width="116" '
+            'style="height: 18px; width: auto; display: block; margin: 0 auto 6px;">'
+        )
+    else:
+        footer_brand = f'<div class="footer-brand">{name_part}<span>{accent_part}</span></div>'
     # CTA Button HTML
     cta_html = ""
     if cta_text and cta_url:
@@ -375,7 +384,7 @@ def _premium_template(
         
         <!-- ── Footer ────────────────────────────────────────────────── -->
         <div class="footer">
-            <div class="footer-brand">{name_part}<span>{accent_part}</span></div>
+            {footer_brand}
             <div style="font-size: 11px; color: #A8A39E; margin-top: 4px;">
                 {brand.tagline}
             </div>

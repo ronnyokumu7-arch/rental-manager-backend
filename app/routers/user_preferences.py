@@ -43,11 +43,11 @@ async def update_preferences(
 ):
     """Update current user's UI preferences"""
     if theme is not None:
-        if theme not in ["light", "dark", "system"]:
+        if theme not in ["light", "dark", "premium", "system"]:
             raise BadRequestError(
                 title="Invalid Theme",
-                message="Theme must be 'light', 'dark', or 'system'.",
-                field_errors={"theme": "Must be 'light', 'dark', or 'system'"},
+                message="Theme must be 'light', 'dark', 'premium', or 'system'.",
+                field_errors={"theme": "Must be 'light', 'dark', 'premium', or 'system'"},
             )
         current_user.theme_preference = theme
     
