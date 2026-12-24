@@ -6,6 +6,7 @@ System Endpoints — cron triggers and manual daily task execution.
 ✅ AUDIT (Phase B): Scheduler failures no longer leak raw exception strings 
    to the client; they return a generic ServerError while logging the real error.
 """
+import hmac
 import os
 
 from fastapi import APIRouter, Depends, Header, Request
@@ -22,8 +23,9 @@ from app.services.activity_logs.service import ActivityLogService  # ✅ FIXED p
 
 router = APIRouter(prefix="/system", tags=["system"])
 
-# Load the secret from environment variables (Fallback for local dev)
-CRON_SECRET = os.getenv("CRON_SECRET", "super-secret-cron-key-change-me-in-production")
+# The cron job's shared secret. No built-in fallback: a well-known default would let
+# anyone trigger the jobs. Unset = the cron path is off (super-admins can still run them).
+CRON_SECRET = os.getenv("CRON_SECRET") or None
 
 async def verify_system_access(
     x_cron_secret: str = Header(None, alias="X-Cron-Secret"),
@@ -36,7 +38,7 @@ async def verify_system_access(
     2. If triggered manually from the UI, the user MUST be a super_admin.
     """
     # ✅ PATH A: Automated Cron Job (Bypasses JWT entirely)
-    if x_cron_secret == CRON_SECRET:
+    if CRON_SECRET and x_cron_secret and hmac.compare_digest(x_cron_secret.encode(), CRON_SECRET.encode()):
         return {"triggered_by": "cron_job", "user_id": None}
 
     # ✅ PATH B: Manual Admin Trigger (Requires JWT)
