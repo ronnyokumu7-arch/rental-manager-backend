@@ -25,6 +25,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.brand import app_url
 from app.schemas.standard_response import success
 from app.core.errors import (
     AppException,
@@ -67,7 +68,6 @@ router = APIRouter()
 _PUBLIC_HOME = navigate_action("Go Home", "/")
 
 # ✅ Get frontend URL from environment, default to localhost for dev
-FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3000").rstrip("/")
 
 
 # ─── HELPERS ─────────────────────────────────────────────────────────────────
@@ -229,7 +229,7 @@ async def start_client_verification(
     await invalidate_client_cache(client.tenant_id)
     
     # ✅ FIX: Use the frontend URL, not the backend's request.base_url
-    link = f"{FRONTEND_URL}/vetting/{token}"
+    link = app_url(f"/vetting/{token}")
     
     return StartVerificationOut(
         verification_link=link,
@@ -259,7 +259,7 @@ async def start_driver_verification(
     await db.refresh(driver)
     
     # ✅ FIX: Use the frontend URL, not the backend's request.base_url
-    link = f"{FRONTEND_URL}/vetting/{token}"
+    link = app_url(f"/vetting/{token}")
     
     return StartVerificationOut(
         verification_link=link,

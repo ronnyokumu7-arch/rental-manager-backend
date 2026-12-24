@@ -17,6 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.brand import app_url
 from app.core.config import get_settings
 from app.core.errors import BadRequestError, ConflictError, NotFoundError
 from app.db.database import get_db
@@ -255,8 +256,8 @@ async def invite_client_to_portal(
     await db.commit()
 
     # Build the setup URL
-    frontend_url = getattr(settings, "FRONTEND_URL", "http://localhost:3000")
-    setup_url = f"{frontend_url}/client/setup?token={setup_token}&client_id={client.id}&tenant_id={client.tenant_id}"
+    # (Was getattr(settings, "FRONTEND_URL", ...): no such setting, so live links pointed at localhost.)
+    setup_url = f"{app_url()}/client/setup?token={setup_token}&client_id={client.id}&tenant_id={client.tenant_id}"
 
     # TODO: Trigger SMS/Email via your notification service
     # await NotificationTriggers.send_portal_invite(client, setup_url, payload.channel)

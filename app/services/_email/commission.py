@@ -5,11 +5,13 @@
 Sends daily commission statements with escalating severity.
 """
 import os
+from app.core.brand import platform_email
 from decimal import Decimal
 from app.services._email.client import _send
 from app.services._email.templates import _premium_template, BRAND
 
 
+@platform_email
 async def send_commission_statement(
     to: str,
     tenant_name: str,

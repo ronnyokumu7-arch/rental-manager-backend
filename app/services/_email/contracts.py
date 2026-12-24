@@ -1,4 +1,5 @@
 from app.core.config import get_settings
+from app.core.brand import app_url
 from app.services._email.client import _send
 from app.services._email.templates import _premium_template, _format_currency
 
@@ -63,7 +64,7 @@ async def send_invoice_to_client(
             title="Invoice Issued",
             body=body,
             cta_text="View Invoice",
-            cta_url=invoice_url or f"{settings.frontend_url}/invoices",
+            cta_url=invoice_url or app_url("/invoices"),
             preview_text=f"Invoice {invoice_number} is now available.",
         )
     )

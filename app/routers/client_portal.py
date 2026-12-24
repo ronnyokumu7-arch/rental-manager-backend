@@ -27,6 +27,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.brand import app_url
 from app.core.config import get_settings
 from app.core.errors import BadRequestError, ConflictError, NotFoundError
 from app.core.limiter import limiter
@@ -722,7 +723,7 @@ async def request_my_driver_verification(
     driver.rejection_notes = None
     await db.commit()
 
-    link = f"{settings.frontend_url.rstrip('/')}/vetting/{token}"
+    link = app_url(f"/vetting/{token}")
     return PortalVerificationLinkOut(verification_link=link, expires_at=expires_at)
 
 

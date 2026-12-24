@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.limiter import limiter
+from app.core.session_keys import SID_CLAIM, new_session_key
 from app.core.login_codes import CODE_TTL, LoginCodes, mask_email, new_code, secret_stamp
 from app.core.security import (
     create_access_token,
@@ -161,9 +162,10 @@ async def _start_session(
         user.last_login_at = now  # also makes every earlier sign-in code unusable
         SIGN_INS.record(db, request, user.id, user.tenant_id, SIGNED_IN, now, method)
 
+    session_key = new_session_key()
     access_token = create_access_token(
         subject=str(user.id),
-        claims={"tenant_id": user.tenant_id, "role": user.role},
+        claims={"tenant_id": user.tenant_id, "role": user.role, SID_CLAIM: session_key},
     )
     expires_at = _session_expiry(remember, now)
     refresh_token = await generate_refresh_token(
@@ -174,6 +176,7 @@ async def _start_session(
         ip_address=request_ip(request),
         expires_at=expires_at,
         device_id=device.id if device is not None else None,
+        session_key=session_key,
     )
     await db.commit()
     # The commit expired the changed row; read it back (the RLS identity is
@@ -540,9 +543,11 @@ async def refresh_token(
     user_agent = request.headers.get("User-Agent", "Unknown")[:500]
     ip_address = request_ip(request)
 
+    # The renewed token stays part of the same sign-in (older ones get a key now).
+    session_key = chosen.session_key or new_session_key()
     new_access = create_access_token(
         subject=str(user.id),
-        claims={"tenant_id": user.tenant_id, "role": user.role}
+        claims={"tenant_id": user.tenant_id, "role": user.role, SID_CLAIM: session_key},
     )
     # Keep the choice made at sign-in: a remembered session slides on, 12 hours does not.
     new_expires = _renewed_expiry(chosen, now)
@@ -554,6 +559,7 @@ async def refresh_token(
         ip_address=ip_address,
         expires_at=new_expires,
         device_id=chosen.device_id,
+        session_key=session_key,
     )
 
     await db.commit()
@@ -602,6 +608,15 @@ async def logout(
             owner = (await db.execute(select(User).where(User.id == rec.user_id))).scalar_one_or_none()
             if owner is not None:
                 await _user_context(db, owner)
+            if rec.session_key:
+                # Every token of this sign-in ends (e.g. one made by two tabs
+                # renewing at once), so its access tokens stop working now.
+                await db.execute(
+                    update(RefreshToken)
+                    .where(RefreshToken.user_id == rec.user_id, RefreshToken.session_key == rec.session_key)
+                    .values(revoked=True, revoked_at=func.coalesce(RefreshToken.revoked_at, now), rotated_at=None)
+                    .execution_options(synchronize_session=False)
+                )
             await db.execute(
                 update(RefreshToken)
                 .where(

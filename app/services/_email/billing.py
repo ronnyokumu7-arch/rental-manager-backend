@@ -1,10 +1,12 @@
 from app.core.config import get_settings
+from app.core.brand import platform_email
 from app.services._email.client import _send
 from app.services._email.templates import _premium_template, BRAND
 
 settings = get_settings()
 
 
+@platform_email
 async def send_invoice_notification(
     to: str, company_name: str, invoice_number: str, amount_due: str, currency: str, due_date: str,
 ) -> bool:
@@ -35,6 +37,7 @@ async def send_invoice_notification(
     )
 
 
+@platform_email
 async def send_payment_received(
     to: str, company_name: str, invoice_number: str, amount_paid: str, currency: str,
 ) -> bool:
@@ -65,6 +68,7 @@ async def send_payment_received(
     )
 
 
+@platform_email
 async def send_trial_ending_warning(
     to: str, company_name: str, days_left: int, trial_ends_at: str,
 ) -> bool:
@@ -98,6 +102,7 @@ async def send_trial_ending_warning(
     )
 
 
+@platform_email
 async def send_subscription_past_due(
     to: str, company_name: str, grace_period_ends_at: str,
 ) -> bool:
@@ -131,6 +136,7 @@ async def send_subscription_past_due(
     )
 
 
+@platform_email
 async def send_subscription_suspended(
     to: str, company_name: str,
 ) -> bool:

@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.brand import app_url
 from app.core.errors import AuthorizationError, BadRequestError, ConflictError
 from app.db.database import get_db
 from app.core.limiter import limiter
@@ -619,7 +620,7 @@ async def create_user_invite(
     # ✅ Return the shareable link (admin shares via Copy/WhatsApp/SMS)
     response = UserCreateResponse.model_validate(db_user)
     response.invite_token = invite_token
-    response.invite_link = f"{get_settings().frontend_url}/invite?token={invite_token}"
+    response.invite_link = f"{app_url()}/invite?token={invite_token}"
     return response
 
 

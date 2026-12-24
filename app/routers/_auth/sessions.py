@@ -208,6 +208,18 @@ async def revoke_session(
     session.revoked = True
     session.revoked_at = session.revoked_at or now
     session.rotated_at = None  # ended on purpose: no grace window
+    if session.session_key:
+        # The rest of that sign-in too, so its access tokens stop at once.
+        await db.execute(
+            update(RefreshToken)
+            .where(
+                RefreshToken.user_id == session.user_id,
+                RefreshToken.session_key == session.session_key,
+                RefreshToken.revoked == False,
+            )
+            .values(revoked=True, revoked_at=now, rotated_at=None)
+            .execution_options(synchronize_session=False)
+        )
     await db.commit()
     
     # ✅ Log the revocation

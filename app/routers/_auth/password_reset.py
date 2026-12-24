@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, Request, status
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.brand import app_url
 from app.schemas.standard_response import success
 from app.core.config import get_settings
 from app.core.errors import ValidationFailedError
@@ -101,7 +102,7 @@ async def forgot_password(
 
     # Send email with reset link — ✅ failure must NEVER alter the response
     try:
-        reset_link = f"{settings.frontend_url}/reset-password?token={raw_token}"
+        reset_link = f"{app_url()}/reset-password?token={raw_token}"
         await send_password_reset_email(
             to=user.email,
             full_name=user.full_name,

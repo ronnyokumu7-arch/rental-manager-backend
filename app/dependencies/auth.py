@@ -16,6 +16,8 @@ from sqlalchemy import select
 
 from app.core.errors import AuthenticationError, AuthorizationError
 from app.core.security import decode_access_token
+from app.core.session_keys import SID_CLAIM, session_is_live
+from app.models.refresh_tokens import RefreshToken
 from app.partners.security import token_issued_before_password_change
 from app.db.database import get_db, set_rls_context
 from app.models.users import User, UserRole
@@ -132,6 +134,16 @@ async def _authenticate_user(
         tenant_id=user.tenant_id,
         is_super_admin=user.role == UserRole.super_admin,
     )
+
+    # The sign-in this token came from must still be live: signing out,
+    # removing the device or "sign out everywhere" stops it straight away.
+    # (Tokens from before sign-in keys existed have no "sid"; they run out
+    # within the hour.)
+    if SID_CLAIM in payload and not await session_is_live(db, RefreshToken, payload[SID_CLAIM]):
+        raise AuthenticationError(
+            message="You were signed out. Please log in again.",
+            headers=_WWW,
+        )
 
     return user
 

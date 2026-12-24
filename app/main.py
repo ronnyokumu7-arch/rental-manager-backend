@@ -7,6 +7,7 @@ import uuid
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from app.core.brand import reset_brand, use_brand_for_request
 from fastapi_cache import FastAPICache
 from fastapi_cache.backends.redis import RedisBackend
 from redis import asyncio as aioredis
@@ -142,6 +143,17 @@ app = FastAPI(
 
 
 @app.middleware("http")
+async def brand_from_origin(request: Request, call_next):
+    """Emails and links this request makes carry the brand of the address it came
+    from: app.royride.com → Royride, anything else → Rental Garage (app/core/brand.py)."""
+    token = use_brand_for_request(request.headers.get("origin"))
+    try:
+        return await call_next(request)
+    finally:
+        reset_brand(token)
+
+
+@app.middleware("http")
 async def request_diagnostics(request: Request, call_next):
     """Attach a safe correlation ID and log slow/failed requests.
 
@@ -180,8 +192,9 @@ app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 app.add_middleware(
     CORSMiddleware,
+    # Only the addresses listed in CORS_ORIGINS (e.g. app.rentalgarage.co.ke,
+    # app.royride.com). No wildcard: anyone can make a site on vercel.app.
     allow_origins=settings.cors_origins,
-    allow_origin_regex=r"https://.*\.vercel\.app",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

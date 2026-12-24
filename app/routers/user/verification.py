@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.brand import app_url
 from app.core.errors import AuthorizationError, BadRequestError, NotFoundError, ServerError
 from app.db.database import get_db, set_public_rls_context, set_rls_context
 from app.core.config import get_settings
@@ -94,7 +95,7 @@ async def send_verification(
 
     # --- Generate Secure Verification Token ---
     verification_token = secrets.token_urlsafe(32)
-    verification_link = f"{settings.frontend_url}/verify?token={verification_token}&channel={payload.channel}"
+    verification_link = f"{app_url()}/verify?token={verification_token}&channel={payload.channel}"
     
     # Assign to user object (not yet committed to DB)
     user.invite_token = verification_token

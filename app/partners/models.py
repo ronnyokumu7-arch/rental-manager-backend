@@ -104,6 +104,9 @@ class PartnerRefreshToken(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     # The remembered device this session was started on; removing it ends the session.
     device_id = Column(Integer, ForeignKey("partner_devices.id", ondelete="SET NULL"), nullable=True)
+    # The same random key on every token of one sign-in (kept on renewal).
+    # Access tokens carry it as "sid", so ending the sign-in ends them at once.
+    session_key = Column(String(64), nullable=True, index=True)
 
     __table_args__ = (
         UniqueConstraint("token_hash", name="uq_partner_refresh_tokens_hash"),

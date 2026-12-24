@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from app.core.security import create_access_token
+from app.core.session_keys import SID_CLAIM
 
 PARTNER_SUB_TYPE = "partner"
 
@@ -57,15 +58,16 @@ def tokens_match(raw: str, stored_hash: Optional[str]) -> bool:
     return secrets.compare_digest(hash_token(raw), stored_hash)
 
 
-def issue_access_token(partner_id: int, partner_tenant_id: int) -> str:
-    """Short-lived access token that can only ever authenticate a partner."""
-    return create_access_token(
-        subject=str(partner_id),
-        claims={
-            "sub_type": PARTNER_SUB_TYPE,
-            "partner_tenant_id": partner_tenant_id,
-        },
-    )
+def issue_access_token(partner_id: int, partner_tenant_id: int, session_key: Optional[str] = None) -> str:
+    """Short-lived access token that can only ever authenticate a partner.
+    session_key ties it to its sign-in (see app/core/session_keys.py)."""
+    claims = {
+        "sub_type": PARTNER_SUB_TYPE,
+        "partner_tenant_id": partner_tenant_id,
+    }
+    if session_key:
+        claims[SID_CLAIM] = session_key
+    return create_access_token(subject=str(partner_id), claims=claims)
 
 
 def validate_password_strength(password: str) -> str:

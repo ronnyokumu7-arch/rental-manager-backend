@@ -76,13 +76,17 @@ class ContractActivityLogger:
         )
 
     @staticmethod
-    async def on_signed(db: AsyncSession, tenant_id: int, user_id: Optional[int], contract, signer: str = "client") -> None:
+    async def on_signed(
+        db: AsyncSession, tenant_id: int, user_id: Optional[int], contract, signer: str = "client", booking=None
+    ) -> None:
         """
         Log a contract signing event.
 
         ✅ CRITICAL: Signed contracts are High Priority (Business Win / Revenue).
+        `booking`: pass it when the caller has it but the contract's relation
+        isn't loaded (the public signing page), so the booking number is kept.
         """
-        booking = _rel(contract, "booking")
+        booking = booking or _rel(contract, "booking")
         client = _rel(booking, "client")
         summary = {
             "contract_number": contract.contract_number,

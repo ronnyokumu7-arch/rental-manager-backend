@@ -1,5 +1,7 @@
 from datetime import datetime
 
+from app.core.brand import current_brand
+
 # ─── BRAND CONSTANTS ────────────────────────────────────────────
 BRAND = {
     "name": "Rental Garage",
@@ -37,7 +39,22 @@ def _premium_template(
 ) -> str:
     """
     Multi-billion dollar email template with brand identity.
+    The name, logo and footer follow the current brand (app/core/brand.py):
+    Rental Garage, or an agency on its own address such as Royride.
     """
+    brand = current_brand()
+    name_part, accent_part = brand.wordmark
+    if brand.logo_url:
+        header_brand = (
+            f'<img src="{brand.logo_url}" alt="{brand.name}" height="40" '
+            'style="height: 40px; width: auto; border-radius: 12px; display: block;">'
+        )
+    else:
+        header_brand = f"""<div class="header-logo">{brand.initials}</div>
+                    <div>
+                        <div class="header-title">{name_part}<span>{accent_part}</span></div>
+                        <div class="header-subtitle">{brand.tagline}</div>
+                    </div>"""
     # CTA Button HTML
     cta_html = ""
     if cta_text and cta_url:
@@ -66,7 +83,7 @@ def _premium_template(
     <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{BRAND['name']}</title>
+    <title>{brand.name}</title>
     <style>
         /* ── Reset & Base ───────────────────────────────────────── */
         * {{ margin: 0; padding: 0; box-sizing: border-box; }}
@@ -343,11 +360,7 @@ def _premium_template(
         <div class="header">
             <div class="header-content">
                 <div class="header-brand">
-                    <div class="header-logo">RG</div>
-                    <div>
-                        <div class="header-title">Rental<span>Garage</span></div>
-                        <div class="header-subtitle">Enterprise Fleet Management</div>
-                    </div>
+                    {header_brand}
                 </div>
                 {f'<div class="header-preview">{preview_text}</div>' if preview_text else ''}
             </div>
@@ -362,16 +375,16 @@ def _premium_template(
         
         <!-- ── Footer ────────────────────────────────────────────────── -->
         <div class="footer">
-            <div class="footer-brand">Rental<span>Garage</span></div>
+            <div class="footer-brand">{name_part}<span>{accent_part}</span></div>
             <div style="font-size: 11px; color: #A8A39E; margin-top: 4px;">
-                Enterprise Fleet Management Platform
+                {brand.tagline}
             </div>
             <div class="footer-divider" style="margin: 12px 0;"></div>
             <div style="font-size: 12px; color: #78716C;">
-                {footer or "This is an automated message from Rental Garage. Please do not reply to this email."}
+                {footer or f"This is an automated message from {brand.name}. Please do not reply to this email."}
             </div>
             <div style="margin-top: 12px; font-size: 11px; color: #A8A39E;">
-                © {datetime.now().year} Rental Garage. All rights reserved.
+                © {datetime.now().year} {brand.name}. All rights reserved.
             </div>
         </div>
     </div>

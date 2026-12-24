@@ -356,6 +356,7 @@ async def sign_contract_public(
         tenant_id=contract.tenant_id,
         user_id=None,
         contract=contract,
+        booking=booking,
     )
     await db.flush()
 

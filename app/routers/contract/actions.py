@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.brand import app_url
 from app.schemas.standard_response import success_with_data
 from app.core.config import get_settings
 from app.core.errors import BadRequestError, NotFoundError, ServerError
@@ -149,7 +150,7 @@ async def generate_share_link(
         message="The signing link is valid for 30 days.",
         data={
             "share_token": contract.share_token,
-            "share_url": f"{settings.frontend_url.rstrip('/')}/contracts/view/{contract.share_token}",
+            "share_url": app_url(f"/contracts/view/{contract.share_token}"),
             "expires_at": contract.share_token_expires_at,
         },
     )
@@ -202,7 +203,7 @@ async def send_contract_to_client_endpoint(
     await db.refresh(contract)
     await invalidate_contract_cache(current_user.tenant_id)
 
-    share_url = f"{settings.frontend_url.rstrip('/')}/contracts/view/{contract.share_token}"
+    share_url = app_url(f"/contracts/view/{contract.share_token}")
 
     # ✅ Phase B: sync/async-safe call + honest failure (was: silent no-send or raw 500)
     try:

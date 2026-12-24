@@ -22,6 +22,9 @@ class RefreshToken(Base, AuditMixin):
     # The remembered device this session was started on (NULL: not remembered).
     # Removing the device ends its sessions.
     device_id = Column(Integer, ForeignKey("user_devices.id", ondelete="SET NULL"), nullable=True, index=True)
+    # The same random key on every token of one sign-in (kept on renewal).
+    # Access tokens carry it as "sid", so ending the sign-in ends them at once.
+    session_key = Column(String(64), nullable=True, index=True)
     
     # The hashed version of the opaque token (never store plain text)
     token_hash = Column(String(255), unique=True, index=True, nullable=False)

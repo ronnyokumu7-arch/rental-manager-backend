@@ -1,4 +1,5 @@
 from typing import List
+from app.core.brand import current_brand
 from app.services._email.client import _send
 from app.services._email.templates import _premium_template, _format_currency
 
@@ -9,7 +10,7 @@ async def send_booking_confirmation(
 ) -> bool:
     body = f"""
     <p>Dear {client_name},</p>
-    <p>Thank you for choosing <strong>Rental Garage</strong>. Your booking has been received and is currently being processed.</p>
+    <p>Thank you for choosing <strong>{current_brand().name}</strong>. Your booking has been received and is currently being processed.</p>
     
     <div class="divider"></div>
     
@@ -102,7 +103,7 @@ async def send_booking_completed(
 ) -> bool:
     body = f"""
     <p>Dear {client_name},</p>
-    <p>Your rental has been successfully completed. <strong>Thank you for choosing Rental Garage!</strong></p>
+    <p>Your rental has been successfully completed. <strong>Thank you for choosing {current_brand().name}!</strong></p>
     
     <div class="divider"></div>
     
@@ -121,7 +122,7 @@ async def send_booking_completed(
         _premium_template(
             title="Rental Completed",
             body=body,
-            preview_text="Thank you for choosing Rental Garage.",
+            preview_text=f"Thank you for choosing {current_brand().name}.",
         )
     )
 

@@ -11,9 +11,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AuthenticationError, AuthorizationError
 from app.core.security import decode_access_token
+from app.core.session_keys import SID_CLAIM, session_is_live
 from app.db.database import get_db, set_rls_context
 from app.models.tenants import Tenant
-from app.partners.models import Partner
+from app.partners.models import Partner, PartnerRefreshToken
 from app.partners.security import PARTNER_SUB_TYPE, token_issued_before_password_change
 
 _bearer = HTTPBearer(auto_error=False)
@@ -22,6 +23,16 @@ _WWW = {"WWW-Authenticate": "Bearer"}
 
 def _expired() -> AuthenticationError:
     return AuthenticationError(message="Your session has expired. Please log in again.", headers=_WWW)
+
+
+_NO_SID = object()
+
+
+def token_session_key(credentials: HTTPAuthorizationCredentials):
+    """The token's "sid" claim, or _NO_SID if it has none (an older token).
+    Only called after partner_claims() has validated the token."""
+    payload = decode_access_token(credentials.credentials) or {}
+    return payload[SID_CLAIM] if SID_CLAIM in payload else _NO_SID
 
 
 def partner_claims(credentials: HTTPAuthorizationCredentials | None) -> tuple[int, int, int | None]:
@@ -94,5 +105,12 @@ async def get_current_partner(
             title="Agency Unavailable",
             message="Your agency's account is not active right now. Please contact them.",
         )
+
+    # The sign-in this token came from must still be live: signing out or
+    # removing the device stops it straight away. (Tokens from before sign-in
+    # keys existed have no "sid"; they run out within the hour.)
+    sid = token_session_key(credentials)
+    if sid is not _NO_SID and not await session_is_live(db, PartnerRefreshToken, sid):
+        raise AuthenticationError(message="You were signed out. Please sign in again.", headers=_WWW)
 
     return partner

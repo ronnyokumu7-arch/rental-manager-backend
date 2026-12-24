@@ -30,6 +30,7 @@ from app.core.errors import (
     ValidationFailedError,
 )
 from app.core.limiter import limiter
+from app.core.session_keys import new_session_key
 from app.core.security import get_password_hash, password_needs_rehash, verify_password
 from app.db.database import get_db, set_rls_context
 from app.models.tenants import Tenant
@@ -203,9 +204,12 @@ async def _start_session(
     remember: bool = False,
     device: Optional[PartnerDevice] = None,
     expires_at=None,
+    session_key: Optional[str] = None,
 ) -> tuple[str, str]:
-    """Issue (access token, raw refresh token). Must run inside the partner session."""
+    """Issue (access token, raw refresh token). Must run inside the partner session.
+    A renewal passes the sign-in's session_key; a new sign-in gets a new one."""
     now = utcnow()
+    session_key = session_key or new_session_key()
     if expires_at is None:
         expires_at = now + (REMEMBERED_SESSION if remember else SHORT_SESSION)
     limit = settings.max_concurrent_sessions
@@ -239,9 +243,10 @@ async def _start_session(
             user_agent=(request.headers.get("User-Agent") or "Unknown")[:500],
             ip_address=request_ip(request),
             device_id=device.id if device is not None else None,
+            session_key=session_key,
         )
     )
-    return issue_access_token(partner.id, partner.tenant_id), raw
+    return issue_access_token(partner.id, partner.tenant_id, session_key), raw
 
 
 def _token_response(
@@ -562,7 +567,8 @@ async def refresh(
         chosen.rotated_at = now
 
     access, raw_refresh = await _start_session(
-        db, request, partner, device=device, expires_at=_renewed_expiry(chosen, now)
+        db, request, partner, device=device, expires_at=_renewed_expiry(chosen, now),
+        session_key=chosen.session_key,
     )
     await db.commit()
     return _token_response(response, partner, access, raw_refresh)
@@ -589,6 +595,21 @@ async def logout(
             await db.flush()
             # Tokens this browser replaced in the last minute can't come back either.
             await _enter_partner_session(db, record.partner_id, record.tenant_id)
+            if record.session_key:
+                # Every token of this sign-in ends, so its access tokens stop now.
+                await db.execute(
+                    update(PartnerRefreshToken)
+                    .where(
+                        PartnerRefreshToken.partner_id == record.partner_id,
+                        PartnerRefreshToken.session_key == record.session_key,
+                    )
+                    .values(
+                        revoked=True,
+                        rotated_at=None,
+                        revoked_at=func.coalesce(PartnerRefreshToken.revoked_at, now),
+                    )
+                    .execution_options(synchronize_session=False)
+                )
             await db.execute(
                 update(PartnerRefreshToken)
                 .where(

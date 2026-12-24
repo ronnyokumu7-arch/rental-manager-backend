@@ -3,6 +3,7 @@ import logging
 from typing import List
 import resend
 
+from app.core.brand import current_brand
 from app.core.config import get_settings
 
 logger = logging.getLogger(__name__)
@@ -10,6 +11,12 @@ settings = get_settings()
 
 # Initialize Resend
 resend.api_key = settings.resend_api_key
+
+def _from_name() -> str:
+    """Rental Garage's sender name, or the agency's on its own address (white-label)."""
+    brand = current_brand()
+    return settings.from_name if brand.is_platform else brand.name
+
 
 async def _send(to: str | List[str], subject: str, html: str) -> bool:
     """
@@ -20,7 +27,7 @@ async def _send(to: str | List[str], subject: str, html: str) -> bool:
         await asyncio.to_thread(
             resend.Emails.send,
             {
-                "from": f"{settings.from_name} <{settings.from_email}>",
+                "from": f"{_from_name()} <{settings.from_email}>",
                 "to": to if isinstance(to, list) else [to],
                 "subject": subject,
                 "html": html,

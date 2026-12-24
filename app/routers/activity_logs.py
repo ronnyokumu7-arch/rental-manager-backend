@@ -6,6 +6,7 @@ Activity Logs — strict tenant isolation, audit views, and platform-wide feeds.
 ✅ AUDIT: Feed semantics preserved (default = tenant-wide including system events; 
    user_id = personal/audit view with cross-tenant checks for super admins).
 """
+import logging
 from datetime import datetime
 from typing import Optional
 
@@ -23,6 +24,9 @@ from app.models.users import User, UserRole
 from app.schemas.activity_log import ActivityLogOut
 from app.schemas.pagination import PaginatedResponse, paginate_items
 from app.services.cache import get_cached_activity_logs, set_cached_activity_logs
+from app.services.activity_logs.enrich import enrich_activity
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(
     prefix="/activity-logs",
@@ -33,6 +37,16 @@ router = APIRouter(
 MAX_LOG_LIMIT = 100
 DEFAULT_LOG_LIMIT = 50
 RECENT_ACTIVITY_ACTIONS = ("payment_received", "contract_sent", "contract_signed")
+# Booking events the Dashboard feed adds (include_bookings=true).
+BOOKING_ACTIVITY_ACTIONS = (
+    "create_booking",
+    "update_booking_status",
+    "extend_booking",
+    "booking_extend",
+    "booking_reduce",
+    "booking_reschedule",
+    "booking_ended_early",
+)
 
 
 @router.get("/", response_model=PaginatedResponse[ActivityLogOut])
@@ -44,6 +58,10 @@ async def get_activity_logs(
     recent_activity_only: bool = Query(
         False,
         description="Limit results to payments received and contracts sent or signed",
+    ),
+    include_bookings: bool = Query(
+        False,
+        description="With recent_activity_only: also booking created, status changes and date changes",
     ),
     target_type: Optional[str] = Query(None, description="Filter by target type (e.g., 'booking', 'vehicle')"),
     start_date: Optional[datetime] = Query(None, description="Start date for filtering"),
@@ -91,7 +109,8 @@ async def get_activity_logs(
     if action:
         filters.append(ActivityLog.action == action)
     if recent_activity_only:
-        filters.append(ActivityLog.action.in_(RECENT_ACTIVITY_ACTIONS))
+        actions = RECENT_ACTIVITY_ACTIONS + (BOOKING_ACTIVITY_ACTIONS if include_bookings else ())
+        filters.append(ActivityLog.action.in_(actions))
     if target_type:
         filters.append(ActivityLog.target_type == target_type)
     if start_date:
@@ -123,6 +142,14 @@ async def get_activity_logs(
         log_data.summary = log_data.summary or {}
         log_data.priority = log_data.priority or 2
         serialized_logs.append(log_data)
+
+    # Payment, contract and booking entries: fill in any client, booking or contract
+    # details that were missing when the entry was written.
+    # Never let this stop the feed: on any error the entries show as stored.
+    try:
+        await enrich_activity(db, serialized_logs)
+    except Exception:
+        logger.exception("Could not fill in activity details")
 
     return paginate_items(
         serialized_logs,

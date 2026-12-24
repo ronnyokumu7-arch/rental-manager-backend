@@ -120,11 +120,19 @@ async def record_offline_payment(
     
     # ✅ FIX 4: Log the payment received (non-blocking, non-transactional)
     try:
+        # Reload with the invoice's booking and client, so the entry names who paid.
+        logged_payment = (
+            await db.execute(
+                select(Payment)
+                .options(selectinload(Payment.invoice).selectinload(Invoice.booking).selectinload(Booking.client))
+                .where(Payment.id == db_payment.id, Payment.tenant_id == current_user.tenant_id)
+            )
+        ).scalars().first()
         await PaymentActivityLogger.on_recorded(
             db=db,
             tenant_id=current_user.tenant_id,
             user_id=current_user.id,
-            payment=db_payment,
+            payment=logged_payment or db_payment,
             invoice_number=invoice.invoice_number,
         )
         # If the logger does its own db.add(), we can commit it here safely 

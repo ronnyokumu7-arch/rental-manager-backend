@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.brand import app_url
 from app.core.config import get_settings
 from app.core.errors import BadRequestError
 from app.core.limiter import limiter
@@ -97,8 +98,8 @@ async def generate_invoice(
         await db.commit()
         await db.refresh(invoice)
         
-    # ✅ Use settings.frontend_url instead of os.getenv for consistency
-    base_url = settings.frontend_url.rstrip("/")
+    # The app address in use (Rental Garage, or the agency's own address): app/core/brand.py
+    base_url = app_url()
     
     # ✅ Invalidate booking cache in case the service updated any booking-related state
     await invalidate_booking_cache(current_user.tenant_id)

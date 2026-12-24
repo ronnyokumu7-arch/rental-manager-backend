@@ -2,6 +2,7 @@ from html import escape
 from typing import Optional
 from app.core.config import get_settings
 from app.services._email.client import _send
+from app.core.brand import app_url, current_brand
 from app.services._email.templates import _premium_template, BRAND
 
 settings = get_settings()
@@ -12,8 +13,9 @@ async def send_welcome_email(
     full_name: str, 
     role: str, 
     temp_password: Optional[str] = None,
-    tenant_name: str = "Rental Garage"
+    tenant_name: Optional[str] = None,
 ) -> bool:
+    tenant_name = tenant_name or current_brand().name
     # ✅ Conditionally render the password row only if a temp password is provided
     password_row = ""
     if temp_password:
@@ -46,7 +48,7 @@ async def send_welcome_email(
             title="Welcome!",
             body=body,
             cta_text="Log In Now",
-            cta_url=f"{settings.frontend_url}/login",
+            cta_url=app_url("/login"),
             preview_text="Your account has been created.",
         )
     )
@@ -55,7 +57,7 @@ async def send_welcome_email(
 async def send_password_changed(to: str, full_name: str) -> bool:
     body = f"""
     <p>Dear {full_name},</p>
-    <p>Your Rental Garage password was recently changed.</p>
+    <p>Your {current_brand().name} password was recently changed.</p>
     <p>If you did not make this change, please contact your administrator immediately.</p>
     """
     return await _send(
@@ -80,7 +82,7 @@ def _format_ttl(minutes: int) -> str:
 async def send_login_code_email(to: str, full_name: str, code: str, minutes: int) -> bool:
     body = f"""
     <p>Dear {escape(full_name)},</p>
-    <p>Use this code to finish signing in to Rental Garage:</p>
+    <p>Use this code to finish signing in to {current_brand().name}:</p>
     <p style="font-size: 32px; font-weight: 700; letter-spacing: 8px; color: {BRAND['primary']}; text-align: center; margin: 24px 0;">{escape(code)}</p>
     <p>It works once and expires in {minutes} minutes.</p>
     <p>If you didn't just try to sign in, someone knows your password. Reset it with
@@ -88,7 +90,7 @@ async def send_login_code_email(to: str, full_name: str, code: str, minutes: int
     """
     return await _send(
         to,
-        f"Your Rental Garage sign-in code: {code}",
+        f"Your {current_brand().name} sign-in code: {code}",
         _premium_template(
             title="Your sign-in code",
             body=body,
@@ -101,7 +103,7 @@ async def send_new_device_email(to: str, full_name: str, device: str, when: str,
     where = f" from {escape(ip)}" if ip else ""
     body = f"""
     <p>Dear {escape(full_name)},</p>
-    <p><strong>{escape(device)}</strong> was just remembered on your Rental Garage account{where}
+    <p><strong>{escape(device)}</strong> was just remembered on your {current_brand().name} account{where}
        ({escape(when)}). It can sign in without a code for as long as it's used at least once every 7 days.</p>
     <p>If this was you, there's nothing to do.</p>
     <p>If it wasn't, reset your password now with "Forgot password?" on the sign-in page.
@@ -122,7 +124,7 @@ async def send_email_change_code_email(to_new: str, full_name: str, code: str, m
     """My Profile: proves the person can read the new address before it becomes their sign-in."""
     body = f"""
     <p>Dear {escape(full_name)},</p>
-    <p>Use this code to make this address your Rental Garage sign-in email:</p>
+    <p>Use this code to make this address your {current_brand().name} sign-in email:</p>
     <p style="font-size: 32px; font-weight: 700; letter-spacing: 8px; color: {BRAND['primary']}; text-align: center; margin: 24px 0;">{escape(code)}</p>
     <p>It works once and expires in {minutes} minutes.</p>
     <p>If you didn't ask for this, ignore this email. Nothing changes without the code.</p>
@@ -142,10 +144,10 @@ async def send_email_changed_email(to_old: str, full_name: str, new_email: str) 
     """Sent to the OLD address once the change is done, so a takeover can't go unnoticed."""
     body = f"""
     <p>Dear {escape(full_name)},</p>
-    <p>Your Rental Garage sign-in email was changed to <strong>{escape(new_email)}</strong>.
+    <p>Your {current_brand().name} sign-in email was changed to <strong>{escape(new_email)}</strong>.
        Every other device was signed out and remembered devices were forgotten.</p>
     <p>If this was you, there's nothing to do.</p>
-    <p>If it wasn't, contact your agency owner or Rental Garage support straight away.</p>
+    <p>If it wasn't, contact your agency owner or {current_brand().name} support straight away.</p>
     """
     return await _send(
         to_old,
@@ -164,7 +166,7 @@ async def send_password_reset_email(to: str, full_name: str, reset_link: str) ->
     
     body = f"""
     <p>Dear {full_name},</p>
-    <p>We received a request to reset your Rental Garage password.</p>
+    <p>We received a request to reset your {current_brand().name} password.</p>
     <p>Click the button below to set a new password. This link expires in <strong>{ttl_display}</strong>.</p>
     
     <p style="margin-top: 16px; font-size: 13px; color: #78716C;">
@@ -177,7 +179,7 @@ async def send_password_reset_email(to: str, full_name: str, reset_link: str) ->
     """
     return await _send(
         to,
-        "Reset Your Rental Garage Password",
+        f"Reset Your {current_brand().name} Password",
         _premium_template(
             title="Password Reset Request",
             body=body,
@@ -191,7 +193,7 @@ async def send_password_reset_email(to: str, full_name: str, reset_link: str) ->
 async def send_password_reset_success(to: str, full_name: str) -> bool:
     body = f"""
     <p>Dear {full_name},</p>
-    <p>Your Rental Garage password has been successfully reset.</p>
+    <p>Your {current_brand().name} password has been successfully reset.</p>
     <p>If you did not make this change, please contact your administrator immediately.</p>
     """
     return await _send(
@@ -208,7 +210,7 @@ async def send_password_reset_success(to: str, full_name: str) -> bool:
 async def send_verification_email(to: str, full_name: str, verification_link: str) -> bool:
     body = f"""
     <p>Dear {full_name},</p>
-    <p><strong>Welcome to Rental Garage!</strong></p>
+    <p><strong>Welcome to {current_brand().name}!</strong></p>
     <p>To complete your account setup and ensure the security of your data, please verify your email address.</p>
     
     <p style="margin-top: 16px; font-size: 13px; color: #78716C;">
@@ -221,7 +223,7 @@ async def send_verification_email(to: str, full_name: str, verification_link: st
     """
     return await _send(
         to,
-        "Verify Your Rental Garage Account",
+        f"Verify Your {current_brand().name} Account",
         _premium_template(
             title="Account Verification",
             body=body,

@@ -17,6 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.brand import app_url
 from app.schemas.standard_response import success_with_data
 from app.core.config import get_settings
 from app.core.errors import (
@@ -390,8 +391,8 @@ async def generate_invoice_share_link(
     # ✅ Invalidate cache
     await invalidate_invoice_cache(current_user.tenant_id)
 
-    # ✅ Use settings.frontend_url instead of os.getenv
-    base_url = settings.frontend_url.rstrip("/")
+    # The app address in use (Rental Garage, or the agency's own address): app/core/brand.py
+    base_url = app_url()
     return success_with_data(
         title="Share Link Ready",
         message="The payment link is valid for 30 days.",
