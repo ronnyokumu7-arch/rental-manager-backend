@@ -12,6 +12,19 @@ from app.routers.payment import actions as payment_actions
 from app.schemas.invoice import PublicPaymentCreate
 
 
+@pytest.fixture(autouse=True)
+def _no_reference_clash(monkeypatch):
+    """These tests feed FakeSession canned answers in order; the "one reference, one
+    payment" lookup would take one of them. That rule has its own real-database tests
+    (tests/test_payment_references.py), so here no other payment holds the reference."""
+    from app.services import payment_references
+
+    async def none(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(payment_references, "find_payment_with_reference", none)
+
+
 class FakeResult:
     def __init__(self, value):
         self.value = value
@@ -43,6 +56,12 @@ class FakeSession:
 
     def add(self, value):
         self.added.append(value)
+
+    async def flush(self):
+        return None
+
+    async def get(self, _model, _pk):
+        return None  # e.g. the agency to notify: none here, so no notification
 
     async def commit(self):
         self.commits += 1
