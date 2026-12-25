@@ -2,6 +2,7 @@
 
 from . import admin
 from . import agency_requests
+from . import contact_messages
 from . import auth
 from . import airport_transfer
 from . import bookings
