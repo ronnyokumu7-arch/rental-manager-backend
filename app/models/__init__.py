@@ -98,4 +98,5 @@ __all__ = [
     "ChargeStatus",
 ]
 from app.models.quotations import Quotation, QuotationStatus
+from app.models.agency_requests import AgencyRequest
 from app.models.client_login_code import ClientLoginCode, ClientTrustedDevice

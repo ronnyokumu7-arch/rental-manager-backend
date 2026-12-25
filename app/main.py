@@ -31,6 +31,7 @@ from app.db.database import test_db_connection
 from app.routers import (
     activity_logs,
     admin,
+    agency_requests,
     airport_transfer,
     auth,
     bookings,
@@ -252,6 +253,7 @@ routers = [
     files,
     health,
     notifications,  # ✅ ADDED: Notifications router
+    agency_requests,  # Demo requests from the landing site
 ]
 
 # ✅ CLEAN: Register all routers without the blunt global block.
