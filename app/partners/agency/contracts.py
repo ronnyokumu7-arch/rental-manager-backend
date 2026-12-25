@@ -36,6 +36,7 @@ from app.partners.clause_changes import (
     unanswered,
     waiting_wording_changes,
 )
+from app.services._email.agency import agency_for_email
 from app.partners.agency.lookups import (
     agency_name,
     current_agreement,
@@ -115,9 +116,10 @@ def _tell_partner(db: AsyncSession, contract: PartnerContract, title: str, messa
     ))
 
 
-async def _email(partner: Partner, agency: str, kind: str) -> None:
+async def _email(db: AsyncSession, partner: Partner, agency: str, kind: str) -> None:
     try:
-        await send_partner_contract_email(partner.email, partner.full_name, agency, kind)
+        details = await agency_for_email(db, partner.tenant_id, fallback_name=agency)
+        await send_partner_contract_email(partner.email, partner.full_name, details, kind)
     except Exception:  # the contract is saved; an email failure must not undo it
         logger.exception("Partner contract email failed")
 
@@ -282,7 +284,7 @@ async def send_contract(
                   f"{agency} sent you your partnership contract. Read it, then sign or ask for changes.")
     await _log(db, user, contract, "partner_contract_sent", "Partner Contract Sent", starts_on=str(start))
     await db.commit()
-    await _email(partner, agency, "ready")
+    await _email(db, partner, agency, "ready")
     return success_with_data(
         "Contract sent",
         f"{partner.full_name} can now read and sign it in their partner account. You'll countersign after they do.",
@@ -337,7 +339,7 @@ async def resend_contract(
                starts_on=str(start), answered_note=previous_note, kind=contract.kind)
     await db.commit()
     await db.refresh(contract)
-    await _email(partner, agency, "addendum_updated" if contract.kind == "addendum" else "updated")
+    await _email(db, partner, agency, "addendum_updated" if contract.kind == "addendum" else "updated")
     return success_with_data(
         f"{name.capitalize()} sent again",
         f"{partner.full_name} will read the new version and sign it.",
@@ -412,7 +414,7 @@ async def countersign_contract(
     await _log(db, user, contract, "partner_contract_signed", "Partner Contract Signed", agreement_id=agreement.id)
     await db.commit()
     await db.refresh(contract)
-    await _email(partner, agency, "signed")
+    await _email(db, partner, agency, "signed")
     started = "The partnership is confirmed." if was_live else f"The partnership is live from {agreement.starts_on:%d %b %Y}."
     return success_with_data(
         "Contract signed",
@@ -440,7 +442,7 @@ async def _countersign_addendum(
     await _log(db, user, contract, "partner_addendum_signed", "Partner Contract Add-on Signed", agreement_id=agreement.id)
     await db.commit()
     await db.refresh(contract)
-    await _email(partner, agency, "addendum_signed")
+    await _email(db, partner, agency, "addendum_signed")
     return success_with_data(
         "Add-on signed",
         "Both sides have signed. New cars earn from their next trip, and new rates apply to trips that start from now.",
@@ -589,7 +591,7 @@ async def send_addendum(
                   f"{agency} sent you an add-on to your contract. Read it, then sign or ask for changes.")
     await _log(db, user, contract, "partner_addendum_sent", "Partner Contract Add-on Sent", parent=reference(parent))
     await db.commit()
-    await _email(partner, agency, "addendum_ready")
+    await _email(db, partner, agency, "addendum_ready")
     return success_with_data(
         "Add-on sent",
         f"{partner.full_name} can now read and sign it. The changes apply once you countersign.",

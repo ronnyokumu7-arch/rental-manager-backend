@@ -506,7 +506,8 @@ async def test_forgot_password_same_reply_and_only_real_accounts_get_mail(db):
     assert none_sent == []
     assert len(sent) == 1
     to, _name, agency, link = sent[0]
-    assert to == "amina@example.com" and agency == "Alpha Rentals"
+    assert to == "amina@example.com" and agency.name == "Alpha Rentals"
+    assert agency.email == "agency1@example.com"  # the footer can say how to reach them
     assert "/client/reset-password?email=amina@example.com&token=" in link
 
 

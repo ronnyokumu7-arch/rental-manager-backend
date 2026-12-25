@@ -26,7 +26,7 @@ from app.core.security import ALGORITHM
 from app.db.database import get_db
 from app.models.notifications import NotificationPriority, NotificationType
 from app.models.tenants import Tenant
-from app.partners.agency.lookups import agency_name
+from app.services._email.agency import agency_for_email
 from app.partners.auth import _account_blocked, _enter_partner_session, require_current_password
 from app.partners.dependencies import get_current_partner
 from app.partners.emails import (
@@ -122,7 +122,7 @@ async def request_email_change(
         raise BadRequestError(title="Same Email", message="That's already the email you sign in with.")
 
     token = issue_email_change_token(partner, payload.email, now)
-    name = await agency_name(db, partner.tenant_id)
+    name = await agency_for_email(db, partner.tenant_id)  # name + contact details, for the emails
 
     background_tasks.add_task(send_partner_confirm_new_email, payload.email, partner.full_name, token)
     background_tasks.add_task(send_partner_email_change_requested_email, partner.email, partner.full_name, name, payload.email)
@@ -174,7 +174,7 @@ async def confirm_email_change(
             message="Another partner account already uses this email, so it can't be moved here. Contact your agency.",
         )
     await _tell_agency(db, partner, old_email)
-    name = await agency_name(db, tenant_id)
+    name = await agency_for_email(db, tenant_id)  # name + contact details, for the emails
     await db.commit()
     await db.refresh(partner)
 

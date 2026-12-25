@@ -20,6 +20,9 @@ from app.services.email import (
 
 logger = logging.getLogger(__name__)
 
+#: Days before a trial ends that the owner gets a reminder.
+_TRIAL_WARNING_DAYS = (7, 3, 1)
+
 
 async def run_subscription_lifecycle():
     """
@@ -187,7 +190,7 @@ async def _handle_grace_period_expirations(db: AsyncSession, now: datetime):
 
 async def _handle_trial_ending_warnings(db: AsyncSession, now: datetime):
     """Warn tenants whose trial ends in 7 days or fewer."""
-    warning_threshold = now + timedelta(days=7)
+    warning_threshold = now + timedelta(days=7, hours=12)  # 7.4 days left rounds to 7
 
     stmt = select(Subscription).options(selectinload(Subscription.tenant)).where(
         Subscription.status.in_([
@@ -203,8 +206,12 @@ async def _handle_trial_ending_warnings(db: AsyncSession, now: datetime):
     for sub in upcoming:
         tenant = sub.tenant
         if tenant and sub.ends_at:
-            delta = sub.ends_at - now
-            days_left = max(0, delta.days)
+            # Days left to the nearest whole day (the job runs nightly, trials end at any
+            # hour), so each of 7, 3 and 1 comes up exactly once. It used to send the same
+            # warning every night for a week.
+            days_left = int((sub.ends_at - now).total_seconds() / 86400 + 0.5)  # half rounds up
+            if days_left not in _TRIAL_WARNING_DAYS:
+                continue
 
             # ✅ Wrap email in try/except
             try:
@@ -213,6 +220,7 @@ async def _handle_trial_ending_warnings(db: AsyncSession, now: datetime):
                     company_name=tenant.name,
                     days_left=days_left,
                     trial_ends_at=sub.ends_at.strftime("%d %b %Y"),
+                    starter=sub.status == SubscriptionStatus.starter_trial,
                 )
             except Exception as e:
                 logger.error(f"Failed to send trial ending warning to {tenant.email}: {e}")

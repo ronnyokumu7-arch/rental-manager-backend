@@ -1,7 +1,10 @@
+from html import escape
+from typing import Optional
+
 from app.core.config import get_settings
 from app.core.brand import app_url
 from app.services._email.client import _send
-from app.services._email.templates import _premium_template, _format_currency
+from app.services._email.templates import Agency, _premium_template, _format_currency, facts, greeting
 
 settings = get_settings()
 
@@ -9,32 +12,39 @@ settings = get_settings()
 async def send_contract_to_client(
     to: str, client_name: str, contract_number: str, vehicle: str,
     start_date: str, end_date: str, total_amount: str, currency: str, contract_url: str,
+    agency: Optional[Agency] = None, link_expires: str = "",
 ) -> bool:
-    body = f"""
-    <p>Dear {client_name},</p>
-    <p>Your rental contract is ready for review and signature.</p>
-    
-    <div class="divider"></div>
-    
-    <table class="detail-table">
-        <tr><td>Contract Number</td><td>{contract_number}</td></tr>
-        <tr><td>Vehicle</td><td>{vehicle}</td></tr>
-        <tr><td>Rental Period</td><td>{start_date} — {end_date}</td></tr>
-        <tr><td>Total Amount</td><td>{_format_currency(total_amount, currency)}</td></tr>
-    </table>
-    
-    <p>Please review the contract carefully and sign it electronically.</p>
-    <p style="font-size: 13px; color: #78716C;">This link will expire in 30 days.</p>
-    """
+    """The agency sends its client the contract to read and sign."""
+    who = escape(agency.name) if agency else "We"
+    body = (
+        greeting(client_name)
+        + f"<p>{who} {'has' if agency else 'have'} prepared your rental contract. Please read it through, "
+        "and when you're happy, sign it online. It only takes a minute.</p>"
+        + facts([
+            ("Contract", contract_number),
+            ("Car", vehicle),
+            ("Pick-up", start_date),
+            ("Return", end_date),
+            ("Total", _format_currency(total_amount, currency)),
+        ])
+    )
+    expiry = f"until <strong>{escape(link_expires)}</strong>" if link_expires else "for 30 days"
+    after = (
+        f'<p style="margin-top: 24px;">The link works {expiry}. Spotted something that doesn\'t look right? '
+        f"Get in touch with {escape(agency.name) if agency else 'us'} before you sign.</p>"
+    )
     return await _send(
         to,
-        f"Your Rental Contract — {contract_number}",
+        f"Your rental contract {contract_number} is ready to sign",
         _premium_template(
-            title="Contract Ready for Signature",
+            title="Your contract is ready to sign",
             body=body,
-            cta_text="Review & Sign Contract",
+            cta_text="Read and sign",
             cta_url=contract_url,
-            preview_text=f"Contract {contract_number} is ready for your signature.",
+            after_cta=after,
+            preview_text=f"{vehicle}, {start_date} to {end_date}. Read it and sign online.",
+            signoff=True,
+            agency=agency,
         )
     )
 

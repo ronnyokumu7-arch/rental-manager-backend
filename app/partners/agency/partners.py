@@ -12,9 +12,9 @@ from app.core.limiter import limiter
 from app.db.database import get_db
 from app.models.users import User
 from app.partners.agency.deps import require_partner_admin
+from app.services._email.agency import agency_for_email
 from app.partners.agency.lookups import (
     account_status,
-    agency_name,
     current_agreement,
     get_partner,
     open_assignments,
@@ -96,7 +96,7 @@ async def invite_partner(
         raise _EMAIL_TAKEN
     await db.refresh(partner)  # load database-filled columns (created_at...)
     await _log(db, user, "partner_invited", partner, "Partner Invited", email=partner.email)
-    name = await agency_name(db, user.tenant_id)
+    name = await agency_for_email(db, user.tenant_id)  # name + contact details, for the emails
     await db.commit()
 
     background_tasks.add_task(
@@ -237,7 +237,7 @@ async def change_partner_email(
         await db.rollback()
         raise _EMAIL_TAKEN
     await _log(db, user, "partner_email_changed", partner, "Partner Email Changed", old_email=old_email, new_email=partner.email)
-    name = await agency_name(db, user.tenant_id)
+    name = await agency_for_email(db, user.tenant_id)  # name + contact details, for the emails
     await db.commit()
 
     background_tasks.add_task(send_partner_email_changed_email, old_email, partner.full_name, name, partner.email)
@@ -325,7 +325,7 @@ async def send_access_link(
         partner.account_locked_until = None
     action = "partner_access_link_sent" if was_set_up else "partner_invite_resent"
     await _log(db, user, action, partner, "Partner Sign-in Link Sent" if was_set_up else "Partner Invite Resent")
-    name = await agency_name(db, user.tenant_id)
+    name = await agency_for_email(db, user.tenant_id)  # name + contact details, for the emails
     await db.commit()
 
     expires = f"{partner.invite_expires_at:%d %B %Y}"

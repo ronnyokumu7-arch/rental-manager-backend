@@ -1,7 +1,9 @@
+from html import escape
+
 from app.core.config import get_settings
-from app.core.brand import platform_email
+from app.core.brand import app_url, platform_email
 from app.services._email.client import _send
-from app.services._email.templates import _premium_template, BRAND
+from app.services._email.templates import _premium_template, facts, notice
 
 settings = get_settings()
 
@@ -68,36 +70,51 @@ async def send_payment_received(
     )
 
 
+def _hi(company_name: str) -> str:
+    return f"<p>Hi {escape(company_name)},</p>"
+
+
+def _billing_url() -> str:
+    return app_url("/dashboard/settings?module=billing")
+
+
+def _in_days(days: int) -> str:
+    return "tomorrow" if days == 1 else f"in {days} days"
+
+
 @platform_email
 async def send_trial_ending_warning(
-    to: str, company_name: str, days_left: int, trial_ends_at: str,
+    to: str, company_name: str, days_left: int, trial_ends_at: str, starter: bool = False,
 ) -> bool:
-    body = f"""
-    <p>Dear {company_name},</p>
-    <p>Your free trial is ending soon.</p>
-    
-    <div class="divider"></div>
-    
-    <table class="detail-table">
-        <tr><td>Days Remaining</td><td><strong>{days_left}</strong></td></tr>
-        <tr><td>Trial Ends</td><td>{trial_ends_at}</td></tr>
-    </table>
-    
-    <div style="margin-top: 16px; padding: 16px; background: {BRAND['warning_bg']}; border-radius: 8px; border-left: 3px solid {BRAND['warning']};">
-        <strong>⚠️ Action Required:</strong> To continue using Rental Garage without interruption, please choose a plan and settle your invoice before the trial ends.
-    </div>
-    
-    <p style="margin-top: 16px;">After your trial, your account will move to a 14-day starter trial before being suspended if no plan is selected.</p>
-    """
+    """Sent 7, 3 and 1 day(s) before a trial ends. starter: the 14-day starter trial (the last one)."""
+    trial = "starter trial" if starter else "free trial"
+    when = _in_days(days_left)
+    if starter:
+        next_step = (
+            "<p>Choose a plan before then to keep everything running. If no plan is chosen, your account "
+            "becomes overdue, and 7 days after that it turns view-only until it's paid.</p>"
+        )
+    else:
+        next_step = (
+            "<p>Nothing stops when it ends: you'll move straight onto a <strong>14-day starter trial</strong>. "
+            "Choosing a plan now just means you won't have to think about it later.</p>"
+        )
+    body = (
+        _hi(company_name)
+        + f"<p>Your Rental Garage {trial} ends {when}. We hope it's made running your fleet a little easier.</p>"
+        + facts([("Trial", trial.capitalize()), ("Ends on", trial_ends_at)])
+        + next_step
+    )
     return await _send(
         to,
-        "Your Trial Is Ending Soon",
+        f"Your {trial} ends {when}",
         _premium_template(
-            title="Trial Ending Soon",
+            title=f"Your {trial} ends {when}",
             body=body,
-            cta_text="Choose a Plan",
-            cta_url=f"{settings.frontend_url}/subscription",
-            preview_text=f"Your trial ends in {days_left} days.",
+            cta_text="Choose a plan",
+            cta_url=_billing_url(),
+            preview_text=f"It ends on {trial_ends_at}. Here's what happens next.",
+            signoff=True,
         )
     )
 
@@ -106,32 +123,29 @@ async def send_trial_ending_warning(
 async def send_subscription_past_due(
     to: str, company_name: str, grace_period_ends_at: str,
 ) -> bool:
-    body = f"""
-    <p>Dear {company_name},</p>
-    <p>Your Rental Garage subscription is <strong>past due</strong>.</p>
-    
-    <div class="divider"></div>
-    
-    <table class="detail-table">
-        <tr><td>Grace Period Ends</td><td>{grace_period_ends_at}</td></tr>
-        <tr><td>Status</td><td><span class="badge badge-pending">Past Due</span></td></tr>
-    </table>
-    
-    <div style="margin-top: 16px; padding: 16px; background: {BRAND['danger_bg']}; border-radius: 8px; border-left: 3px solid {BRAND['danger']};">
-        <strong>⚠️ Urgent:</strong> You have until the date above to settle your invoice before your account is suspended.
-    </div>
-    
-    <p style="margin-top: 16px;">During this grace period you can still view your data but cannot add new clients, vehicles, or bookings.</p>
-    """
+    body = (
+        _hi(company_name)
+        + "<p>Your Rental Garage subscription has ended and the payment is now overdue. Everything keeps "
+        f"working as normal until <strong>{escape(grace_period_ends_at)}</strong>, so there's still time.</p>"
+        + facts([("Status", "Payment overdue"), ("Full access until", grace_period_ends_at)])
+        + notice(
+            "What happens next",
+            f"If it's still unpaid on {escape(grace_period_ends_at)}, your account turns view-only: you'll see "
+            "all your records, but you won't be able to add or change anything until it's paid.",
+            tone="warning",
+        )
+    )
     return await _send(
         to,
-        "Action Required — Subscription Past Due",
+        "Your Rental Garage payment is overdue",
         _premium_template(
-            title="Subscription Past Due",
+            title="Your payment is overdue",
             body=body,
-            cta_text="Pay Now",
-            cta_url=f"{settings.frontend_url}/invoices",
-            preview_text="Your subscription is past due.",
+            cta_text="Pay now",
+            cta_url=_billing_url(),
+            after_cta='<p style="margin-top: 24px;">Already paid? Thank you. It clears as soon as we confirm it.</p>',
+            preview_text=f"Everything keeps working until {grace_period_ends_at}.",
+            signoff=True,
         )
     )
 
@@ -140,30 +154,23 @@ async def send_subscription_past_due(
 async def send_subscription_suspended(
     to: str, company_name: str,
 ) -> bool:
-    body = f"""
-    <p>Dear {company_name},</p>
-    <p>Your Rental Garage account has been <strong>suspended</strong> due to non-payment.</p>
-    
-    <div class="divider"></div>
-    
-    <table class="detail-table">
-        <tr><td>Status</td><td><span class="badge badge-cancelled">Suspended</span></td></tr>
-    </table>
-    
-    <div style="margin-top: 16px; padding: 16px; background: {BRAND['danger_bg']}; border-radius: 8px; border-left: 3px solid {BRAND['danger']};">
-        <strong>⚠️ Action Required:</strong> You can still log in and view your existing data, but you cannot add or modify records until your invoice is settled.
-    </div>
-    
-    <p style="margin-top: 16px;">Please contact support or log in to pay your outstanding invoice to reactivate your account.</p>
-    """
+    body = (
+        _hi(company_name)
+        + "<p>We haven't received your subscription payment, so your Rental Garage account is now "
+        "<strong>view-only</strong>.</p>"
+        "<p>Your records are safe and you can still see everything. You just can't add or change anything "
+        "for now. As soon as we confirm your payment, everything opens up again.</p>"
+    )
     return await _send(
         to,
-        "Account Suspended — Action Required",
+        "Your Rental Garage account is now view-only",
         _premium_template(
-            title="Account Suspended",
+            title="Your account is now view-only",
             body=body,
-            cta_text="Reactivate Account",
-            cta_url=f"{settings.frontend_url}/invoices",
-            preview_text="Your account has been suspended.",
+            cta_text="Pay and reopen",
+            cta_url=_billing_url(),
+            after_cta='<p style="margin-top: 24px;">Already paid? Thank you. It reopens as soon as we confirm it.</p>',
+            preview_text="Your records are safe. Pay to reopen your account.",
+            signoff=True,
         )
     )

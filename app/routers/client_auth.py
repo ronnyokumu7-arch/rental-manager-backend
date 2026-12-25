@@ -38,6 +38,7 @@ from app.models.tenants import Tenant
 from app.routers.client_portal import PortalClientOut
 from app.services import client_login_codes as codes
 from app.partners.security import new_opaque_token, tokens_match, validate_password_strength
+from app.services._email.agency import agency_for_email
 from app.services._email.client_portal import send_client_login_code, send_client_password_reset
 
 logger = logging.getLogger(__name__)
@@ -222,9 +223,9 @@ async def forgot_password(
         raw, token_hash = new_opaque_token()
         client.password_reset_token_hash = token_hash
         client.password_reset_expires_at = now + RESET_TTL
-        agency = await db.scalar(select(Tenant.name).where(Tenant.id == client.tenant_id))
+        agency = await agency_for_email(db, client.tenant_id)
         link = app_url(f"/client/reset-password?email={client.email.strip().lower()}&token={raw}")
-        sends.append((client.email, client.full_name or "there", agency or "your agency", link))
+        sends.append((client.email, client.full_name or "there", agency, link))
     await db.commit()
     for args in sends:
         background.add_task(send_client_password_reset, *args)

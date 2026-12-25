@@ -1,14 +1,17 @@
 # app/services/_email/commission.py
-"""
-✅ COMMISSION EMAIL SERVICE
+"""The daily commission statement for pay-as-you-go agencies.
 
-Sends daily commission statements with escalating severity.
+It gets firmer as the lock comes closer:
+- more than 2 days to go: a plain statement
+- 1–2 days: a reminder with what the lock means
+- 0 days: the account is paused for new work until it's paid
 """
-import os
-from app.core.brand import platform_email
 from decimal import Decimal
+from html import escape
+
+from app.core.brand import app_url, platform_email
 from app.services._email.client import _send
-from app.services._email.templates import _premium_template, BRAND
+from app.services._email.templates import _premium_template, facts, notice
 
 
 @platform_email
@@ -22,80 +25,68 @@ async def send_commission_statement(
     account_number: str | None = None,
     account_name: str | None = None,
 ) -> bool:
-    """
-    Sends a commission statement with escalating severity:
-    - days_until_lock > 2: Daily statement
-    - days_until_lock 1–2: Warning
-    - days_until_lock == 0: Lock notice
-    """
-    # Determine severity
-    if days_until_lock == 0:
-        title = "Account Soft-Locked"
-        color = "#e11d48"  # red
-        severity_emoji = "🔒"
+    amount = f"KES {total:,.2f}"
+    trips = f"{trip_count} trip{'' if trip_count == 1 else 's'}"
+    when = "tomorrow" if days_until_lock == 1 else f"in {days_until_lock} days"
+
+    if days_until_lock <= 0:
+        title = "New work is paused until commission is paid"
+        subject = f"Action needed: {amount} commission is overdue"
+        preview = "Your records are safe. Pay to pick up where you left off."
+        intro = (
+            f"<p>The commission for {trips} is now overdue, so we've paused new work on your account: "
+            "new bookings, trips, clients and cars.</p>"
+        )
+        warning = notice(
+            "Nothing is lost",
+            "You can still see everything. As soon as we confirm your payment, it all opens up again.",
+            tone="danger",
+        )
+        cta = "Pay now"
     elif days_until_lock <= 2:
-        title = f"{days_until_lock} Day(s) Until Soft-Lock"
-        color = "#d97706"  # amber
-        severity_emoji = "⚠️"
+        title = f"Commission due {when}"
+        subject = f"Reminder: {amount} commission due {when}"
+        preview = f"Pay by {when} to keep taking bookings."
+        intro = f"<p>A quick reminder: the commission for {trips} is due {when}.</p>"
+        warning = notice(
+            "If it isn't paid in time",
+            "New bookings, trips, clients and cars are paused until it's paid. You'll still see everything.",
+            tone="warning",
+        )
+        cta = "Pay now"
     else:
-        title = "Daily Commission Statement"
-        color = "#2563eb"  # blue
-        severity_emoji = "📄"
+        title = "Your commission statement"
+        subject = f"Your commission statement: {amount} for {trips}"
+        preview = f"{amount} for {trips}. Due {when}."
+        intro = f"<p>Here's the commission for {trips} handled through Rental Garage so far. It's due {when}.</p>"
+        warning = ""
+        cta = "View and pay"
 
-    # Build payment details block
-    paybill_block = ""
-    if paybill and account_number:
-        paybill_block = f"""
-        <div style="background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 8px; padding: 16px; margin: 16px 0;">
-            <p style="margin: 0 0 8px 0; font-weight: 600;">Payment Details:</p>
-            <p style="margin: 4px 0;"><strong>PayBill:</strong> {paybill}</p>
-            <p style="margin: 4px 0;"><strong>Account No:</strong> {account_number}</p>
-            {f'<p style="margin: 4px 0;"><strong>Account Name:</strong> {account_name}</p>' if account_name else ''}
-        </div>
-        """
-    else:
-        paybill_block = """
-        <p style="margin: 16px 0; color: #6b7280; font-size: 13px;">
-            Payment details are available in your dashboard under <strong>Commission → Pay</strong>.
-        </p>
-        """
-
-    # Build CTA link
-    pay_url = os.getenv("FRONTEND_URL", "")
-    cta_url = f"{pay_url}/commission/pay" if pay_url else ""
-
-    # Build email body
-    body = f"""
-    <p>Hi {tenant_name},</p>
-    
-    <div style="background: {color}10; border-left: 4px solid {color}; padding: 12px 16px; margin: 16px 0;">
-        <p style="margin: 0; font-size: 15px;">
-            <strong>{severity_emoji} {title}</strong>
-        </p>
-    </div>
-    
-    <p style="margin: 16px 0;">
-        You have <strong>{trip_count}</strong> unpaid trip(s) totalling <strong style="color: {color};">KES {total:,.2f}</strong>.
-    </p>
-    
-    {paybill_block}
-    
-    <p style="margin-top: 24px; font-size: 13px; color: #78716c;">
-        If you've already settled this amount, please disregard this email.
-    </p>
-    """
-
-    # Determine CTA text
-    cta_text = "Pay Commission Now" if days_until_lock <= 2 else "View Commission Dashboard"
-
+    pay_rows = [("Pay with", f"M-Pesa PayBill {paybill}" if paybill else ""),
+                ("Account number", account_number or ""),
+                ("Account name", account_name or "")]
+    how_to_pay = (
+        "<p>To pay:</p>" + facts(pay_rows)
+        if paybill and account_number
+        else "<p>You'll find the payment details on the Commission page.</p>"
+    )
+    body = (
+        f"<p>Hi {escape(tenant_name)},</p>"
+        + intro
+        + facts([("Trips", str(trip_count)), ("Amount due", amount)])
+        + warning
+        + how_to_pay
+    )
     return await _send(
         to,
-        f"{severity_emoji} {tenant_name}: {title} — KES {total:,.0f} Outstanding",
+        subject,
         _premium_template(
             title=title,
             body=body,
-            cta_text=cta_text,
-            cta_url=cta_url,
-            preview_text=f"{trip_count} unpaid trips totalling KES {total:,.0f}",
+            cta_text=cta,
+            cta_url=app_url("/commission/pay"),
+            after_cta='<p style="margin-top: 24px;">Already paid? Thank you. It clears as soon as we confirm it.</p>',
+            preview_text=preview,
+            signoff=True,
         )
     )

@@ -36,6 +36,7 @@ from app.services.contracts import (
     render_and_store_contract_pdf,
 )
 from app.services.email import send_contract_to_client
+from app.services._email.agency import agency_for_email, email_when
 from app.services.activity_logs.contract import ContractActivityLogger
 from ._helpers import get_authorized_contract_async
 
@@ -204,6 +205,7 @@ async def send_contract_to_client_endpoint(
     await invalidate_contract_cache(current_user.tenant_id)
 
     share_url = app_url(f"/contracts/view/{contract.share_token}")
+    agency = await agency_for_email(db, current_user.tenant_id)
 
     # ✅ Phase B: sync/async-safe call + honest failure (was: silent no-send or raw 500)
     try:
@@ -212,11 +214,13 @@ async def send_contract_to_client_endpoint(
             client_name=client.full_name,
             contract_number=contract.contract_number,
             vehicle=f"{vehicle.make} {vehicle.model} ({vehicle.plate_number})" if vehicle else "N/A",
-            start_date=str(booking.start_date),
-            end_date=str(booking.end_date),
+            start_date=email_when(booking.start_date),
+            end_date=email_when(booking.end_date),
             total_amount=str(booking.total_amount),
             currency=booking.currency_code,
             contract_url=share_url,
+            agency=agency,
+            link_expires=email_when(contract.share_token_expires_at, with_time=False),
         )
         if asyncio.iscoroutine(maybe_coro):
             await maybe_coro

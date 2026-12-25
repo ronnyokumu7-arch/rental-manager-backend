@@ -1,7 +1,9 @@
 from typing import Optional
 from app.core.config import get_settings
 from app.services._email.client import _send
-from app.services._email.templates import _premium_template, BRAND
+from html import escape
+
+from app.services._email.templates import _premium_template, greeting, notice
 
 settings = get_settings()
 
@@ -12,32 +14,30 @@ async def send_admin_recovery_notification(
     recovery_link: str,
     tenant_name: str = "Rental Garage"
 ) -> bool:
-    """
-    Sends a recovery notification to an admin.
-    """
-    body = f"""
-    <p>Dear {admin_name},</p>
-    <p><strong>Admin Recovery Request</strong></p>
-    <p>We received a request to recover admin access for <strong>{tenant_name}</strong>.</p>
-    <p>Click the button below to complete the recovery process. This link expires in <strong>15 minutes</strong>.</p>
-    
-    <p style="margin-top: 16px; font-size: 13px; color: #78716C;">
-        If you did not request this recovery, please contact support immediately.
-    </p>
-    <p style="font-size: 12px; color: #A8A39E;">
-        Or copy this link into your browser:<br>
-        <span style="color: {BRAND['primary']}; word-break: break-all;">{recovery_link}</span>
-    </p>
-    """
+    """The link that lets an agency admin get back into a locked-out account."""
+    agency = escape(tenant_name)
+    body = (
+        greeting(admin_name)
+        + f"<p>We got a request to recover admin access for <strong>{agency}</strong>. If that was you, "
+        "carry on with the button below. The link works for <strong>15 minutes</strong>.</p>"
+    )
+    after = notice(
+        "Didn't ask for this?",
+        "Then just ignore this email and don't use the link. Without it, nothing changes, and your "
+        "account stays as it is.",
+        tone="danger",
+    )
     return await _send(
         to,
-        f"Admin Recovery Request - {tenant_name}",
+        f"Recover admin access for {tenant_name}",
         _premium_template(
-            title="Admin Recovery Request",
+            title="Recover your admin access",
             body=body,
-            cta_text="Recover Admin Access",
+            cta_text="Recover admin access",
             cta_url=recovery_link,
-            preview_text="Admin recovery request received.",
+            after_cta='<div style="margin-top: 24px;">' + after + "</div>",
+            preview_text="Carry on with the link inside. It works for 15 minutes.",
+            signoff=True,
         )
     )
 

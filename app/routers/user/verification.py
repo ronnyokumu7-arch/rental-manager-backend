@@ -106,7 +106,7 @@ async def send_verification(
         # ✅ CRITICAL FIX: Attempt to send email BEFORE committing to DB.
         # If the email service fails, we rollback and don't leave a dangling, unusable token in the DB.
         try:
-            success = send_verification_email(
+            success = await send_verification_email(
                 to=user.email,
                 full_name=user.full_name,
                 verification_link=verification_link

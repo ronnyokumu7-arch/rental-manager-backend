@@ -41,8 +41,8 @@ from app.services.client_identity import (
 from app.services.client_tasks import ClientTaskService
 from app.services.storage import delete_file
 from app.services.notification_triggers import NotificationTriggers
-from app.models.tenants import Tenant
 from app.routers.client_auth import issue_client_token
+from app.services._email.agency import agency_for_email
 from app.services._email.client_portal import send_client_portal_invite
 from ._helpers import get_authorized_client_async
 
@@ -276,10 +276,8 @@ async def invite_client_to_portal(
     # (Was getattr(settings, "FRONTEND_URL", ...): no such setting, so live links pointed at localhost.)
     setup_url = f"{app_url()}/client/setup?token={setup_token}&client_id={client.id}&tenant_id={client.tenant_id}"
 
-    agency = await db.scalar(select(Tenant.name).where(Tenant.id == client.tenant_id))
-    background.add_task(
-        send_client_portal_invite, email, client.full_name or "there", agency or "Your agency", setup_url, 48
-    )
+    agency = await agency_for_email(db, client.tenant_id)
+    background.add_task(send_client_portal_invite, email, client.full_name or "there", agency, setup_url, 48)
 
     return {
         "type": "success",

@@ -18,6 +18,12 @@ def _from_name() -> str:
     return settings.from_name if brand.is_platform else brand.name
 
 
+def _from_address() -> str:
+    """Rental Garage's address (FROM_EMAIL), or the agency's own verified one (e.g. noreply@royride.com)."""
+    brand = current_brand()
+    return settings.from_email if brand.is_platform else (brand.from_email or settings.from_email)
+
+
 async def _send(to: str | List[str], subject: str, html: str) -> bool:
     """
     Sends an email using Resend.
@@ -27,7 +33,7 @@ async def _send(to: str | List[str], subject: str, html: str) -> bool:
         await asyncio.to_thread(
             resend.Emails.send,
             {
-                "from": f"{_from_name()} <{settings.from_email}>",
+                "from": f"{_from_name()} <{_from_address()}>",
                 "to": to if isinstance(to, list) else [to],
                 "subject": subject,
                 "html": html,

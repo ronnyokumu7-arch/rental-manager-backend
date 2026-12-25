@@ -46,6 +46,7 @@ from app.schemas.driver import DriverBase
 from app.schemas.pagination import PaginatedResponse, paginate_items
 from app.services.cache import invalidate_client_cache
 from app.services import client_login_codes as login_codes
+from app.services._email.agency import agency_for_email
 from app.services._email.client_portal import send_client_email_change_code
 from app.services.client_identity import (
     collect_driver_identity_conflicts,
@@ -468,13 +469,6 @@ class EmailChangeConfirm(BaseModel):
     code: str = Field(..., pattern=r"^\s*\d{6}\s*$")
 
 
-async def _agency_name(db: AsyncSession, tenant_id: int) -> str:
-    from app.models.tenants import Tenant
-
-    tenant = (await db.execute(select(Tenant).where(Tenant.id == tenant_id))).scalars().first()
-    return tenant.name if tenant else "your agency"
-
-
 @router.post("/email/code", status_code=status.HTTP_200_OK)
 @limiter.limit("5/minute")
 async def send_email_change_code(
@@ -486,9 +480,9 @@ async def send_email_change_code(
 ):
     """Email a code to the NEW address. Nothing is saved yet."""
     item = await login_codes.start_email_change(db, current_client, payload.email)
-    agency_name = await _agency_name(db, current_client.tenant_id)
+    agency = await agency_for_email(db, current_client.tenant_id)
     background.add_task(
-        send_client_email_change_code, item.email, item.code, login_codes.CODE_TTL_MINUTES, agency_name
+        send_client_email_change_code, item.email, item.code, login_codes.CODE_TTL_MINUTES, agency
     )
     return {
         "type": "success",
