@@ -179,12 +179,14 @@ def _button(text: str, url: str, brand: Brand) -> str:
                   </p>"""
 
 
-def _logo(brand: Brand, url: str, height: int, width: Optional[int], center: bool = False) -> str:
+def _logo(
+    brand: Brand, url: str, height: int, width: Optional[int], center: bool = False, dark_url: Optional[str] = None
+) -> str:
     """The logo, plus its dark twin (hidden until the mail app shows the dark version)."""
     light = _logo_img(brand, url, height, width, center)
-    if not brand.logo_dark_url:
+    if not (brand.logo_dark_url and dark_url):
         return light
-    dark = _logo_img(brand, brand.logo_dark_url, height, width, center)
+    dark = _logo_img(brand, dark_url, height, width, center)
     return (
         f'<div class="logo-light">{light}</div>'
         '<!--[if !mso]><!--><div class="logo-dark" style="display: none; max-height: 0; overflow: hidden; '
@@ -238,7 +240,6 @@ def _dark_css(brand: Brand) -> str:
     rules = f"""
     .e-page {{ background: {_D_PAGE} !important; }}
     .e-card {{ background: {_D_CARD} !important; border-color: {_D_LINE} !important; }}
-    .e-head {{ background: {_D_PAGE} !important; }}
     .e-line {{ border-color: {_D_LINE} !important; }}
     .e-box {{ background: {_D_BOX} !important; }}
     .e-ink, .content strong {{ color: {_D_INK} !important; }}
@@ -283,7 +284,7 @@ def _premium_template(
     name_part, accent_part = brand.wordmark
 
     if brand.logo_url:
-        header_brand = _logo(brand, brand.logo_url, brand.logo_height, brand.logo_width)
+        header_brand = _logo(brand, brand.logo_url, brand.logo_height, brand.logo_width, dark_url=brand.logo_dark_url)
     else:
         header_brand = (
             f'<span style="font-family: {_FONT}; font-size: 20px; font-weight: 700; letter-spacing: -0.02em; '
@@ -292,23 +293,21 @@ def _premium_template(
     if brand.footer_logo_url:
         footer_h = 26 if brand.logo_inset else 18
         footer_w = round((brand.logo_width or 116) * footer_h / brand.logo_height) if brand.logo_width else None
-        footer_brand = _logo(brand, brand.footer_logo_url, footer_h, footer_w, center=True)
+        footer_brand = _logo(brand, brand.footer_logo_url, footer_h, footer_w, center=True, dark_url=brand.footer_logo_dark_url)
     else:
         footer_brand = (
             f'<span style="font-size: 13px; font-weight: 700; color: {_TEXT};">{name_part}'
             f'<span style="color: {brand.accent};">{accent_part}</span></span>'
         )
 
-    top_line_image = (
-        f"background-image: linear-gradient(90deg, {brand.accent} 0%, {brand.accent_end} 100%);"
-        if brand.accent_end
-        else ""
-    )
     cta_html = _button(cta_text, cta_url, brand) if cta_text and cta_url else ""
     signer = agency.name if agency else brand.name
     signoff_html = f'<p style="margin: 24px 0 0;">The {escape(signer)} team</p>' if signoff else ""
     inset = brand.logo_inset
-    header_pad = f"{26 - round(inset * 0.75)}px {40 - inset}px"
+    # The logo's baked-in margin (inset) is taken off the padding, so its letters line up
+    # with the text below.
+    logo_pad = f"{36 - round(inset * 0.75)}px {40 - inset}px 0"
+    content_top = 26 - round(inset * 0.75)
     scheme = "light dark" if brand.logo_dark_url else "light only"
     dark_css = _dark_css(brand) if brand.logo_dark_url else ""
     if footer:
@@ -381,17 +380,12 @@ def _premium_template(
                    style="border-collapse: separate; background: {_CARD}; border: 1px solid {_LINE};
                           border-radius: 16px; overflow: hidden;">
               <tr>
-                <td height="4" bgcolor="{brand.accent}"
-                    style="height: 4px; font-size: 0; line-height: 0; background: {brand.accent}; {top_line_image}">&nbsp;</td>
-              </tr>
-              <tr>
-                <td class="px-logo e-head e-line" bgcolor="{brand.email_header_bg}"
-                    style="padding: {header_pad}; background: {brand.email_header_bg}; border-bottom: 1px solid {_LINE};">
+                <td class="px-logo e-card" style="padding: {logo_pad}; background: {_CARD};">
                   {header_brand}
                 </td>
               </tr>
               <tr>
-                <td class="px content e-card" style="padding: 36px 40px; font-family: {_FONT}; font-size: 16px;
+                <td class="px content e-card" style="padding: {content_top}px 40px 36px; font-family: {_FONT}; font-size: 16px;
                                               line-height: 1.65; color: {_TEXT};">
                   <h1 class="title e-ink" style="margin: 0 0 20px; font-family: {_FONT}; font-size: 24px; line-height: 1.3;
                                            font-weight: 700; letter-spacing: -0.02em; color: {_INK};">{title}</h1>

@@ -65,7 +65,7 @@ def test_template_shows_royride_and_never_rental_garage(royride):
     assert '<img src="https://app.royride.com/brand/royride/wordmark-email.png" alt="Royride Car Hire"' in html
 
 
-RG_LOGO = '<img src="https://app.rentalgarage.co.ke/brand/rental-garage/wordmark-email.png" alt="Rental Garage" height="40"'
+RG_LOGO = '<img src="https://app.rentalgarage.co.ke/brand/rental-garage/wordmark-email-card.png" alt="Rental Garage" height="40"'
 
 
 def test_template_shows_the_rental_garage_logo():

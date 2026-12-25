@@ -50,13 +50,12 @@ class Brand:
     #: Logo for mail apps that show the email's own dark version (Apple Mail, Outlook), made
     #: the same size as logo_url. None: no dark version, the email stays light everywhere.
     logo_dark_url: Optional[str] = None
+    #: The footer logo in the dark version.
+    footer_logo_dark_url: Optional[str] = None
     #: Sending address (must be a verified domain in Resend). None: the FROM_EMAIL setting.
     from_email: Optional[str] = None
-    #: Email header background: the colour the logo was made for.
-    email_header_bg: str = "#FFFFFF"
-    #: Email button and link colour, and the top line (accent to accent_end).
+    #: Email button and link colour.
     accent: str = "#7C3AED"
-    accent_end: Optional[str] = None
 
     @property
     def is_platform(self) -> bool:
@@ -69,19 +68,19 @@ PLATFORM = Brand(
     wordmark=("Rental", "Garage"),
     initials="RG",
     tagline="Enterprise Fleet Management",
-    # Served by the frontend (public/brand/rental-garage/wordmark-email.png, 898×182): the
-    # light-mode wordmark on the cream header colour with 8px of it around, baked in, so it
-    # stays readable when mail apps darken emails. The same image sits in the footer, on cream.
-    logo_url="https://app.rentalgarage.co.ke/brand/rental-garage/wordmark-email.png",
+    # Served by the frontend (public/brand/rental-garage/, all 898×182): the wordmark with 8px
+    # of the colour it sits on baked in, so it blends in, yet stays readable when Gmail darkens
+    # emails. Top of the card: on white (and the dark card colour); footer: on the cream page
+    # (and the dark page).
+    logo_url="https://app.rentalgarage.co.ke/brand/rental-garage/wordmark-email-card.png",
     logo_height=40,
     logo_width=197,
     logo_radius=8,
     logo_inset=8,
     footer_logo_url="https://app.rentalgarage.co.ke/brand/rental-garage/wordmark-email.png",
-    logo_dark_url="https://app.rentalgarage.co.ke/brand/rental-garage/wordmark-email-dark.png",
-    email_header_bg="#F7F4F0",
+    logo_dark_url="https://app.rentalgarage.co.ke/brand/rental-garage/wordmark-email-card-dark.png",
+    footer_logo_dark_url="https://app.rentalgarage.co.ke/brand/rental-garage/wordmark-email-dark.png",
     accent="#7C3AED",
-    accent_end="#D97706",
 )
 
 ROYRIDE = Brand(
@@ -100,9 +99,7 @@ ROYRIDE = Brand(
     logo_inset=8,
     # royride.com is verified in Resend.
     from_email="noreply@royride.com",
-    email_header_bg="#FFFFFF",
     accent="#005B7F",
-    accent_end="#8E8E93",
 )
 
 _BY_ORIGIN = {
