@@ -32,6 +32,7 @@ from app.core.brand import app_url
 from app.core.config import get_settings
 from app.core.errors import BadRequestError, ConflictError, NotFoundError
 from app.core.limiter import limiter
+from app.core.phone import check_phone, require_phone
 from app.db.database import get_db
 from app.dependencies.auth import get_current_client
 from app.models.bookings import Booking, BookingStatus
@@ -136,6 +137,11 @@ class PortalProfileUpdate(BaseModel):
             return v or None
         return v
 
+    @field_validator("next_of_kin_phone")
+    @classmethod
+    def _check_phones(cls, v):
+        return check_phone(v)
+
 
 # ─── PORTAL-SAFE SCHEMAS: DRIVERS ────────────────────────────────────────────
 
@@ -182,7 +188,7 @@ class PortalDriverUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     full_name: Optional[str] = Field(default=None, min_length=2, max_length=150)
-    phone: Optional[str] = Field(default=None, min_length=7, max_length=30)
+    phone: Optional[str] = Field(default=None, max_length=30)
     email: Optional[str] = Field(default=None, max_length=150)
     id_number: Optional[str] = Field(default=None, min_length=4, max_length=50)
     dl_number: Optional[str] = Field(default=None, min_length=4, max_length=50)
@@ -197,7 +203,7 @@ class PortalDriverUpdate(BaseModel):
     @field_validator("phone")
     @classmethod
     def _phone(cls, v):
-        return v.strip() if v else v
+        return None if v is None else require_phone(v)
 
     @field_validator("id_number", "dl_number")
     @classmethod

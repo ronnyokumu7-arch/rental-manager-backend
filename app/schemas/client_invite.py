@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from app.models.client_invite import ClientInviteStatus
 from app.models.clients import IdType
+from app.core.phone import check_phone
 from app.schemas.client import ClientBase
 
 
@@ -32,6 +33,11 @@ class ClientInviteCreate(BaseModel):
             return None
         v = v.strip()
         return v or None
+
+    @field_validator("expected_phone")
+    @classmethod
+    def _check_phones(cls, v):
+        return check_phone(v)
 
 
 class ClientInviteOut(BaseModel):

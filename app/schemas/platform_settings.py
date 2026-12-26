@@ -3,7 +3,9 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from app.core.phone import check_phone
 
 
 class PlatformSettingsOut(BaseModel):
@@ -43,3 +45,8 @@ class PlatformSettingsUpdate(BaseModel):
     platform_account_name: Optional[str] = Field(None, max_length=150)
     platform_phone: Optional[str] = Field(None, max_length=30)
     platform_email: Optional[str] = Field(None, max_length=150)
+
+    @field_validator("platform_phone")
+    @classmethod
+    def _check_phones(cls, v):
+        return check_phone(v)

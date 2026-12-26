@@ -419,8 +419,9 @@ async def update_client(
                 _safe_delete_orphan(old_url, client.tenant_id)
 
     if "driving_arrangement" in update_data and update_data["driving_arrangement"] != "own_driver":
-        for field in _client_driver_fields(ClientDriverBlock(
-            full_name="x", phone="0000000", id_number="x", dl_number="x"
+        # model_construct: only the field names are needed, so nothing is checked.
+        for field in _client_driver_fields(ClientDriverBlock.model_construct(
+            full_name="x", phone="x", id_number="x", dl_number="x"
         )).keys():
             setattr(client, field, None)
         for slot in ("driver_id_image_front", "driver_dl_image_front"):

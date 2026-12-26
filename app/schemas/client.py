@@ -3,6 +3,7 @@ from datetime import datetime, date
 from typing import Optional, Literal
 from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator, computed_field
 from app.models.clients import ClientStatus, IdType, ClientVerificationStatus
+from app.core.phone import check_phone, require_phone
 
 # ✅ DRIVING ARRANGEMENT: who drives the rental vehicle.
 DrivingArrangement = Literal["pending", "self_drive", "own_driver", "chauffeur"]
@@ -13,7 +14,7 @@ class ClientDriverBlock(BaseModel):
     ✅ PERSONAL DRIVER IDENTITY (own_driver arrangement only).
     """
     full_name: str = Field(..., min_length=2, max_length=150)
-    phone: str = Field(..., min_length=7, max_length=30)
+    phone: str = Field(..., max_length=30)
     id_number: str = Field(..., min_length=4, max_length=50)
     dl_number: str = Field(..., min_length=4, max_length=50)
     dl_expiry: Optional[date] = Field(default=None, description="Must be a future date")
@@ -30,7 +31,7 @@ class ClientDriverBlock(BaseModel):
     @field_validator("phone")
     @classmethod
     def normalize_phone(cls, v: str) -> str:
-        return v.strip()
+        return require_phone(v)
 
     @field_validator("id_number", "dl_number")
     @classmethod
@@ -61,7 +62,7 @@ class ClientBase(BaseModel):
     last_name: str = Field(..., min_length=1, max_length=120)
 
     email: Optional[EmailStr] = Field(default=None, max_length=255)
-    phone: str = Field(..., min_length=1, max_length=50)
+    phone: str = Field(..., max_length=50)
 
     id_type: IdType = Field(default=IdType.national_id, description="national_id | passport")
     id_number: str = Field(..., min_length=3, max_length=50)
@@ -89,7 +90,12 @@ class ClientBase(BaseModel):
     @field_validator("phone")
     @classmethod
     def normalize_phone(cls, v: str) -> str:
-        return v.strip()
+        return require_phone(v)
+
+    @field_validator("next_of_kin_phone")
+    @classmethod
+    def _check_kin_phone(cls, v: Optional[str]) -> Optional[str]:
+        return check_phone(v)
 
     @field_validator("id_number")
     @classmethod
@@ -152,7 +158,7 @@ class ClientUpdate(BaseModel):
     last_name: Optional[str] = Field(default=None, min_length=1, max_length=120)
     full_name: Optional[str] = Field(default=None, min_length=1, max_length=255)
     email: Optional[EmailStr] = Field(default=None, max_length=255)
-    phone: Optional[str] = Field(default=None, min_length=1, max_length=50)
+    phone: Optional[str] = Field(default=None, max_length=50)
 
     id_type: Optional[IdType] = None
     id_number: Optional[str] = Field(default=None, min_length=3, max_length=50)
@@ -181,9 +187,12 @@ class ClientUpdate(BaseModel):
     @field_validator("phone")
     @classmethod
     def normalize_phone(cls, v: Optional[str]) -> Optional[str]:
-        if v is None:
-            return None
-        return v.strip()
+        return None if v is None else require_phone(v)
+
+    @field_validator("next_of_kin_phone")
+    @classmethod
+    def _check_kin_phone(cls, v: Optional[str]) -> Optional[str]:
+        return check_phone(v)
 
     @field_validator("id_number")
     @classmethod

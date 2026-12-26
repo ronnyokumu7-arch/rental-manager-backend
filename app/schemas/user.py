@@ -3,7 +3,7 @@ from typing import Optional, List
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 from app.models.users import UserRole
 from app.core.permissions import ALL_PERMISSION_KEYS
-from app.core.phone import normalize_phone
+from app.core.phone import check_phone
 
 
 class UserBase(BaseModel):
@@ -40,6 +40,11 @@ class UserBase(BaseModel):
                 raise ValueError(f"Invalid permission key: {perm}")
         return v
 
+    @field_validator("phone_number")
+    @classmethod
+    def _check_phones(cls, v):
+        return check_phone(v)
+
 
 class UserCreate(UserBase):
     # ✅ REQUIRED: Manual creation always requires a password.
@@ -72,6 +77,11 @@ class UserInviteCreate(BaseModel):
     role: UserRole = UserRole.tenant_staff
     department: Optional[str] = None
     job_title: Optional[str] = None
+
+    @field_validator("phone_number")
+    @classmethod
+    def _check_phones(cls, v):
+        return check_phone(v)
 
 
 class UserUpdate(BaseModel):
@@ -115,6 +125,11 @@ class UserUpdate(BaseModel):
                     raise ValueError(f"Invalid permission key: {perm}")
         return v
 
+    @field_validator("phone_number")
+    @classmethod
+    def _check_phones(cls, v):
+        return check_phone(v)
+
 
 # ✅ NEW: Super Admin Only - Allows tenant transfers + security field updates
 class MyProfileUpdate(BaseModel):
@@ -147,14 +162,7 @@ class MyProfileUpdate(BaseModel):
     @field_validator("phone_number")
     @classmethod
     def _phone(cls, value: Optional[str]) -> Optional[str]:
-        value = " ".join((value or "").split())
-        if not value:
-            return None
-        digits = sum(ch.isdigit() for ch in value)
-        allowed = set("0123456789+ ()-")
-        if any(ch not in allowed for ch in value) or "+" in value[1:] or not 9 <= digits <= 15:
-            raise ValueError("Enter a phone number like +254 712 345 678 or 0712 345 678.")
-        return normalize_phone(value)
+        return check_phone(value)
 
 
 class SuperAdminUserUpdate(UserUpdate):
@@ -288,4 +296,9 @@ class AcceptInvitePayload(BaseModel):
     dl_number: Optional[str] = None
     dl_image_url: Optional[str] = None
     dl_expiry: Optional[date] = None
+
+    @field_validator("phone_number")
+    @classmethod
+    def _check_phones(cls, v):
+        return check_phone(v)
 

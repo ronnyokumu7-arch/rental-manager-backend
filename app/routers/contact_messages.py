@@ -19,7 +19,7 @@ from pydantic import BaseModel, EmailStr, Field, field_validator, model_validato
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.limiter import limiter
-from app.core.phone import normalize_phone
+from app.core.phone import check_phone
 from app.db.database import get_db, set_system_rls_context
 from app.routers.agency_requests import MIN_FILL_MS, _admin_emails, _clean
 from app.services._email.contact_messages import send_contact_message_to_admins
@@ -57,10 +57,7 @@ class ContactMessageIn(BaseModel):
     def _phone(cls, v):
         if not isinstance(v, str) or not v.strip():
             return None
-        phone = normalize_phone(v) or ""
-        if sum(ch.isdigit() for ch in phone) < 9:
-            raise ValueError("Enter a valid phone number")
-        return phone
+        return check_phone(v)
 
     @model_validator(mode="after")
     def _a_way_to_reply(self):

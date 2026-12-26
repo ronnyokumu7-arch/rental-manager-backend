@@ -28,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.errors import BadRequestError, NotFoundError
 from app.core.limiter import client_ip, limiter
-from app.core.phone import normalize_phone
+from app.core.phone import require_phone
 from app.db.database import get_db, set_system_rls_context
 from app.dependencies.rbac import require_role
 from app.models.agency_requests import APPROVED, NEW, STATUSES, AgencyRequest
@@ -67,7 +67,7 @@ class AgencyRequestIn(BaseModel):
     agency_name: str = Field(min_length=2, max_length=200)
     contact_name: str = Field(min_length=2, max_length=150)
     email: EmailStr = Field(max_length=255)
-    phone: str = Field(min_length=7, max_length=30)
+    phone: str = Field(max_length=30)
     fleet_size: FleetSize
     town: str = Field(min_length=2, max_length=100)
     message: Optional[str] = Field(default=None, max_length=2000)
@@ -84,10 +84,7 @@ class AgencyRequestIn(BaseModel):
     @field_validator("phone")
     @classmethod
     def _phone(cls, v: str) -> str:
-        phone = normalize_phone(v) or ""
-        if sum(ch.isdigit() for ch in phone) < 9:
-            raise ValueError("Enter a valid phone number")
-        return phone
+        return require_phone(v)
 
     @field_validator("email")
     @classmethod

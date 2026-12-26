@@ -3,6 +3,7 @@
 Unit tests need nothing; the database tests need a THROWAWAY Postgres
 (see tests/_realdb.py) and are skipped without one.
 """
+import importlib
 import importlib.util
 from pathlib import Path
 
@@ -273,3 +274,114 @@ async def test_driver_search_finds_standard_numbers_from_local_typing(engine_db)
             matches.append(Driver.phone.ilike(f"%{digits}%"))
         found = (await session.execute(select(Driver.id).where(or_(*matches)))).scalars().all()
         assert found == [30], term
+
+
+# ── Forms refuse numbers that cannot exist (check_phone) ────────────────────
+
+from pydantic import ValidationError  # noqa: E402
+
+from app.core.phone import PHONE_HINT, check_phone, require_phone  # noqa: E402
+
+
+@pytest.mark.parametrize("typed,standard", [
+    ("0791123456", "+254791123456"),
+    ("0789 765 789", "+254789765789"),
+    ("780345263", "+254780345263"),
+    ("760 222 333", "+254760222333"),
+    ("0110 123 456", "+254110123456"),
+    ("+44 (0) 7700 900123", "+447700900123"),
+    ("0044 7700 900123", "+447700900123"),
+    ("+1 (415) 555-0100", "+14155550100"),
+    ("+256 772 123456", "+256772123456"),
+])
+def test_forms_accept_real_numbers_in_the_standard_form(typed, standard):
+    assert check_phone(typed) == standard
+    assert require_phone(typed) == standard
+
+
+@pytest.mark.parametrize("typed", ["07911", "12345", "n/a", "0000000", "+254 7123 45678 999", "+999 123 456", "+44 7911", "+1 415 5550"])
+def test_forms_refuse_numbers_that_cannot_exist(typed):
+    with pytest.raises(ValueError, match="full phone number"):
+        check_phone(typed)
+
+
+def test_a_required_number_left_empty_gets_the_plain_message():
+    from app.schemas.driver import DriverUpdate
+    with pytest.raises(ValidationError) as err:
+        DriverUpdate.model_validate({"phone": ""})
+    assert "Enter a phone number." in str(err.value)
+
+
+def test_an_empty_optional_number_is_none_but_a_required_one_is_asked_for():
+    assert check_phone(None) is None
+    assert check_phone("  ") is None
+    with pytest.raises(ValueError, match="Enter a phone number"):
+        require_phone("")
+
+
+def test_a_foreign_number_with_its_local_zero_is_stored_without_it():
+    assert normalize_phone("+44 07700 900123") == "+447700900123"
+
+
+def _client_form(**over):
+    from app.schemas.client import ClientCreate
+    data = dict(first_name="Amina", last_name="Otieno", phone="0712 345 678", id_type="national_id", id_number="12345678")
+    data.update(over)
+    return ClientCreate.model_validate(data)
+
+
+def test_client_form_saves_the_standard_number_and_refuses_a_short_one():
+    assert _client_form().phone == STANDARD
+    assert _client_form(next_of_kin_phone="0722 111 222").next_of_kin_phone == "+254722111222"
+    with pytest.raises(ValidationError) as err:
+        _client_form(phone="07911")
+    assert PHONE_HINT in str(err.value)
+    with pytest.raises(ValidationError):
+        _client_form(next_of_kin_phone="12345")
+
+
+@pytest.mark.parametrize("schema,field", [
+    ("app.schemas.client:ClientUpdate", "phone"),
+    ("app.schemas.driver:DriverUpdate", "phone"),
+    ("app.schemas.user:UserUpdate", "phone_number"),
+    ("app.schemas.user:MyProfileUpdate", "phone_number"),
+    ("app.schemas.user:UserInviteCreate", "phone_number"),
+    ("app.schemas.tenant:TenantUpdate", "admin_phone"),
+    ("app.schemas.tenant_profile:TenantProfileUpdate", "airtel_number"),
+    ("app.schemas.platform_settings:PlatformSettingsUpdate", "platform_phone"),
+    ("app.schemas.client_invite:ClientInviteCreate", "expected_phone"),
+    ("app.partners.schemas:PartnerContactIn", "phone_number"),
+    ("app.partners.agency.schemas:PartnerUpdateIn", "mpesa_phone"),
+    ("app.routers.client_portal:PortalProfileUpdate", "next_of_kin_phone"),
+    ("app.routers.client_portal:PortalDriverUpdate", "phone"),
+    ("app.schemas.vetting:VettingDrivingDetails", "driver_phone"),
+])
+def test_every_phone_form_field_is_checked(schema, field):
+    module, name = schema.split(":")
+    cls = getattr(importlib.import_module(module), name)
+    base = {
+        "UserInviteCreate": {"full_name": "Amina Otieno"},
+        "PlatformSettingsUpdate": {"commission_amount": "100", "grace_period_days": 3},
+        "VettingDrivingDetails": {"driving_arrangement": "chauffeur"},
+    }.get(name, {})
+    with pytest.raises(ValidationError) as err:
+        cls.model_validate({**base, field: "07911"})
+    assert PHONE_HINT in str(err.value)
+    assert getattr(cls.model_validate({**base, field: "0712 345 678"}), field) == STANDARD
+
+
+def test_old_numbers_saved_before_the_check_still_load():
+    """Records shown to people are never checked: an old short number must not break a page."""
+    from app.schemas.client import ClientOut
+    from app.schemas.user import UserOut
+    out = ClientOut.model_construct(phone="+2547911")
+    assert out.phone == "+2547911"
+    assert UserOut.model_fields["phone_number"]  # no phone check on the output model
+    assert "_check_phones" not in UserOut.__pydantic_decorators__.field_validators
+
+
+def test_switching_off_own_driver_does_not_trip_the_phone_check():
+    from app.routers.client.management import _client_driver_fields
+    from app.schemas.client import ClientDriverBlock
+    block = ClientDriverBlock.model_construct(full_name="x", phone="x", id_number="x", dl_number="x")
+    assert "driver_phone" in _client_driver_fields(block)

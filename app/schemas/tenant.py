@@ -6,6 +6,7 @@ from typing import Any, Dict, Optional, List
 from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
 
 from app.models.tenants import PaymentMethodType, SubscriptionStatus
+from app.core.phone import check_phone
 
 
 # ---------------------------------------------------------------------------
@@ -63,6 +64,11 @@ class TenantCreate(TenantBase):
             return cleaned if cleaned else None
         return v
 
+    @field_validator("phone_number", "admin_phone")
+    @classmethod
+    def _check_phones(cls, v):
+        return check_phone(v)
+
 
 class TenantUpdate(BaseModel):
     """
@@ -106,6 +112,11 @@ class TenantUpdate(BaseModel):
             cleaned = v.strip()
             return cleaned if cleaned else None
         return v
+
+    @field_validator("phone_number", "admin_phone")
+    @classmethod
+    def _check_phones(cls, v):
+        return check_phone(v)
 
 
 # ---------------------------------------------------------------------------

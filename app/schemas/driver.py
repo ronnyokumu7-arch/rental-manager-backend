@@ -15,6 +15,7 @@ from typing import Optional
 from pydantic import BaseModel, Field, field_validator
 
 from app.models.drivers import DriverEmploymentType, DriverPayMode, DriverStatus, DriverVerificationStatus
+from app.core.phone import check_phone, require_phone
 
 
 def _mask(value: Optional[str]) -> Optional[str]:
@@ -26,7 +27,7 @@ def _mask(value: Optional[str]) -> Optional[str]:
 
 class DriverBase(BaseModel):
     full_name: str = Field(min_length=2, max_length=150)
-    phone: str = Field(min_length=7, max_length=30)
+    phone: str = Field(max_length=30)
     email: Optional[str] = Field(default=None, max_length=150)
     id_number: str = Field(min_length=4, max_length=50)
     dl_number: str = Field(min_length=4, max_length=50)
@@ -41,7 +42,7 @@ class DriverBase(BaseModel):
     @field_validator("phone")
     @classmethod
     def normalize_phone(cls, v: str) -> str:
-        return v.strip()
+        return require_phone(v)
 
     @field_validator("id_number", "dl_number")
     @classmethod
@@ -89,7 +90,7 @@ class DriverCreate(DriverBase):
 class DriverUpdate(BaseModel):
     """All-optional patch. Explicit nulls clear overrides (exclude_unset in router)."""
     full_name: Optional[str] = Field(default=None, min_length=2, max_length=150)
-    phone: Optional[str] = Field(default=None, min_length=7, max_length=30)
+    phone: Optional[str] = Field(default=None, max_length=30)
     email: Optional[str] = Field(default=None, max_length=150)
     id_number: Optional[str] = Field(default=None, min_length=4, max_length=50)
     dl_number: Optional[str] = Field(default=None, min_length=4, max_length=50)
@@ -120,8 +121,7 @@ class DriverUpdate(BaseModel):
     @field_validator("phone")
     @classmethod
     def normalize_phone(cls, v: Optional[str]) -> Optional[str]:
-        if v is None: return None
-        return v.strip()
+        return None if v is None else require_phone(v)
 
     @field_validator("id_number", "dl_number")
     @classmethod

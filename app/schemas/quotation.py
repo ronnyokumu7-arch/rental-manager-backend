@@ -2,13 +2,14 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, Optional
 from pydantic import BaseModel, EmailStr, Field, field_validator
+from app.core.phone import require_phone
 from app.models.quotations import QuotationStatus
 
 
 class QuotationCreate(BaseModel):
     client_name: str = Field(..., min_length=2, max_length=255)
     client_email: Optional[EmailStr] = None
-    client_phone: str = Field(..., min_length=7, max_length=50)
+    client_phone: str = Field(..., max_length=50)
     vehicle_id: int
     pickup_at: datetime
     scheduled_return_at: datetime
@@ -27,6 +28,11 @@ class QuotationCreate(BaseModel):
     @classmethod
     def normalize_text(cls, value: str) -> str:
         return " ".join(value.split())
+
+    @field_validator("client_phone")
+    @classmethod
+    def _check_phone(cls, v):
+        return require_phone(v)
 
 
 class QuotationOut(BaseModel):

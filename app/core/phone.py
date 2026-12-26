@@ -8,10 +8,15 @@ People type numbers in many ways: 0712 345 678, 0712-345-678, 712345678,
 
 Kenya is the home country: a number with no country code is read as Kenyan.
 A number typed with a + or 00 keeps the country code it was typed with.
+
+Forms check numbers with check_phone (a clear message for a number that is too
+short or too long for its country). Saving only standardises, so an old number
+that would fail the check can still be read and saved untouched.
 """
 import re
 from typing import Optional
 
+import phonenumbers
 from sqlalchemy.orm import validates
 
 HOME_CODE = "254"
@@ -44,12 +49,58 @@ def normalize_phone(value: Optional[str]) -> Optional[str]:
         # +254 (0) 712 345 678: the local 0 does not belong after the code.
         if digits.startswith(HOME_CODE + "0") and len(digits) == 13:
             digits = HOME_CODE + digits[4:]
+        # The same for any country: +44 (0) 7700 900123 → +447700900123.
+        parsed = _parse("+" + digits)
+        if parsed is not None and _full_length(parsed):
+            return phonenumbers.format_number(parsed, phonenumbers.PhoneNumberFormat.E164)
         return "+" + digits
     if digits.startswith("0"):
         return "+" + HOME_CODE + digits[1:]
     if _HOME_SUBSCRIBER.fullmatch(digits):
         return "+" + HOME_CODE + digits
     return digits
+
+
+PHONE_HINT = "Enter a full phone number, like 0712 345 678 or +44 7700 900123."
+
+
+def _parse(value: str) -> Optional["phonenumbers.PhoneNumber"]:
+    try:
+        return phonenumbers.parse(value, None)
+    except phonenumbers.NumberParseException:
+        return None
+
+
+def _full_length(parsed: "phonenumbers.PhoneNumber") -> bool:
+    """The right length to call from anywhere. Short numbers that only work
+    inside one town ("local only") are not enough to reach someone."""
+    result = phonenumbers.is_possible_number_with_reason(parsed)
+    return result == phonenumbers.ValidationResult.IS_POSSIBLE
+
+
+def check_phone(value: Optional[str]) -> Optional[str]:
+    """For forms: the standard form of the number typed, None when nothing was
+    typed, or ValueError (shown under the field) when it cannot be a phone
+    number in its country: too short, too long, or no digits.
+
+    Only the length for the country is checked, not the exact number ranges,
+    so new mobile prefixes are never refused before the library learns them.
+    """
+    phone = normalize_phone(value)
+    if phone is None:
+        return None
+    parsed = _parse(phone) if phone.startswith("+") else None
+    if parsed is None or not _full_length(parsed):
+        raise ValueError(PHONE_HINT)
+    return phone
+
+
+def require_phone(value: Optional[str]) -> str:
+    """check_phone for a number the form must have."""
+    phone = check_phone(value)
+    if phone is None:
+        raise ValueError("Enter a phone number.")
+    return phone
 
 
 def phone_variants(value: Optional[str]) -> list[str]:

@@ -1,6 +1,8 @@
 from typing import Optional
 from pydantic import BaseModel, Field, field_validator
 
+from app.core.phone import check_phone
+
 class TenantProfileBase(BaseModel):
     """Maps to TenantProfile SQLAlchemy model.
     Aligned with Frontend Wizard terminology for seamless integration."""
@@ -49,7 +51,11 @@ class TenantProfileBase(BaseModel):
 
 class TenantProfileCreate(TenantProfileBase):
     """Used internally by create_tenant route."""
-    pass
+
+    @field_validator("phone", "mpesa_number", "airtel_number")
+    @classmethod
+    def _check_phones(cls, v):
+        return check_phone(v)
 
 
 class TenantProfileUpdate(BaseModel):
@@ -86,6 +92,11 @@ class TenantProfileUpdate(BaseModel):
             cleaned = v.strip().upper()
             return cleaned if cleaned else None
         return v
+
+    @field_validator("phone", "mpesa_number", "airtel_number")
+    @classmethod
+    def _check_phones(cls, v):
+        return check_phone(v)
 
     class Config:
         populate_by_name = True

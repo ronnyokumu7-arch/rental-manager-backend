@@ -12,7 +12,9 @@ Privacy stance mirrors client_invite.py:
 from datetime import date, datetime
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+from app.core.phone import check_phone
 
 
 PersonType = Literal["client", "driver"]
@@ -83,7 +85,7 @@ class VettingDrivingDetails(BaseModel):
     dl_expiry: Optional[date] = None
     dl_issued_date: Optional[date] = None
     driver_full_name: Optional[str] = Field(default=None, min_length=2, max_length=150)
-    driver_phone: Optional[str] = Field(default=None, min_length=7, max_length=30)
+    driver_phone: Optional[str] = Field(default=None, max_length=30)
     driver_id_number: Optional[str] = Field(default=None, min_length=4, max_length=50)
     driver_dl_number: Optional[str] = Field(default=None, min_length=4, max_length=50)
     driver_dl_expiry: Optional[date] = None
@@ -114,6 +116,11 @@ class VettingDrivingDetails(BaseModel):
             if self.driver_dl_issued_date and self.driver_dl_expiry and self.driver_dl_issued_date >= self.driver_dl_expiry:
                 raise ValueError("Personal-driver licence issue date must be before its expiry date")
         return self
+
+    @field_validator("driver_phone")
+    @classmethod
+    def _check_phones(cls, v):
+        return check_phone(v)
 
 
 class VettingReviewPayload(BaseModel):

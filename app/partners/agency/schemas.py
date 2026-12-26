@@ -5,6 +5,8 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 
+from app.core.phone import check_phone
+
 MAX_AMOUNT = Decimal("10000000")  # 10M per entry: a sanity bound, not a business rule
 
 PartnerAccountStatus = Literal["invited", "active", "suspended", "inactive"]
@@ -39,6 +41,11 @@ class PartnerInviteIn(_Strict):
     def _strip(cls, value: Optional[str]) -> Optional[str]:
         return _clean(value)
 
+    @field_validator("phone_number")
+    @classmethod
+    def _check_phones(cls, v):
+        return check_phone(v)
+
 
 class PartnerUpdateIn(_Strict):
     """Profile and payout details. Email has its own endpoint (it notifies)."""
@@ -55,6 +62,11 @@ class PartnerUpdateIn(_Strict):
     @classmethod
     def _strip(cls, value: Optional[str]) -> Optional[str]:
         return _clean(value)
+
+    @field_validator("phone_number", "mpesa_phone")
+    @classmethod
+    def _check_phones(cls, v):
+        return check_phone(v)
 
 
 class PartnerEmailChangeIn(_Strict):

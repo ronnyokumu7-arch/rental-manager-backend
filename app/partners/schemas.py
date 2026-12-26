@@ -8,7 +8,7 @@ from typing import Optional
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
-from app.core.phone import normalize_phone
+from app.core.phone import check_phone
 from app.partners.security import validate_password_strength
 
 
@@ -47,15 +47,8 @@ class PartnerContactIn(BaseModel):
     @field_validator("phone_number")
     @classmethod
     def _phone(cls, value: Optional[str]) -> Optional[str]:
-        value = " ".join((value or "").split())
-        if not value:
-            return None
-        digits = sum(ch.isdigit() for ch in value)
-        allowed = set("0123456789+ ()-")
-        if any(ch not in allowed for ch in value) or "+" in value[1:] or not 9 <= digits <= 15:
-            raise ValueError("Enter a phone number like +254 712 345 678 or 0712 345 678.")
         # The standard stored form, so "0712 345 678" and "+254712345678" are the same number.
-        return normalize_phone(value)
+        return check_phone(value)
 
 
 class PartnerEmailChangeRequest(_NormalizedEmail):
