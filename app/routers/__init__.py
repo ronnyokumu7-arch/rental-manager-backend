@@ -28,6 +28,7 @@ from . import vault
 from . import refunds
 from . import cancellation_rules
 from . import services
+from . import link_previews  # last: it reuses the contract/invoice/quotation routers
 
 __all__ = [
     "admin",

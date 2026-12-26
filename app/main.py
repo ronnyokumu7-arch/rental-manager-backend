@@ -34,6 +34,7 @@ from app.routers import (
     agency_requests,
     airport_transfer,
     contact_messages,
+    link_previews,
     auth,
     bookings,
     client_auth,  # ✅ NEW: Client Portal Authentication
@@ -256,6 +257,7 @@ routers = [
     notifications,  # ✅ ADDED: Notifications router
     agency_requests,  # Demo requests from the landing site
     contact_messages,  # Questions from the landing site's contact form
+    link_previews,  # Agency name + number for shared-link previews
 ]
 
 # ✅ CLEAN: Register all routers without the blunt global block.
