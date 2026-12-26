@@ -67,7 +67,7 @@ PLATFORM = Brand(
     name="Rental Garage",
     wordmark=("Rental", "Garage"),
     initials="RG",
-    tagline="Enterprise Fleet Management",
+    tagline="Vehicle rental management software",
     # Served by the frontend (public/brand/rental-garage/, all 898×182): the wordmark with 8px
     # of the colour it sits on baked in, so it blends in, yet stays readable when Gmail darkens
     # emails. Top of the card: on white (and the dark card colour); footer: on the cream page

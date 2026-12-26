@@ -318,7 +318,7 @@ def _premium_template(
         footer_text = f"This is an automatic email from {brand.name}, so replies to it aren't read."
     sent_by = (
         f'<p class="e-faint" style="margin: 8px 0 0; font-size: 12px; line-height: 1.6; color: {_FAINT};">'
-        f"Sent for {escape(agency.name)} by {brand.name}. Run a car hire business? "
+        f"Sent for {escape(agency.name)} by {brand.name}. Run a car rental business? "
         f'<a href="{SITE_URL}" target="_blank" class="e-muted" style="color: {_MUTED}; text-decoration: underline;">'
         f"See how {brand.name} works</a></p>"
         if agency and brand.is_platform

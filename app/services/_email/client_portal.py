@@ -19,7 +19,7 @@ async def send_client_login_code(to: str, code: str, minutes: int) -> bool:
         "<p>Here's your code to finish signing in to your client portal:</p>"
         + code_box(code)
         + f"<p>It works once and runs out in {minutes} minutes. Please don't share it with anyone, "
-        "not even someone who says they're from your car hire company.</p>"
+        "not even someone who says they're from your car rental company.</p>"
         + notice(
             "Didn't just try to sign in?",
             "We only send this code after the right email and password, so someone may know your password. "
