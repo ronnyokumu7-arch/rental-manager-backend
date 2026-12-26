@@ -21,6 +21,7 @@ from decimal import Decimal
 from typing import Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request, Response, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -35,6 +36,7 @@ from app.db.database import get_db
 from app.dependencies.auth import get_current_client
 from app.models.bookings import Booking, BookingStatus
 from app.models.clients import Client, ClientStatus, ClientVerificationStatus, IdType
+from app.routers.files import SIGNED_URL_TTL_SECONDS, signed_link_for_own_file
 from app.models.drivers import (
     Driver,
     DriverEmploymentType,
@@ -467,6 +469,24 @@ class EmailChangeStart(BaseModel):
 class EmailChangeConfirm(BaseModel):
     model_config = ConfigDict(extra="forbid")
     code: str = Field(..., pattern=r"^\s*\d{6}\s*$")
+
+
+@router.get("/photo/signed")
+@limiter.limit("60/minute")
+async def my_photo_signed_link(
+    request: Request,
+    current_client: Client = Depends(get_current_client),
+):
+    """A short-lived link to the client's own photo. The general /files signing is
+    staff-only, and the portal reads its 401 as "signed out", so the profile page
+    uses this instead. Only ever the photo on this client's own record."""
+    signed = signed_link_for_own_file(current_client.avatar_image, current_client.tenant_id)
+    if not signed:
+        raise NotFoundError(title="No Photo", message="There is no photo to show.")
+    return JSONResponse(
+        content={"url": signed, "ttl_seconds": SIGNED_URL_TTL_SECONDS},
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate, private", "Pragma": "no-cache"},
+    )
 
 
 @router.post("/email/code", status_code=status.HTTP_200_OK)

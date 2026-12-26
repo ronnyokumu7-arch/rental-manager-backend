@@ -29,7 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.brand import app_url
 from app.core.config import get_settings
 from app.core.limiter import limiter
-from app.core.security import create_access_token, get_password_hash
+from app.core.security import create_access_token, decode_access_token, get_password_hash
 from app.db.database import get_db, set_rls_context, set_system_rls_context
 from app.models.clients import Client, ClientStatus
 from app.core.errors import NotFoundError
@@ -93,19 +93,39 @@ class ClientLoginResponse(BaseModel):
     client: PortalClientOut
 
 
-def issue_client_token(client: Client) -> str:
-    """The portal pass (60 min). Refused early once the client signs out or changes password."""
+# How long a portal pass lasts. There is no refresh, so this is how long a client
+# stays signed in: 12 hours, or 30 days on a device they chose to remember. Signing
+# out, "sign out everywhere" and a password change still end it at once (the
+# sessions_valid_from check on every request).
+CLIENT_PASS_HOURS = 12
+CLIENT_REMEMBERED_PASS_DAYS = 30
+REMEMBERED_CLAIM = "rem"
+
+
+def issue_client_token(client: Client, remembered: bool = False) -> str:
+    """The portal pass. `remembered` (a device the client chose to remember) makes it last 30 days."""
+    claims = {
+        "tenant_id": client.tenant_id,
+        "role": "client",
+        "sub_type": "client",
+    }
+    if remembered:
+        claims[REMEMBERED_CLAIM] = 1
     return create_access_token(
         subject=str(client.id),
-        claims={
-            "tenant_id": client.tenant_id,
-            "role": "client",
-            "sub_type": "client",
-        },
+        claims=claims,
+        expires=timedelta(days=CLIENT_REMEMBERED_PASS_DAYS) if remembered else timedelta(hours=CLIENT_PASS_HOURS),
     )
 
 
-async def _finish_login(db: AsyncSession, client: Client) -> ClientLoginResponse:
+def pass_was_remembered(request: Request) -> bool:
+    """Whether the pass on this request is a remembered-device one (so a new pass keeps its length)."""
+    auth = request.headers.get("authorization", "")
+    payload = decode_access_token(auth[7:]) if auth.lower().startswith("bearer ") else None
+    return bool(payload and payload.get(REMEMBERED_CLAIM) == 1)
+
+
+async def _finish_login(db: AsyncSession, client: Client, remembered: bool = False) -> ClientLoginResponse:
     """Password is proven: explain account state, then issue the portal token."""
     if client.status == ClientStatus.suspended:
         raise HTTPException(
@@ -123,7 +143,7 @@ async def _finish_login(db: AsyncSession, client: Client) -> ClientLoginResponse
             detail="Portal access is not enabled for this account.",
         )
 
-    access_token = issue_client_token(client)
+    access_token = issue_client_token(client, remembered)
     client.last_login_at = datetime.now(timezone.utc)
 
     # Serialize BEFORE commit, with the portal-safe schema.
@@ -316,6 +336,9 @@ class LoginVerifyResponse(BaseModel):
 class LoginCompleteRequest(BaseModel):
     ticket: str = Field(..., min_length=10, max_length=64)
     tenant_id: int
+    # This browser's remembered-device token, if it has one: checked here, and a
+    # valid one makes the pass last 30 days instead of 12 hours.
+    device_token: Optional[str] = Field(default=None, max_length=64)
 
 
 class AgencyBrandOut(BaseModel):
@@ -375,8 +398,8 @@ async def complete_shared_login(
     db: AsyncSession = Depends(get_db),
 ):
     """Step 3. Opens the chosen agency's account (account-state checks, then the portal pass)."""
-    client = await codes.complete_login(db, payload.ticket, payload.tenant_id)
-    return await _finish_login(db, client)
+    client, remembered = await codes.complete_login(db, payload.ticket, payload.tenant_id, payload.device_token)
+    return await _finish_login(db, client, remembered)
 
 
 @router.get("/login/agency/{tenant_id}", response_model=AgencyBrandOut)

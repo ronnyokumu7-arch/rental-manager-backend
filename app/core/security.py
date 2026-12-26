@@ -188,12 +188,12 @@ def password_needs_rehash(password_hash: str) -> bool:
 # ✅ JWT ACCESS TOKENS
 # =============================================================================
 
-def create_access_token(subject: str, claims: dict | None = None) -> str:
+def create_access_token(subject: str, claims: dict | None = None, expires: timedelta | None = None) -> str:
     """
-    Creates a short-lived JWT access token.
+    Creates a JWT access token: short-lived (the staff setting) unless `expires` is given.
     """
     now = datetime.now(timezone.utc)
-    expires_at = now + timedelta(minutes=settings.access_token_expire_minutes)
+    expires_at = now + (expires or timedelta(minutes=settings.access_token_expire_minutes))
 
     payload = {
         "sub": subject,

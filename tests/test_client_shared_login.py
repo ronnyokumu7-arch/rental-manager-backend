@@ -105,12 +105,21 @@ async def _verify(db, challenge_id, code, remember=False):
     )
 
 
-async def _complete(db, ticket, tenant_id):
+async def _complete(db, ticket, tenant_id, device_token=None):
     from app.routers import client_auth
 
     return await client_auth.complete_shared_login.__wrapped__(
-        request=_request(), payload=client_auth.LoginCompleteRequest(ticket=ticket, tenant_id=tenant_id), db=db,
+        request=_request(),
+        payload=client_auth.LoginCompleteRequest(ticket=ticket, tenant_id=tenant_id, device_token=device_token),
+        db=db,
     )
+
+
+def _pass_hours(token: str) -> float:
+    from app.core.security import decode_access_token
+
+    payload = decode_access_token(token)
+    return (payload["exp"] - payload["iat"]) / 3600
 
 
 async def _code_login(db, email="amina@example.com", remember=False):
@@ -264,6 +273,48 @@ async def test_remembered_device_skips_the_code(db):
     assert [a.tenant_id for a in again.agencies] == [1]
     login = await _complete(db, again.ticket, 1)
     assert login.client.id == 10
+
+
+# ── How long the portal pass lasts ──────────────────────────────────────────
+
+async def test_pass_lasts_12_hours_without_remember(db):
+    await _tenant(db, 1, "Alpha Rentals")
+    await _client(db, client_id=10, tenant_id=1)
+    verified = await _code_login(db, remember=False)
+    login = await _complete(db, verified.ticket, 1)
+    assert _pass_hours(login.access_token) == 12
+
+
+async def test_ticking_remember_gives_a_30_day_pass(db):
+    await _tenant(db, 1, "Alpha Rentals")
+    await _client(db, client_id=10, tenant_id=1)
+    verified = await _code_login(db, remember=True)
+    login = await _complete(db, verified.ticket, 1, verified.device_token)
+    assert _pass_hours(login.access_token) == 30 * 24
+
+
+async def test_remembered_device_signing_in_again_gets_30_days(db):
+    await _tenant(db, 1, "Alpha Rentals")
+    await _client(db, client_id=10, tenant_id=1)
+    verified = await _code_login(db, remember=True)
+    again, _ = await _start(db, device_token=verified.device_token)
+    login = await _complete(db, again.ticket, 1, verified.device_token)
+    assert _pass_hours(login.access_token) == 30 * 24
+
+
+async def test_made_up_or_other_email_device_token_gets_12_hours(db):
+    await _tenant(db, 1, "Alpha Rentals")
+    await _client(db, client_id=10, tenant_id=1)
+    await _client(db, client_id=11, tenant_id=1, email="other@example.com", phone="+254711000222", id_number="99")
+    other = await _code_login(db, email="other@example.com", remember=True)
+
+    verified = await _code_login(db, remember=False)
+    login = await _complete(db, verified.ticket, 1, "made-up-token-0123456789")
+    assert _pass_hours(login.access_token) == 12
+
+    verified = await _code_login(db, remember=False)
+    login = await _complete(db, verified.ticket, 1, other.device_token)
+    assert _pass_hours(login.access_token) == 12
 
 
 async def test_not_remembering_gives_no_device(db):

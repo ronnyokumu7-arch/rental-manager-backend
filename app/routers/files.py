@@ -80,6 +80,26 @@ async def _enforce_access(
         )
 
 
+FILES_MARKER = "/api/v1/files/"
+
+
+def signed_link_for_own_file(stored_url: str | None, tenant_id: int) -> str | None:
+    """A short-lived link for one stored file of `tenant_id` (e.g. a client's own photo,
+    for the client portal, whose pass can't use the staff routes above). The same checks
+    as _enforce_access: the agency must match, a known category, a plain filename.
+    None when it isn't such a file or the storage can't sign links."""
+    if not stored_url or FILES_MARKER not in stored_url:
+        return None
+    path = stored_url.split(FILES_MARKER, 1)[1].split("?", 1)[0]
+    parts = path.split("/")
+    if len(parts) != 3 or parts[0] != f"tenant_{tenant_id}":
+        return None
+    _, category, filename = parts
+    if category not in VALID_CATEGORIES or not filename or ".." in filename or "\\" in filename:
+        return None
+    return get_backend().signed_url(f"tenant_{tenant_id}/{category}/{filename}", ttl_seconds=SIGNED_URL_TTL_SECONDS)
+
+
 def stored_file_response(tenant_id: int, category: str, filename: str):
     """Send a stored file. Callers MUST check access first; this only serves it.
 

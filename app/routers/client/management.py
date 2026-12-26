@@ -41,7 +41,7 @@ from app.services.client_identity import (
 from app.services.client_tasks import ClientTaskService
 from app.services.storage import delete_file
 from app.services.notification_triggers import NotificationTriggers
-from app.routers.client_auth import issue_client_token
+from app.routers.client_auth import issue_client_token, pass_was_remembered
 from app.services._email.agency import agency_for_email
 from app.services._email.client_portal import send_client_portal_invite
 from ._helpers import get_authorized_client_async
@@ -227,7 +227,7 @@ async def change_client_password(
     current_client.password_hash = get_password_hash(payload.new_password)
     # Every other device is signed out; this one carries on with a fresh pass.
     current_client.sessions_valid_from = datetime.now(timezone.utc)
-    access_token = issue_client_token(current_client)
+    access_token = issue_client_token(current_client, pass_was_remembered(request))
     await db.commit()
 
     return {

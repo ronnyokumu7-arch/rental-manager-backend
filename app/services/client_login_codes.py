@@ -12,7 +12,8 @@ SIGN-IN (/client/login, with or without an agency in the link)
   2. verify_login_code(challenge_id, code, remember_device): proving the code
      gives a short-lived login pass and the agencies whose account matched
      both email and password. Optionally a device token to skip the code next time.
-  3. complete_login(ticket, tenant_id): opens the chosen agency's account.
+  3. complete_login(ticket, tenant_id, device_token): opens the chosen agency's
+     account; a remembered device gets a 30-day portal pass instead of 12 hours.
 
 This is the only way into the client portal (like staff and partners): the
 agency's own link (/client/login?tenant_id=…) opens this same email sign-in
@@ -341,9 +342,13 @@ async def verify_login_code(
     return ticket, agencies, device_token
 
 
-async def complete_login(db: AsyncSession, ticket: str, tenant_id: int) -> Client:
-    """Opens the chosen agency's account with the pass. Returns the client; the
-    caller applies the usual account-state checks and issues the token."""
+async def complete_login(
+    db: AsyncSession, ticket: str, tenant_id: int, device_token: Optional[str] = None,
+) -> tuple[Client, bool]:
+    """Opens the chosen agency's account with the pass. Returns the client and
+    whether this browser is a remembered device (a valid device token for these
+    same accounts and passwords); the caller applies the usual account-state
+    checks and issues the token."""
     await set_system_rls_context(db)
     now = _now()
     row = (await db.execute(
@@ -358,12 +363,14 @@ async def complete_login(db: AsyncSession, ticket: str, tenant_id: int) -> Clien
     if row is None:
         raise sign_in_expired()
 
-    accounts = [c for c in await _accounts_for(db, row.email, row.client_ids or []) if c.tenant_id == tenant_id]
+    all_accounts = await _accounts_for(db, row.email, row.client_ids or [])
+    accounts = [c for c in all_accounts if c.tenant_id == tenant_id]
     if not accounts:
         raise sign_in_expired()
 
     row.ticket_expires_at = now  # one use
-    return accounts[0]
+    device = await _remembered_device(db, device_token, row.email, _account_marker(row.email, all_accounts), now)
+    return accounts[0], device is not None
 
 
 # ── Email change (logged-in client) ─────────────────────────────────────────
