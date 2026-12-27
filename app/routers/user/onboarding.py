@@ -9,7 +9,7 @@ User Onboarding — invite preview, document upload, and invite acceptance.
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, File, Query, Request, UploadFile
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -166,8 +166,8 @@ async def accept_invite(
 
     # ✅ SECURITY FIX: Handle email updates safely
     normalized_email = normalize_email(payload.email)
-    if normalized_email != user.email:
-        existing_user_stmt = select(User).where(User.email == normalized_email)
+    if normalized_email != (user.email or "").lower():
+        existing_user_stmt = select(User).where(func.lower(User.email) == normalized_email)
         existing_user = (await db.execute(existing_user_stmt)).scalars().first()
         if existing_user:
             raise ConflictError(

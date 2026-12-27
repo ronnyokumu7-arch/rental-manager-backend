@@ -22,6 +22,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import relationship
 
 from app.core.phone import standard_phone_fields
+from app.core.standard_text import person_name_fields, standard_email_fields
 from app.db.database import Base, AuditMixin
 
 
@@ -59,6 +60,8 @@ class DriverVerificationStatus(str, enum.Enum):
 class Driver(Base, AuditMixin):
     __tablename__ = "drivers"
     _phones = standard_phone_fields("phone")
+    _emails = standard_email_fields("email")
+    _people = person_name_fields("full_name")
 
     id = Column(Integer, primary_key=True, index=True)
     tenant_id = Column(

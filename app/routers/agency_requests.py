@@ -172,7 +172,7 @@ async def submit_agency_request(
 
     same_email = await db.scalar(
         select(func.count()).select_from(AgencyRequest).where(
-            AgencyRequest.email == payload.email, AgencyRequest.created_at >= day_ago
+            func.lower(AgencyRequest.email) == payload.email.strip().lower(), AgencyRequest.created_at >= day_ago
         )
     )
     same_visitor = await db.scalar(

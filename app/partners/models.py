@@ -31,12 +31,15 @@ from sqlalchemy import (
 from sqlalchemy.orm import relationship
 
 from app.core.phone import standard_phone_fields
+from app.core.standard_text import person_name_fields, standard_email_fields
 from app.db.database import AuditMixin, Base
 
 
 class Partner(Base, AuditMixin):
     __tablename__ = "partners"
     _phones = standard_phone_fields("phone_number", "mpesa_phone")
+    _emails = standard_email_fields("email")
+    _people = person_name_fields("full_name")
 
     id = Column(Integer, primary_key=True)
     # One agency per partner for now. The marketplace (v2/v3) replaces this with

@@ -2,6 +2,7 @@
 from sqlalchemy import CheckConstraint, Column, Integer, Numeric, String
 
 from app.core.phone import standard_phone_fields
+from app.core.standard_text import standard_email_fields
 from app.db.database import Base, AuditMixin
 
 
@@ -14,6 +15,7 @@ class PlatformSettings(Base, AuditMixin):
     """
     __tablename__ = "platform_settings"
     _phones = standard_phone_fields("platform_phone")
+    _emails = standard_email_fields("platform_email")
 
     # Always 1. The CheckConstraint below enforces this.
     id = Column(Integer, primary_key=True)

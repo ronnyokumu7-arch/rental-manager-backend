@@ -16,6 +16,7 @@ repeat spam without storing the address itself.
 from sqlalchemy import CheckConstraint, Column, DateTime, ForeignKey, Index, Integer, String, Text, func
 
 from app.db.database import Base
+from app.core.standard_text import capital_name_fields, person_name_fields, standard_email_fields
 
 NEW = "new"
 APPROVED = "approved"
@@ -28,6 +29,9 @@ FLEET_SIZES = ("1-5", "6-15", "16-40", "41+")
 
 class AgencyRequest(Base):
     __tablename__ = "agency_requests"
+    _emails = standard_email_fields("email")
+    _names = capital_name_fields("agency_name")
+    _people = person_name_fields("contact_name")
 
     id = Column(Integer, primary_key=True)
     agency_name = Column(String(200), nullable=False)

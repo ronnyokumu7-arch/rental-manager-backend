@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query, Request
-from sqlalchemy import select, or_, and_
+from sqlalchemy import func, select, or_, and_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from sqlalchemy.exc import IntegrityError
@@ -92,7 +92,7 @@ async def create_tenant(
     paypal_payer_id = _clean_string(payload.paypal_payer_id)
 
     # Prevent duplicate email registration (Check BOTH tables)
-    existing_tenant_stmt = select(Tenant).where(Tenant.email == payload.email)
+    existing_tenant_stmt = select(Tenant).where(func.lower(Tenant.email) == payload.email.strip().lower())
     existing_tenant = (await db.execute(existing_tenant_stmt)).scalars().first()
     if existing_tenant:
         raise ConflictError(
@@ -100,7 +100,7 @@ async def create_tenant(
             message="A tenant with this primary email already exists.",
         )
 
-    existing_user_stmt = select(User).where(User.email == payload.admin_email)
+    existing_user_stmt = select(User).where(func.lower(User.email) == payload.admin_email.strip().lower())
     existing_user = (await db.execute(existing_user_stmt)).scalars().first()
     if existing_user:
         raise ConflictError(

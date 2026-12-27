@@ -118,7 +118,7 @@ async def request_email_change(
 ):
     now = utcnow()
     await require_current_password(db, response, partner, payload.current_password, now, "change_email")
-    if payload.email == partner.email:
+    if payload.email.lower() == (partner.email or "").lower():
         raise BadRequestError(title="Same Email", message="That's already the email you sign in with.")
 
     token = issue_email_change_token(partner, payload.email, now)

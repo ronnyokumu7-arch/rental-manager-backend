@@ -12,6 +12,7 @@ from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 
 from app.core.phone import standard_phone_fields
+from app.core.standard_text import person_name_fields
 from app.db.database import Base, AuditMixin
 
 
@@ -42,6 +43,7 @@ class EarlyEndReason(str, enum.Enum):
 class Booking(Base, AuditMixin):
     __tablename__ = "bookings"
     _phones = standard_phone_fields("client_driver_phone")
+    _people = person_name_fields("client_driver_name")
 
     id = Column(Integer, primary_key=True, index=True)
     booking_number = Column(String(20), index=True, nullable=False)

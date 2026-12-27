@@ -2,6 +2,7 @@ import enum
 from sqlalchemy import Boolean, CheckConstraint, Column, Date, DateTime, Enum, ForeignKey, Integer, String, Text, UniqueConstraint, Index
 from sqlalchemy.orm import relationship
 from app.core.phone import standard_phone_fields
+from app.core.standard_text import person_name_fields, standard_email_fields
 from app.db.database import Base, AuditMixin
 
 class ClientStatus(str, enum.Enum):
@@ -32,6 +33,8 @@ class ClientVerificationStatus(str, enum.Enum):
 class Client(Base, AuditMixin):
     __tablename__ = "clients"
     _phones = standard_phone_fields("phone", "driver_phone", "next_of_kin_phone")
+    _emails = standard_email_fields("email")
+    _people = person_name_fields("first_name", "last_name", "full_name", "driver_full_name", "next_of_kin_name")
     
     id = Column(Integer, primary_key=True, index=True)
     tenant_id = Column(Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)

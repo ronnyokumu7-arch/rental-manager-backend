@@ -6,6 +6,7 @@ from sqlalchemy import Boolean, Column, DateTime, Enum, ForeignKey, Integer, Str
 from sqlalchemy.orm import relationship
 
 from app.core.phone import standard_phone_fields
+from app.core.standard_text import capital_name_fields, person_name_fields, standard_email_fields
 from app.db.database import Base, AuditMixin
 
 if TYPE_CHECKING:
@@ -37,6 +38,9 @@ class PaymentMethodType(str, enum.Enum):
 class Tenant(Base, AuditMixin):
     __tablename__ = "tenants"
     _phones = standard_phone_fields("phone_number", "admin_phone")
+    _emails = standard_email_fields("email", "admin_email")
+    _names = capital_name_fields("name")
+    _people = person_name_fields("admin_name")
 
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String(150), nullable=False, index=True)

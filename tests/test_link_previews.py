@@ -83,13 +83,13 @@ async def _preview(db, kind, token):
 
 async def test_each_link_gets_its_agency_and_number(db):
     out = await _preview(db, "invoice", "invoice-ok")
-    assert (out.kind, out.agency_name, out.number) == ("invoice", "Royride Car Hire", "INV-0042")
+    assert (out.kind, out.agency_name, out.number) == ("invoice", "ROYRIDE CAR HIRE", "INV-0042")  # names are saved in capitals
 
     out = await _preview(db, "contract", "contract-ok")
-    assert (out.kind, out.agency_name, out.number) == ("contract", "Royride Car Hire", "CTR-0007")
+    assert (out.kind, out.agency_name, out.number) == ("contract", "ROYRIDE CAR HIRE", "CTR-0007")
 
     out = await _preview(db, "quotation", "quote-ok")
-    assert (out.kind, out.agency_name, out.number) == ("quotation", "Royride Car Hire", "Q-0003")
+    assert (out.kind, out.agency_name, out.number) == ("quotation", "ROYRIDE CAR HIRE", "Q-0003")
 
 
 async def test_a_quotation_sent_as_an_invoice_link_says_quotation(db):

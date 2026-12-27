@@ -3,7 +3,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from fastapi import APIRouter, Depends, Request
-from sqlalchemy import or_, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from app.core.config import get_settings
@@ -78,7 +78,7 @@ async def create_quotation(request: Request, payload: QuotationCreate, db: Async
     vehicle = (await db.execute(select(Vehicle).where(Vehicle.id == payload.vehicle_id, Vehicle.tenant_id == current_user.tenant_id))).scalars().first()
     contact_conditions = [Client.phone.in_(phone_variants(payload.client_phone) or [payload.client_phone])]
     if payload.client_email:
-        contact_conditions.append(Client.email == payload.client_email)
+        contact_conditions.append(func.lower(Client.email) == payload.client_email.strip().lower())
     matched_clients = (await db.execute(select(Client).where(
         Client.tenant_id == current_user.tenant_id,
         Client.is_archived.is_(False),

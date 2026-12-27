@@ -223,7 +223,7 @@ async def change_partner_email(
 ):
     partner = await get_partner(db, user.tenant_id, partner_id, for_update=True)
     old_email = partner.email
-    if payload.email == old_email:
+    if payload.email.lower() == (old_email or "").lower():
         raise BadRequestError(title="Same Email", message="That's already this partner's email.")
 
     now = utcnow()

@@ -3,6 +3,7 @@ import enum
 from sqlalchemy import Column, DateTime, Enum, ForeignKey, Integer, JSON, Numeric, String, Text, Index, UniqueConstraint
 from sqlalchemy.orm import relationship
 from app.core.phone import standard_phone_fields
+from app.core.standard_text import person_name_fields, standard_email_fields
 from app.db.database import Base, AuditMixin
 
 
@@ -18,6 +19,8 @@ class QuotationStatus(str, enum.Enum):
 class Quotation(Base, AuditMixin):
     __tablename__ = "quotations"
     _phones = standard_phone_fields("client_phone")
+    _emails = standard_email_fields("client_email")
+    _people = person_name_fields("client_name")
 
     id = Column(Integer, primary_key=True, index=True)
     tenant_id = Column(Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True)

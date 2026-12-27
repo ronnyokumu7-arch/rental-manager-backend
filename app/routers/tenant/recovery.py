@@ -9,7 +9,7 @@ Tenant Admin Recovery — masked options, reset link nudges, and admin email cha
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, Request
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import (
@@ -212,7 +212,7 @@ async def change_admin_email(
         # TODO: Verify OTP against stored value before proceeding
 
     # Check new email uniqueness
-    user_stmt = select(User).where(User.email == payload.new_email.strip())
+    user_stmt = select(User).where(func.lower(User.email) == payload.new_email.strip().lower())
     existing_user = (await db.execute(user_stmt)).scalars().first()
     
     if existing_user:

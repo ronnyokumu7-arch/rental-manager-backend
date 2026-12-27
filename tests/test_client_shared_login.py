@@ -191,7 +191,7 @@ async def test_same_email_and_password_at_two_agencies_lists_both(db):
     await _client(db, client_id=20, tenant_id=2)
 
     result = await _code_login(db)
-    assert [(a.tenant_id, a.name) for a in result.agencies] == [(2, "Alpha Rentals"), (1, "Beta Cars")]
+    assert [(a.tenant_id, a.name) for a in result.agencies] == [(2, "ALPHA RENTALS"), (1, "BETA CARS")]  # names are saved in capitals
 
 
 async def test_a_different_password_at_another_agency_keeps_it_hidden(db):
@@ -557,7 +557,7 @@ async def test_forgot_password_same_reply_and_only_real_accounts_get_mail(db):
     assert none_sent == []
     assert len(sent) == 1
     to, _name, agency, link = sent[0]
-    assert to == "amina@example.com" and agency.name == "Alpha Rentals"
+    assert to == "amina@example.com" and agency.name == "ALPHA RENTALS"
     assert agency.email == "agency1@example.com"  # the footer can say how to reach them
     assert "/client/reset-password?email=amina@example.com&token=" in link
 
@@ -620,7 +620,7 @@ async def test_agency_brand_shows_name_only(db):
 
     await _tenant(db, 1, "Alpha Rentals")
     brand = await client_auth.agency_login_brand.__wrapped__(request=_request(), tenant_id=1, db=db)
-    assert brand.model_dump() == {"name": "Alpha Rentals", "logo_url": None}
+    assert brand.model_dump() == {"name": "ALPHA RENTALS", "logo_url": None}
 
 
 # ── Email change (logged-in client) ─────────────────────────────────────────

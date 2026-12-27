@@ -12,7 +12,7 @@ from datetime import datetime, timezone, timedelta
 from typing import List
 
 from fastapi import APIRouter, Depends, Query, Request, File, UploadFile
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -270,7 +270,7 @@ async def update_user(
     
     if "email" in safe_update_data:
         new_email = normalize_email(safe_update_data["email"])
-        existing_user_stmt = select(User).where(User.email == new_email, User.id != user_id)
+        existing_user_stmt = select(User).where(func.lower(User.email) == new_email, User.id != user_id)
         existing_user = (await db.execute(existing_user_stmt)).scalars().first()
         if existing_user:
             raise ConflictError(
