@@ -2,7 +2,8 @@
 Notification Triggers — Domain-specific helpers to fire notifications 
 from business logic services without bloating them.
 """
-from datetime import datetime, timezone
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,9 +18,14 @@ def _num(amount) -> str:
     return f"{value:,.0f}" if value.is_integer() else f"{value:,.2f}"
 
 
+# Times written into notification text are shown as they are, so they use the
+# agencies' local time (all in Kenya for now; a per-agency setting comes later).
+LOCAL_TZ = ZoneInfo("Africa/Nairobi")
+
+
 def _fmt_recorded_at() -> tuple[str, str]:
-    """Returns (date_str, time_str) for 'recorded on {date} at {time}' copy."""
-    now = datetime.now(timezone.utc)
+    """Returns (date_str, time_str) for 'recorded on {date} at {time}' copy, in local time."""
+    now = datetime.now(LOCAL_TZ)
     return now.strftime("%d/%m/%y"), now.strftime("%H:%M")
 
 

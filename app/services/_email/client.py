@@ -24,10 +24,11 @@ def _from_address() -> str:
     return settings.from_email if brand.is_platform else (brand.from_email or settings.from_email)
 
 
-async def _send(to: str | List[str], subject: str, html: str) -> bool:
+async def _send(to: str | List[str], subject: str, html: str, reply_to: str | None = None) -> bool:
     """
     Sends an email using Resend.
     Uses asyncio.to_thread to prevent blocking the FastAPI event loop.
+    reply_to: where "Reply" goes, when it isn't the sender (e.g. a website visitor).
     """
     try:
         await asyncio.to_thread(
@@ -37,6 +38,7 @@ async def _send(to: str | List[str], subject: str, html: str) -> bool:
                 "to": to if isinstance(to, list) else [to],
                 "subject": subject,
                 "html": html,
+                **({"reply_to": reply_to} if reply_to else {}),
             }
         )
         return True

@@ -5,6 +5,7 @@
 Everything the visitor typed is escaped: the form is public, so its text is
 never trusted as HTML.
 """
+import re
 from html import escape
 
 from app.core.brand import platform_email
@@ -36,8 +37,11 @@ async def send_contact_message_to_admins(
         {_row("Phone", phone)}
     </table>
     <p style="white-space: pre-line;">{escape(message)}</p>
-    <p>Reply to them directly by email, phone or WhatsApp. This message isn't saved anywhere else.</p>
+    <p>{"Press Reply to answer them by email. " if email else ""}This message isn't saved anywhere else.</p>
     """
+    # Phone is already checked and saved as +254…; wa.me wants the digits only.
+    digits = re.sub(r"\D", "", phone or "")
+    whatsapp = f"https://wa.me/{digits}" if digits else ""
     return await _send(
         to,
         f"Website question from {name}",
@@ -45,5 +49,8 @@ async def send_contact_message_to_admins(
             title="New question from the website",
             body=body,
             preview_text=f"{escape(name)} sent a question from the website.",
+            cta_text="Chat on WhatsApp" if whatsapp else "",
+            cta_url=whatsapp,
         ),
+        reply_to=email or None,
     )

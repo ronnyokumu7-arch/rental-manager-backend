@@ -105,7 +105,7 @@ async def test_visitor_text_is_escaped_in_the_email(monkeypatch):
 
     sent = []
 
-    async def fake_send(to, subject, html):
+    async def fake_send(to, subject, html, reply_to=None):
         sent.append(html)
         return True
 
@@ -116,3 +116,34 @@ async def test_visitor_text_is_escaped_in_the_email(monkeypatch):
     )
     assert "<img src=x" not in sent[0] and "<script>x" not in sent[0]
     assert "&lt;img src=x" in sent[0]
+
+
+@pytest.mark.asyncio
+async def test_reply_goes_to_the_visitor_and_whatsapp_opens_their_number(monkeypatch):
+    from app.services._email import contact_messages as mails
+
+    sent = []
+
+    async def fake_send(to, subject, html, reply_to=None):
+        sent.append((html, reply_to))
+        return True
+
+    monkeypatch.setattr(mails, "_send", fake_send)
+
+    await mails.send_contact_message_to_admins(
+        ["admin@example.test"], name="Jane", email="jane@example.test", phone="+254712345678", message="Hello there"
+    )
+    html, reply_to = sent[-1]
+    assert reply_to == "jane@example.test"
+    assert "https://wa.me/254712345678" in html and "Chat on WhatsApp" in html
+    assert "Press Reply" in html
+
+    # No email: nothing to reply to. No phone: no WhatsApp button.
+    await mails.send_contact_message_to_admins(
+        ["admin@example.test"], name="Sam", email=None, phone="+254700000000", message="Call me please"
+    )
+    assert sent[-1][1] is None and "Press Reply" not in sent[-1][0]
+    await mails.send_contact_message_to_admins(
+        ["admin@example.test"], name="Ann", email="ann@example.test", phone=None, message="Email me please"
+    )
+    assert "wa.me" not in sent[-1][0]
