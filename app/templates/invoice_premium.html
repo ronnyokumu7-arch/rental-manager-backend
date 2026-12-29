@@ -1,349 +1,137 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <title>Invoice - {{ invoice.invoice_number }}</title>
-    <style>
-        /* ═══════════════════════════════════════════════════════════
-           PREMIUM INVOICE - DETAILED BREAKDOWN
-           ═══════════════════════════════════════════════════════════ */
-        @page { 
-            size: A4; 
-            margin: 0; 
-            @bottom-center { 
-                content: "Page " counter(page) " of " counter(pages); 
-                font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; 
-                font-size: 8pt; 
-                color: #A8A39E; 
-                margin-top: 8mm; 
-            } 
-        }
-        
-        * { margin: 0; padding: 0; box-sizing: border-box; }
-        
-        body { 
-            font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; 
-            font-size: 9.5pt; 
-            line-height: 1.5; 
-            color: #1C1917; 
-            background: #FFFFFF; 
-            -webkit-print-color-adjust: exact; 
-            print-color-adjust: exact; 
-        }
+{% extends "document_base.html" %}
+{#- Invoice, which becomes a receipt once fully paid (app/services/invoice_pdf.py). -#}
+{% block body %}
+<div class="title-row">
+  <div>
+    <div class="kicker">{% if is_receipt %}Payment received{% elif state == 'quotation' %}Price offer{% else %}Bill for car hire{% endif %}</div>
+    <h1>{{ title }}</h1>
+    <div class="docno mono">No. {{ number }}</div>
+  </div>
+  <dl class="meta">
+    <div><dt>Issued</dt><dd class="num">{{ issued }}</dd></div>
+    {% if is_receipt %}
+    <div><dt>Paid on</dt><dd class="num">{{ paid_on }}</dd></div>
+    {% else %}
+    <div><dt>{{ 'Valid to' if state == 'quotation' else 'Due' }}</dt><dd class="num">{{ due }}</dd></div>
+    {% endif %}
+    <div><dt>Status</dt><dd class="state-{{ state }}">{{ state_text }}</dd></div>
+    <div><dt>Booking</dt><dd class="mono">{{ trip.booking_number if trip and trip.booking_number else '—' }}</dd></div>
+  </dl>
+</div>
 
-        .page-wrapper {
-            padding: 15mm 18mm;
-            width: 100%;
-            min-height: 297mm;
-            display: flex;
-            flex-direction: column;
-        }
+<div class="micro">{% for _ in range(9) %}{{ microtext }}{% endfor %}</div>
 
-        /* ── HEADER ───────────────────────────────────────────────── */
-        .header { 
-            display: flex; 
-            justify-content: space-between; 
-            align-items: center; 
-            margin-bottom: 20pt;
-        }
-        
-        .header-left { display: flex; flex-direction: column; gap: 4pt; }
-
-        .invoice-title { 
-            font-size: 28pt; font-weight: 900; color: #1C1917; 
-            letter-spacing: -0.04em; margin-bottom: 2pt; 
-        }
-        
-        .meta-row { display: flex; gap: 20pt; font-size: 8.5pt; color: #57534E; }
-        .meta-label { font-weight: 700; color: #1C1917; }
-        .text-brand { color: #7C3AED; font-weight: 700; }
-
-        .header-right { display: flex; justify-content: flex-end; align-items: center; width: 120pt; }
-
-        .logo-box { max-width: 120pt; max-height: 45pt; display: flex; align-items: center; justify-content: flex-end; }
-        .logo-box img { max-width: 100%; max-height: 100%; object-fit: contain; }
-        .logo-fallback { font-weight: 900; font-size: 16pt; color: #1C1917; letter-spacing: -0.03em; text-align: right; }
-        .logo-fallback span { color: #7C3AED; } 
-
-        .divider { border-top: 1pt solid #E8E4DE; margin-bottom: 20pt; }
-
-        /* ── ADDRESS BLOCKS ───────────────────────────────────────── */
-        .address-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 20pt; margin-bottom: 24pt; }
-        .address-box { display: flex; flex-direction: column; }
-        
-        .address-label { 
-            display: inline-block; background: #1C1917; color: #FFFFFF; 
-            font-size: 7.5pt; font-weight: 700; text-transform: uppercase;
-            letter-spacing: 0.05em; padding: 3pt 6pt; border-radius: 2pt;
-            margin-bottom: 6pt; width: max-content;
-        }
-        
-        .address-name { font-size: 11pt; font-weight: 800; color: #1C1917; margin-bottom: 2pt; }
-        .address-detail { font-size: 8.5pt; color: #57534E; margin-bottom: 1pt; }
-
-        /* ── TABLES ───────────────────────────────────────────────── */
-        .currency-note { font-size: 8pt; color: #57534E; font-weight: 700; margin-bottom: 6pt; }
-
-        .data-table { width: 100%; border-collapse: collapse; margin-bottom: 20pt; text-align: left; }
-        
-        .data-table th { 
-            background: #FDFCFA; color: #1C1917; font-size: 8pt; font-weight: 700; 
-            text-transform: uppercase; letter-spacing: 0.03em; padding: 8pt 10pt; 
-            border-top: 1pt solid #E8E4DE; border-bottom: 1pt solid #E8E4DE;
-        }
-        
-        .data-table th:first-child, .data-table td:first-child { padding-left: 0; }
-        
-        .data-table td { 
-            padding: 10pt; border-bottom: 1pt solid #E8E4DE; 
-            color: #292524; font-size: 9pt; vertical-align: top;
-        }
-        
-        .text-right { text-align: right; }
-        .font-bold { font-weight: 700; color: #1C1917; }
-
-        /* Sub-item styling for breakdowns */
-        .sub-item {
-            display: flex;
-            justify-content: space-between;
-            font-size: 8.5pt;
-            color: #57534E;
-            margin-top: 2pt;
-        }
-
-        /* ── BOTTOM SPLIT ─────────────────────────────────────────── */
-        .bottom-split { 
-            display: grid; grid-template-columns: 1fr 1fr; gap: 20pt; 
-            margin-top: 0; break-inside: avoid; align-items: start; 
-        }
-        
-        .payment-info { display: flex; flex-direction: column; gap: 12pt; }
-        .info-block-title { font-size: 9pt; font-weight: 700; color: #1C1917; margin-bottom: 2pt; }
-        .info-block-text { font-size: 8.5pt; color: #57534E; }
-
-        .totals-table { width: 100%; border-collapse: collapse; }
-        .totals-table td { padding: 6pt 10pt; font-size: 9pt; color: #57534E; }
-        
-        /* Fee Rows */
-        .fee-row td { font-size: 8.5pt; padding: 2pt 10pt; }
-
-        /* Subtotal Row */
-        .subtotal-row td {
-            background: #FDFCFA; color: #1C1917; padding-top: 6pt; padding-bottom: 6pt;
-            border-top: 1pt solid #E8E4DE;
-        }
-        .subtotal-row td:first-child { border-top-left-radius: 4pt; }
-        .subtotal-row td:last-child { border-top-right-radius: 4pt; }
-
-        /* VAT Row */
-        .vat-row td { color: #1C1917; padding-top: 4pt; padding-bottom: 4pt; }
-
-        /* Clean Total Row */
-        .total-row td {
-            border-top: 1pt solid #E8E4DE; padding-top: 10pt; padding-bottom: 4pt;
-        }
-        .total-row .grand-total-label { font-size: 11pt; font-weight: 900; color: #1C1917; }
-        .total-row .grand-total-value { font-size: 14pt; font-weight: 900; color: #1C1917; text-align: right; }
-
-        /* ── FOOTER ───────────────────────────────────────────────── */
-        .footer { 
-            margin-top: auto; padding-top: 15pt; text-align: center;
-            font-size: 7.5pt; color: #A8A39E; text-transform: uppercase;
-            letter-spacing: 0.05em; border-top: 1pt solid #E8E4DE;
-        }
-    </style>
-</head>
-<body>
-    <div class="page-wrapper">
-        
-        <!-- HEADER -->
-        <header class="header">
-            <div class="header-left">
-                <h1 class="invoice-title">Invoice</h1>
-                <div class="meta-row">
-                    <div><span class="meta-label">Invoice No:</span> <span class="text-brand">{{ invoice.invoice_number }}</span></div>
-                    <div><span class="meta-label">Due Date:</span> {{ invoice.due_date.strftime('%Y-%m-%d') if invoice.due_date else '—' }}</div>
-                </div>
-            </div>
-            
-            <div class="header-right">
-                <div class="logo-box">
-                    {% if tenant_profile and tenant_profile.logo_url %}
-                        <img src="{{ tenant_profile.logo_url }}" alt="Logo" />
-                    {% else %}
-                        <img src="{{ platform_wordmark }}" alt="Rental Garage" />
-                    {% endif %}
-                </div>
-            </div>
-        </header>
-
-        <div class="divider"></div>
-
-        <!-- ADDRESSES -->
-        <div class="address-grid">
-            <div class="address-box">
-                <span class="address-label">Sale From</span>
-                <div class="address-name">{{ tenant.name if tenant else 'Rental Agency' }}</div>
-                {% if tenant_profile and tenant_profile.tax_pin %}<div class="address-detail">PIN: {{ tenant_profile.tax_pin }}</div>{% endif %}
-                {% if tenant_profile and tenant_profile.email %}<div class="address-detail">{{ tenant_profile.email }}</div>{% endif %}
-                {% if tenant_profile and tenant_profile.phone %}<div class="address-detail">{{ tenant_profile.phone }}</div>{% endif %}
-                {% if tenant_profile and tenant_profile.address %}<div class="address-detail">{{ tenant_profile.address }}</div>{% endif %}
-            </div>
-
-            <div class="address-box">
-                <span class="address-label">Sale To</span>
-                <div class="address-name">{{ client.full_name if client else 'Client Name' }}</div>
-                {% if client and client.tax_pin %}<div class="address-detail">PIN: {{ client.tax_pin }}</div>{% endif %}
-                {% if client and client.email %}<div class="address-detail">{{ client.email }}</div>{% endif %}
-                {% if client and client.phone %}<div class="address-detail">{{ client.phone }}</div>{% endif %}
-            </div>
-
-            <div class="address-box">
-                <span class="address-label">Invoice Ref</span>
-                <div class="address-name">{{ invoice.invoice_number }}</div>
-                {% if booking and booking.booking_number %}<div class="address-detail">Booking Ref: {{ booking.booking_number }}</div>{% endif %}
-                <div class="address-detail">Status: {{ invoice.status.value | title if invoice.status else '—' }}</div>
-            </div>
-        </div>
-
-        <!-- MAIN ITEMS TABLE -->
-        <div class="currency-note">Amounts are in {{ invoice.currency_code or 'KES' }}</div>
-        
-        <table class="data-table">
-            <thead>
-                <tr>
-                    <th style="width: 45%;">Rental Details</th>
-                    <th class="text-right">Duration</th>
-                    <th class="text-right">Daily Rate</th>
-                    <th class="text-right">Tax</th>
-                    <th class="text-right">Total</th>
-                </tr>
-            </thead>
-            <tbody>
-                <tr>
-                    <td>
-                        <span class="font-bold">
-                            {% if is_extension_invoice %}
-                            Additional Rental Extension
-                            {% else %}
-                            {{ vehicle.make if vehicle else 'Vehicle' }} {{ vehicle.model if vehicle else '' }}
-                            {% if vehicle and vehicle.plate_number %}({{ vehicle.plate_number }}){% endif %}
-                            {% endif %}
-                        </span><br>
-                        {% if not is_extension_invoice %}
-                        <span style="font-size: 8pt; color: #57534E;">
-                            From {{ tenant_profile.address if tenant_profile else 'Nairobi' }}<br>
-                            to {{ booking.destination if booking else 'Destination' }} & Back
-                        </span>
-                        
-                        <!-- ✅ DYNAMIC ADDITIONAL DETAILS (Fallback to nothing) -->
-                        {% if booking and booking.delivery_fee and booking.delivery_fee > 0 %}
-                        <div class="sub-item"><span>+ Delivery Fee</span></div>
-                        {% endif %}
-                        
-                        {% if booking and booking.toll_fees and booking.toll_fees > 0 %}
-                        <div class="sub-item"><span>+ Toll Fees</span></div>
-                        {% endif %}
-                        
-                        {% if booking and booking.parking_fees and booking.parking_fees > 0 %}
-                        <div class="sub-item"><span>+ Parking Fees</span></div>
-                        {% endif %}
-                        {% endif %}
-                    </td>
-                    <td class="text-right">{{ '—' if is_extension_invoice else rental_days ~ ' Days' }}</td>
-                    <td class="text-right">{{ '—' if is_extension_invoice else '%.2f'|format(daily_rate) }}</td>
-                    <td class="text-right">0.00</td>
-                    <td class="text-right font-bold">{{ '%.2f'|format(rental_subtotal) }}</td>
-                </tr>
-            </tbody>
-        </table>
-
-        <!-- BOTTOM SPLIT -->
-        <div class="bottom-split">
-            <!-- Left Side: Payment Details -->
-            <div class="payment-info">
-                <div>
-                    <div class="info-block-title">Payment Method:</div>
-                    <div class="info-block-text">M-Pesa / Bank Transfer</div>
-                </div>
-                <div>
-                    <div class="info-block-title">Terms & Conditions:</div>
-                    <div class="info-block-text">Payment due by {{ invoice.due_date.strftime('%d %b %Y') if invoice.due_date else 'the due date' }}.</div>
-                </div>
-                {% if invoice.notes %}
-                <div>
-                    <div class="info-block-title">Note:</div>
-                    <div class="info-block-text">{{ invoice.notes }}</div>
-                </div>
-                {% endif %}
-            </div>
-
-            <!-- Right Side: Clean Totals Table -->
-            <div>
-                <table class="totals-table">
-                    <tbody>
-                        <!-- ✅ DYNAMIC FEE ROWS (Fallback to nothing) -->
-                        {% if not is_extension_invoice and booking and booking.delivery_fee and booking.delivery_fee > 0 %}
-                        <tr class="fee-row">
-                            <td>Delivery Fee</td>
-                            <td class="text-right">{{ '%.2f'|format(booking.delivery_fee) }}</td>
-                        </tr>
-                        {% endif %}
-
-                        {% if not is_extension_invoice and booking and booking.toll_fees and booking.toll_fees > 0 %}
-                        <tr class="fee-row">
-                            <td>Toll Fees</td>
-                            <td class="text-right">{{ '%.2f'|format(booking.toll_fees) }}</td>
-                        </tr>
-                        {% endif %}
-
-                        {% if not is_extension_invoice and booking and booking.parking_fees and booking.parking_fees > 0 %}
-                        <tr class="fee-row">
-                            <td>Parking Fees</td>
-                            <td class="text-right">{{ '%.2f'|format(booking.parking_fees) }}</td>
-                        </tr>
-                        {% endif %}
-
-                        <!-- Subtotal -->
-                        <tr class="subtotal-row">
-                            <td>Subtotal</td>
-                            <td class="text-right">{{ '%.2f'|format(gross_total) }}</td>
-                        </tr>
-
-                        {% if has_discount %}
-                        <tr class="fee-row">
-                            <td>
-                                Discount ({{ discount_percent_display }}%)
-                                {% if invoice.discount_reason %}
-                                <div class="sub-item">{{ invoice.discount_reason }}</div>
-                                {% endif %}
-                            </td>
-                            <td class="text-right">- {{ '%.2f'|format(discount_amount_display) }}</td>
-                        </tr>
-                        {% endif %}
-                        
-                        <!-- VAT -->
-                        <tr class="vat-row">
-                            <td>Total VAT</td>
-                            <td class="text-right">0.00</td>
-                        </tr>
-                        
-                        <!-- Grand Total -->
-                        <tr class="total-row">
-                            <td class="grand-total-label">Total Due</td>
-                            <td class="grand-total-value">{{ invoice.currency_code }} {{ '%.2f'|format(invoice.amount_due) }}</td>
-                        </tr>
-                    </tbody>
-                </table>
-            </div>
-        </div>
-
-        <!-- FOOTER -->
-        <footer class="footer">
-            <div>THIS IS A COMPUTER-GENERATED INVOICE. NO SIGNATURE IS REQUIRED.</div>
-            <div style="margin-top: 4pt;">GENERATED SECURELY BY RENTAL GARAGE</div>
-        </footer>
-
+<section class="parties">
+  <div>
+    <div class="label">From</div>
+    <div class="party-name">{{ agency.name }}</div>
+    {% if agency.pin %}<div class="party-line">PIN {{ agency.pin }}</div>{% endif %}
+    {% if agency.phone %}<div class="party-line">{{ agency.phone }}</div>{% endif %}
+    {% if agency.email %}<div class="party-line">{{ agency.email }}</div>{% endif %}
+    {% if agency.address %}<div class="party-line">{{ agency.address }}</div>{% endif %}
+  </div>
+  <div>
+    <div class="label">{{ 'Received from' if is_receipt else 'Billed to' }}</div>
+    <div class="party-name">{{ client.name }}</div>
+    {% if client.pin %}<div class="party-line">PIN {{ client.pin }}</div>{% endif %}
+    {% if client.phone %}<div class="party-line">{{ client.phone }}</div>{% endif %}
+    {% if client.email %}<div class="party-line">{{ client.email }}</div>{% endif %}
+  </div>
+  {% if trip %}
+  <div class="trip">
+    <div class="label">Trip</div>
+    <div class="party-name">{{ trip.car }}{% if trip.plate %}<span class="plate">{{ trip.plate }}</span>{% endif %}</div>
+    <div class="trip-grid">
+      <span class="k">Service</span><span class="v">{{ trip.service }}</span>
+      <span class="k">Pickup</span><span class="v num">{{ trip.start }}</span>
+      <span class="k">Return</span><span class="v num">{{ trip.end }}</span>
+      {% if trip.pickup %}<span class="k">From</span><span class="v">{{ trip.pickup }}</span>{% endif %}
+      {% if trip.destination %}<span class="k">To</span><span class="v">{{ trip.destination }}</span>{% endif %}
     </div>
-</body>
-</html>
+  </div>
+  {% else %}<div></div>{% endif %}
+</section>
+
+<table class="lines">
+  <thead><tr><th style="width: 46%">Description</th><th>Details</th><th class="r">Amount ({{ currency }})</th></tr></thead>
+  <tbody>
+    {% for ln in lines %}
+    <tr>
+      <td class="item">{{ ln.label }}</td>
+      <td class="detail">{{ ln.detail or '' }}</td>
+      <td class="r num">{{ ln.amount }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+
+<section class="bottom">
+  <div>
+    {% if payments %}
+    <div class="block">
+      <div class="label">Payments received</div>
+      <table class="paid">
+        {% for p in payments %}
+        <tr>
+          <td class="num">{{ p.date }}</td>
+          <td>{{ p.method }}{% if p.reference %} · <span class="ref">{{ p.reference }}</span>{% endif %}</td>
+          <td class="r num">{{ p.amount }}</td>
+        </tr>
+        {% endfor %}
+      </table>
+    </div>
+    {% endif %}
+
+    {% if pay_options %}
+    <div class="block">
+      <div class="label">How to pay</div>
+      <div class="pay-grid">
+        {% for o in pay_options %}
+        <div class="pay">
+          <div class="pl">{{ o.label }}</div>
+          <div class="pv">{{ o.value }}</div>
+          {% if o.detail %}<div class="pd">{{ o.detail }}</div>{% endif %}
+        </div>
+        {% endfor %}
+      </div>
+      <div class="pd muted" style="margin-top: 2mm; font-size: 7.2pt;">Please pay by {{ due }} and quote <span class="mono">{{ number }}</span>.</div>
+    </div>
+    {% endif %}
+
+
+    {% if is_receipt %}
+    <div class="block">
+      <div class="label">Thank you</div>
+      <div class="note">This {{ 'booking is' if trip else 'invoice is' }} paid in full. Keep this receipt for your records.</div>
+    </div>
+    {% endif %}
+  </div>
+
+  <div class="totals">
+    <div class="mark">{{ art_mark | safe }}</div>
+    <table class="sum">
+      <tr><td>Subtotal</td><td class="r num">{{ subtotal }}</td></tr>
+      {% if discount %}
+      <tr><td>{{ discount_label }}{% if discount_reason %}<span class="why">{{ discount_reason }}</span>{% endif %}</td><td class="r num">− {{ discount }}</td></tr>
+      {% endif %}
+      <tr><td>VAT</td><td class="r num">0.00</td></tr>
+      <tr class="total"><td>Total</td><td class="r num">{{ currency }} {{ total }}</td></tr>
+      {% if has_paid and not is_receipt %}
+      <tr><td>Paid so far</td><td class="r num">− {{ paid }}</td></tr>
+      {% endif %}
+    </table>
+    {% if state == 'void' %}
+    {% elif is_receipt %}
+    <div class="due settled"><span class="dl">Paid in full</span><span class="dv num"><small>{{ currency }}</small>{{ paid }}</span></div>
+    {% elif state != 'quotation' %}
+    <div class="due {{ 'overdue' if state == 'overdue' else '' }}"><span class="dl">{{ 'Overdue' if state == 'overdue' else 'Balance due' }}</span><span class="dv num"><small>{{ currency }}</small>{{ balance }}</span></div>
+    {% endif %}
+    {% if note %}
+    <div class="block" style="margin-top: 5.5mm">
+      <div class="label">Note</div>
+      <div class="note">{{ note }}</div>
+    </div>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

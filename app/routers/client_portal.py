@@ -28,6 +28,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.standard_text import tax_pin
 from app.core.brand import app_url
 from app.core.config import get_settings
 from app.core.errors import BadRequestError, ConflictError, NotFoundError
@@ -102,6 +103,7 @@ class PortalClientOut(BaseModel):
     status: Optional[ClientStatus] = None
     verification_status: Optional[ClientVerificationStatus] = None
 
+    tax_pin: Optional[str] = None
     residential_address: Optional[str] = None
     work_address: Optional[str] = None
     next_of_kin_name: Optional[str] = None
@@ -128,6 +130,8 @@ class PortalProfileUpdate(BaseModel):
     work_address: Optional[str] = Field(default=None, max_length=500)
     next_of_kin_name: Optional[str] = Field(default=None, max_length=255)
     next_of_kin_phone: Optional[str] = Field(default=None, max_length=50)
+    # Their own KRA PIN (or foreign tax ID), for invoices and receipts.
+    tax_pin: Optional[str] = Field(default=None, max_length=20)
 
     @field_validator("*", mode="before")
     @classmethod
@@ -136,6 +140,11 @@ class PortalProfileUpdate(BaseModel):
             v = v.strip()
             return v or None
         return v
+
+    @field_validator("tax_pin", mode="before")
+    @classmethod
+    def _clean_tax_pin(cls, v):
+        return tax_pin(v) if isinstance(v, str) else v
 
     @field_validator("next_of_kin_phone")
     @classmethod

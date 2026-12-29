@@ -4,6 +4,7 @@
 - People's names: each name starts capital:  "john  DOE" -> "John Doe", "mary-jane o'neil" -> "Mary-Jane O'Neil"
 - Email addresses are saved in small letters: " Amina@Gmail.COM "  -> "amina@gmail.com"
 - Websites are saved as www.website.com:      "HTTPS://Savanna.co.ke/" -> "www.savanna.co.ke"
+- Tax PINs (KRA PIN or a foreign tax ID): no spaces, capitals: " a 009 158579k" -> "A009158579K"
 
 Model hooks (like app.core.phone.standard_phone_fields) apply these on every save:
 
@@ -45,6 +46,13 @@ def standard_email(value: Optional[str]) -> Optional[str]:
     if value is None:
         return None
     return value.strip().lower()
+
+
+def tax_pin(value: Optional[str]) -> Optional[str]:
+    """Tax PINs: no spaces, capitals. Empty means no PIN."""
+    if value is None:
+        return None
+    return "".join(value.split()).upper() or None
 
 
 def _is_bare_domain(host: str) -> bool:
@@ -115,3 +123,13 @@ def standard_website_fields(*names: str):
         return standard_website(value)
 
     return _standard_website
+
+
+def tax_pin_fields(*names: str):
+    """Model hook: these columns are saved as A009158579K (see tax_pin)."""
+
+    @validates(*names)
+    def _tax_pin(self, key, value):
+        return tax_pin(value)
+
+    return _tax_pin

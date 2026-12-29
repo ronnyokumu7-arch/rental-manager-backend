@@ -59,7 +59,7 @@ from app.services.cache import (
     invalidate_invoice_cache, invalidate_payment_cache,
     invalidate_booking_cache, invalidate_contract_cache,
 )
-from app.services.invoice_pdf import generate_invoice_pdf
+from app.services.invoice_pdf import generate_invoice_pdf, invoice_file_name
 from app.services.pricing_selfdrive import quote_selfdrive
 from app.services.notification_triggers import NotificationTriggers
 
@@ -696,5 +696,5 @@ async def download_invoice_pdf_public(request: Request, token: str, db: AsyncSes
 
     return Response(
         content=pdf_bytes, media_type="application/pdf",
-        headers={"Content-Disposition": f"attachment; filename=Invoice_{invoice.invoice_number}.pdf"},
+        headers={"Content-Disposition": f"attachment; filename={invoice_file_name(invoice)}"},
     )

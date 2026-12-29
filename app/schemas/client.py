@@ -4,6 +4,7 @@ from typing import Optional, Literal
 from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator, computed_field
 from app.models.clients import ClientStatus, IdType, ClientVerificationStatus
 from app.core.phone import check_phone, require_phone
+from app.core.standard_text import tax_pin
 
 # ✅ DRIVING ARRANGEMENT: who drives the rental vehicle.
 DrivingArrangement = Literal["pending", "self_drive", "own_driver", "chauffeur"]
@@ -71,6 +72,8 @@ class ClientBase(BaseModel):
     dl_expiry: Optional[date] = Field(default=None, description="Must be a future date")
     dl_issued_date: Optional[date] = Field(default=None, description="Must be a past date")
 
+    # Optional KRA PIN (or a foreign tax ID): printed on invoices and receipts.
+    tax_pin: Optional[str] = Field(default=None, max_length=20)
     residential_address: Optional[str] = None
     work_address: Optional[str] = None
     next_of_kin_name: Optional[str] = Field(default=None, max_length=255)
@@ -91,6 +94,11 @@ class ClientBase(BaseModel):
     @classmethod
     def normalize_phone(cls, v: str) -> str:
         return require_phone(v)
+
+    @field_validator("tax_pin", mode="before")
+    @classmethod
+    def clean_tax_pin(cls, v):
+        return tax_pin(v) if isinstance(v, str) else v
 
     @field_validator("next_of_kin_phone")
     @classmethod
@@ -166,6 +174,8 @@ class ClientUpdate(BaseModel):
     dl_number: Optional[str] = Field(default=None, max_length=50)
     dl_expiry: Optional[date] = Field(default=None, description="Must be a future date")
     dl_issued_date: Optional[date] = Field(default=None, description="Must be a past date")
+    # Optional KRA PIN (or a foreign tax ID): printed on invoices and receipts.
+    tax_pin: Optional[str] = Field(default=None, max_length=20)
     residential_address: Optional[str] = None
     work_address: Optional[str] = None
     next_of_kin_name: Optional[str] = Field(default=None, max_length=255)
@@ -188,6 +198,11 @@ class ClientUpdate(BaseModel):
     @classmethod
     def normalize_phone(cls, v: Optional[str]) -> Optional[str]:
         return None if v is None else require_phone(v)
+
+    @field_validator("tax_pin", mode="before")
+    @classmethod
+    def clean_tax_pin(cls, v):
+        return tax_pin(v) if isinstance(v, str) else v
 
     @field_validator("next_of_kin_phone")
     @classmethod
@@ -260,6 +275,7 @@ class ClientOut(BaseModel):
     # ✅ FIX: Made Optional
     status: Optional[ClientStatus] = None 
     
+    tax_pin: Optional[str] = None
     residential_address: Optional[str] = None
     work_address: Optional[str] = None
     next_of_kin_name: Optional[str] = None

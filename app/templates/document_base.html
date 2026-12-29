@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>{% block doc_title %}{{ title }} {{ number }}{% endblock %}</title>
+<style>
+  /* Shared look of invoices and receipts (app/services/invoice_pdf.py).
+     The signature line-work comes from app/services/document_art.py. */
+  {% for f in fonts %}@font-face { font-family: "{{ f.family }}"; src: url("{{ f.src }}") format("woff2"); font-weight: {{ f.weight }}; }
+  {% endfor %}
+  @page { size: A4; margin: 0; }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { background: #FFFFFF; }
+  body {
+    font-family: "RG Sans", "Liberation Sans", Arial, sans-serif;
+    font-size: 8.6pt; line-height: 1.45; color: #1C1917;
+    font-feature-settings: "tnum" 1, "cv11" 1;
+    -webkit-print-color-adjust: exact; print-color-adjust: exact;
+  }
+  .mono { font-family: "RG Mono", "Liberation Mono", monospace; }
+  .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+  .sheet { position: relative; width: 210mm; min-height: 297mm; padding: 15mm 16mm 44mm; overflow: hidden; }
+  .band { position: absolute; left: 0; width: 210mm; pointer-events: none; z-index: 0; }
+  .band svg { display: block; }
+  .band-top { top: 0; }
+  .band-bottom { bottom: 0; }
+  .content { position: relative; z-index: 1; }
+
+  /* ── Head: logo, seal ─────────────────────────────────── */
+  .head { display: flex; justify-content: space-between; align-items: flex-start; height: 40mm; }
+  .brand { padding-top: 3mm; }
+  .brand img { display: block; max-height: 13mm; max-width: 56mm; object-fit: contain; }
+  .brand .brand-name { margin-top: 2.4mm; font-size: 7.4pt; font-weight: 700; letter-spacing: 0.14em; color: #57534E; }
+  .seal { width: 40mm; height: 40mm; margin-top: -2mm; margin-right: -2mm; }
+  .seal svg { width: 100%; height: 100%; display: block; }
+
+  /* ── Title ────────────────────────────────────────────── */
+  .title-row { display: flex; justify-content: space-between; align-items: flex-end; margin-top: 2mm; }
+  .kicker { font-size: 6.8pt; font-weight: 700; letter-spacing: 0.22em; text-transform: uppercase; color: #7C3AED; }
+  .kicker::before { content: ""; display: inline-block; width: 7mm; height: 0.5mm; margin: 0 2.2mm 0.6mm 0;
+                    vertical-align: middle; background: linear-gradient(90deg, #C8962E, #E9C46A); border-radius: 1mm; }
+  h1 { font-size: 34pt; line-height: 1.02; font-weight: 800; letter-spacing: -0.035em; color: #14121F; margin-top: 1.6mm; }
+  .docno { margin-top: 1.6mm; font-size: 9pt; font-weight: 600; color: #3730A3; letter-spacing: 0.02em; }
+  .meta { display: grid; grid-template-columns: repeat(2, auto); column-gap: 9mm; row-gap: 2.6mm; text-align: left; }
+  .meta dt { font-size: 6.6pt; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: #8A847D; }
+  .meta dd { font-size: 9pt; font-weight: 600; color: #1C1917; margin-top: 0.4mm; }
+  .meta dd.state-unpaid { color: #3730A3; } .meta dd.state-overdue { color: #B91C1C; }
+  .meta dd.state-part_paid { color: #B45309; } .meta dd.state-paid { color: #047857; }
+  .meta dd.state-void { color: #78716C; } .meta dd.state-quotation { color: #7C3AED; }
+
+  /* The security rule: one line of very fine repeating text. */
+  .micro { margin: 6mm 0 6.5mm; height: 3.2mm; border-top: 0.25mm solid #E4E0F5; border-bottom: 0.25mm solid #E4E0F5;
+           overflow: hidden; white-space: nowrap; font-family: "RG Mono", monospace; font-size: 3.6pt;
+           line-height: 2.75mm; letter-spacing: 0.12em; color: #8B6FD6; }
+  .micro span { color: #C8962E; }
+
+  /* ── Parties ──────────────────────────────────────────── */
+  .parties { display: grid; grid-template-columns: 1fr 1fr 1.15fr; gap: 7mm; margin-bottom: 7mm; }
+  .label { font-size: 6.6pt; font-weight: 700; letter-spacing: 0.16em; text-transform: uppercase; color: #7C3AED; margin-bottom: 1.8mm; }
+  .party-name { font-size: 10pt; font-weight: 700; color: #14121F; margin-bottom: 1mm; letter-spacing: -0.005em; }
+  .party-line { font-size: 8pt; color: #57534E; }
+  .trip { border-radius: 3mm; background: linear-gradient(160deg, #F7F5FF, #FBFAFE 70%); border: 0.25mm solid #ECE8FA; padding: 3.2mm 3.6mm; }
+  .trip .party-name .plate { font-family: "RG Mono", monospace; font-size: 7.4pt; font-weight: 700; color: #3730A3;
+                             background: #FFFFFF; border: 0.25mm solid #DCD5F5; border-radius: 1.2mm; padding: 0.3mm 1.4mm; margin-left: 1.2mm; vertical-align: 1px; }
+  .trip-grid { display: grid; grid-template-columns: auto 1fr; column-gap: 3mm; row-gap: 0.6mm; font-size: 7.8pt; }
+  .trip-grid .k { color: #8A847D; }
+  .trip-grid .v { color: #1C1917; font-weight: 600; }
+
+  /* ── Lines ────────────────────────────────────────────── */
+  table.lines { width: 100%; border-collapse: collapse; margin-bottom: 7mm; }
+  table.lines th { font-size: 6.6pt; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: #8A847D;
+                   text-align: left; padding: 0 0 2mm; border-bottom: 0.4mm solid #14121F; }
+  table.lines td { padding: 2.8mm 0; border-bottom: 0.25mm solid #ECE9E4; vertical-align: top; font-size: 8.8pt; }
+  table.lines .r { text-align: right; }
+  table.lines .item { font-weight: 600; color: #14121F; }
+  table.lines .detail { color: #57534E; }
+
+  /* ── Bottom: left notes, right totals ─────────────────── */
+  .bottom { display: grid; grid-template-columns: 1fr 76mm; gap: 9mm; align-items: start; }
+  .totals, tr, .trip, .pay, .label, .note { break-inside: avoid; }
+  .label { break-after: avoid; }
+  .block + .block { margin-top: 5.5mm; }
+  .pay-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2.4mm; }
+  .pay { border: 0.25mm solid #E7E3DD; border-radius: 2.4mm; padding: 2.4mm 3mm; }
+  .pay .pl { font-size: 6.8pt; font-weight: 600; color: #8A847D; }
+  .pay .pv { font-family: "RG Mono", monospace; font-size: 10pt; font-weight: 700; color: #14121F; letter-spacing: 0.02em; }
+  .pay .pd { font-size: 7.2pt; color: #57534E; }
+  table.paid { width: 100%; border-collapse: collapse; }
+  table.paid td { padding: 1.7mm 0; border-bottom: 0.25mm dashed #E2DED8; font-size: 8pt; }
+  table.paid td.r { text-align: right; font-weight: 600; }
+  table.paid .ref { font-family: "RG Mono", monospace; font-size: 7.4pt; color: #3730A3; font-weight: 600; }
+  .note { font-size: 8pt; color: #44403C; white-space: pre-line; }
+  .muted { color: #8A847D; }
+
+  .totals { position: relative; }
+  .totals .mark { position: absolute; width: 74mm; height: 74mm; right: -6mm; top: -12mm; opacity: 0.09; z-index: -1; }
+  .totals .mark svg { width: 100%; height: 100%; }
+  table.sum { width: 100%; border-collapse: collapse; }
+  table.sum td { padding: 1.5mm 0; font-size: 8.6pt; color: #57534E; }
+  table.sum td.r { text-align: right; color: #1C1917; font-weight: 600; }
+  table.sum tr.total td { border-top: 0.4mm solid #14121F; padding-top: 2.6mm; font-size: 10.5pt; font-weight: 800; color: #14121F; }
+  table.sum .why { display: block; font-size: 7pt; color: #8A847D; }
+  .due { margin-top: 3.4mm; border-radius: 3mm; padding: 3.6mm 4mm; color: #FFFFFF;
+         background: linear-gradient(135deg, #1E1B4B 0%, #3730A3 62%, #5B3FD9 100%);
+         display: flex; justify-content: space-between; align-items: baseline; position: relative; overflow: hidden; }
+  .due::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 0.7mm; background: linear-gradient(90deg, #C8962E, #F1D27C, #C8962E); }
+  .due .dl { font-size: 7pt; font-weight: 700; letter-spacing: 0.16em; text-transform: uppercase; opacity: 0.85; }
+  .due .dv { font-size: 15pt; font-weight: 800; letter-spacing: -0.01em; }
+  .due .dv small { font-size: 8pt; font-weight: 700; opacity: 0.8; margin-right: 1mm; letter-spacing: 0.04em; }
+  .due.overdue { background: linear-gradient(135deg, #450A0A 0%, #991B1B 65%, #B91C1C 100%); }
+  .due.settled { background: linear-gradient(135deg, #022C22 0%, #065F46 60%, #047857 100%); }
+
+  .void-mark { position: absolute; left: 0; right: 0; top: 118mm; text-align: center; font-size: 120pt; font-weight: 900;
+               letter-spacing: 0.08em; color: #B91C1C; opacity: 0.07; transform: rotate(-24deg); z-index: 2; pointer-events: none; }
+
+  /* ── Foot ─────────────────────────────────────────────── */
+  .foot { position: absolute; left: 16mm; right: 16mm; bottom: 24mm; z-index: 1; }
+  .foot .micro { margin: 0 0 2.6mm; }
+  .foot-row { display: flex; justify-content: space-between; align-items: center; font-size: 6.8pt; color: #8A847D; }
+  .foot-row .made { display: flex; align-items: center; gap: 1.6mm; }
+  .foot-row .made img { height: 3mm; display: block; }
+  .foot-row .code { font-family: "RG Mono", monospace; letter-spacing: 0.08em; }
+  /* Long documents: first tighter spacing, then ordinary page margins (see the script below). */
+  .compact .head { height: 31mm; }
+  .compact .seal { width: 33mm; height: 33mm; }
+  .compact h1 { font-size: 28pt; }
+  .compact .micro { margin: 4mm 0 4.5mm; }
+  .compact .parties { margin-bottom: 5mm; }
+  .compact table.lines td { padding: 1.9mm 0; }
+  .compact table.lines { margin-bottom: 5mm; }
+  .compact table.paid td { padding: 1.1mm 0; }
+  .compact .block + .block { margin-top: 4mm; }
+  .compact .pay-grid { grid-template-columns: 1fr 1fr 1fr; }
+  .tight .sheet { padding-top: 11mm; padding-bottom: 8mm; }
+  .tight .band-bottom { display: none; }
+  .tight .foot { position: static; margin-top: 6mm; }
+  .one-page .sheet { height: 297mm; min-height: 0; }
+  .paged .sheet { min-height: 0; padding: 1mm 16mm 0; overflow: visible; }
+  .paged .band-top { top: -14mm; }
+{% block extra_style %}{% endblock %}
+</style>
+</head>
+<body>
+<div class="sheet">
+  <div class="band band-top">{{ art_top | safe }}</div>
+  <div class="band band-bottom">{{ art_bottom | safe }}</div>
+  {% if state == 'void' %}<div class="void-mark">VOID</div>{% endif %}
+
+  <div class="content">
+    <header class="head">
+      <div class="brand">
+        {% if agency.logo %}
+          <img src="{{ agency.logo }}" alt="{{ agency.name }}">
+          <div class="brand-name">{{ agency.name }}</div>
+        {% else %}
+          <img src="{{ platform_wordmark }}" alt="Rental Garage" style="max-height: 9mm;">
+          <div class="brand-name">{{ agency.name }}</div>
+        {% endif %}
+      </div>
+      <div class="seal">{{ art_seal | safe }}</div>
+    </header>
+
+    {% block body %}{% endblock %}
+  </div>
+
+  <footer class="foot">
+    <div class="micro">{% for _ in range(9) %}{{ microtext }}{% endfor %}</div>
+    <div class="foot-row">
+      <div>Computer-generated {{ title | lower }}. No signature needed.</div>
+      <div class="code">PATTERN {{ pattern_code }}</div>
+      <div class="made">Issued with <img src="{{ platform_wordmark }}" alt="Rental Garage"></div>
+    </div>
+  </footer>
+</div>
+<script>
+  // Called before printing (app/services/invoice_pdf.py). One A4 page is 297 mm.
+  window.__rgFit = function () {
+    var root = document.documentElement, sheet = document.querySelector(".sheet");
+    if (root.dataset.fit) return root.dataset.fit;
+    var page = 297 * 96 / 25.4 + 0.05;
+    var fits = function () { return sheet.getBoundingClientRect().height <= page; };
+    // On one page the sheet is held at exactly A4, so a fraction of a pixel can't make a second page.
+    var one = function (how) { root.classList.add("one-page"); root.dataset.fit = how; return how; };
+    if (fits()) return one("one");
+    root.classList.add("compact");
+    if (fits()) return one("compact");
+    root.classList.add("tight");
+    if (fits()) return one("tight");
+    root.classList.add("paged");
+    root.dataset.fit = "paged";
+    var style = document.createElement("style");
+    style.textContent = "@page { size: A4; margin: 14mm 0 14mm; }";
+    document.head.appendChild(style);
+    return "paged";
+  };
+</script>
+</body>
+</html>

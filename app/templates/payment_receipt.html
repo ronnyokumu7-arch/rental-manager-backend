@@ -1,0 +1,104 @@
+{% extends "document_base.html" %}
+{#- Receipt for one payment (app/services/invoice_pdf.py: generate_payment_receipt_pdf). -#}
+{% block doc_title %}Receipt {{ receipt_no }}{% endblock %}
+{% block extra_style %}
+  .hero { display: grid; grid-template-columns: 1fr auto; align-items: end; gap: 6mm; border-radius: 4mm; padding: 6mm 6.5mm;
+          background: linear-gradient(150deg, #F3FBF7 0%, #FAFDFB 60%, #FFFFFF 100%); border: 0.3mm solid #CDEBDD; margin-bottom: 7mm; }
+  .hero .hl { font-size: 6.8pt; font-weight: 700; letter-spacing: 0.18em; text-transform: uppercase; color: #047857; }
+  .hero .hv { font-size: 30pt; font-weight: 800; letter-spacing: -0.03em; color: #052E22; line-height: 1.1; margin-top: 1mm; }
+  .hero .hv small { font-size: 11pt; font-weight: 700; margin-right: 1.6mm; color: #047857; letter-spacing: 0.02em; }
+  .hero .facts { display: grid; grid-template-columns: auto auto; column-gap: 4mm; row-gap: 1mm; font-size: 8pt; text-align: left; }
+  .hero .facts .k { color: #6B7F76; }
+  .hero .facts .v { font-weight: 600; color: #052E22; }
+{% endblock %}
+{% block body %}
+<div class="title-row">
+  <div>
+    <div class="kicker">Payment received</div>
+    <h1>Receipt</h1>
+    <div class="docno mono">No. {{ receipt_no }}</div>
+  </div>
+  <dl class="meta">
+    <div><dt>Received</dt><dd class="num">{{ payment.date }}</dd></div>
+    <div><dt>For invoice</dt><dd class="mono">{{ number }}</dd></div>
+    <div><dt>Status</dt><dd class="state-paid">Received</dd></div>
+    <div><dt>Booking</dt><dd class="mono">{{ trip.booking_number if trip and trip.booking_number else '—' }}</dd></div>
+  </dl>
+</div>
+
+<div class="micro">{% for _ in range(9) %}{{ microtext }}{% endfor %}</div>
+
+<section class="hero">
+  <div>
+    <div class="hl">Amount received</div>
+    <div class="hv num"><small>{{ payment.currency }}</small>{{ payment.amount }}</div>
+  </div>
+  <div class="facts">
+    <span class="k">Paid by</span><span class="v">{{ payment.method }}</span>
+    {% if payment.reference %}<span class="k">Reference</span><span class="v mono">{{ payment.reference }}</span>{% endif %}
+    <span class="k">Date</span><span class="v num">{{ payment.date }}</span>
+  </div>
+</section>
+
+<section class="parties">
+  <div>
+    <div class="label">Received by</div>
+    <div class="party-name">{{ agency.name }}</div>
+    {% if agency.pin %}<div class="party-line">PIN {{ agency.pin }}</div>{% endif %}
+    {% if agency.phone %}<div class="party-line">{{ agency.phone }}</div>{% endif %}
+    {% if agency.email %}<div class="party-line">{{ agency.email }}</div>{% endif %}
+  </div>
+  <div>
+    <div class="label">Received from</div>
+    <div class="party-name">{{ client.name }}</div>
+    {% if client.pin %}<div class="party-line">PIN {{ client.pin }}</div>{% endif %}
+    {% if client.phone %}<div class="party-line">{{ client.phone }}</div>{% endif %}
+    {% if client.email %}<div class="party-line">{{ client.email }}</div>{% endif %}
+  </div>
+  {% if trip %}
+  <div class="trip">
+    <div class="label">Trip</div>
+    <div class="party-name">{{ trip.car }}{% if trip.plate %}<span class="plate">{{ trip.plate }}</span>{% endif %}</div>
+    <div class="trip-grid">
+      <span class="k">Service</span><span class="v">{{ trip.service }}</span>
+      <span class="k">Pickup</span><span class="v num">{{ trip.start }}</span>
+      <span class="k">Return</span><span class="v num">{{ trip.end }}</span>
+    </div>
+  </div>
+  {% else %}<div></div>{% endif %}
+</section>
+
+<section class="bottom">
+  <div>
+    <div class="block">
+      <div class="label">Paid towards invoice {{ number }}</div>
+      <table class="lines" style="margin-bottom: 0">
+        <tbody>
+          {% for ln in lines %}
+          <tr><td class="item">{{ ln.label }}</td><td class="detail">{{ ln.detail or '' }}</td><td class="r num">{{ ln.amount }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <div class="block">
+      <div class="label">Thank you</div>
+      <div class="note">{% if settled %}This invoice is now paid in full.{% else %}{{ currency }} {{ balance_after }} of this invoice is still to be paid.{% endif %} Keep this receipt for your records.</div>
+    </div>
+  </div>
+
+  <div class="totals">
+    <div class="mark">{{ art_mark | safe }}</div>
+    <table class="sum">
+      <tr><td>Invoice total</td><td class="r num">{{ total }}</td></tr>
+      <tr><td>Paid before</td><td class="r num">{{ paid_before }}</td></tr>
+      <tr><td>This payment</td><td class="r num">{{ payment.amount }}</td></tr>
+      <tr class="total"><td>Paid to date</td><td class="r num">{{ currency }} {{ paid_after }}</td></tr>
+    </table>
+    {% if settled %}
+    <div class="due settled"><span class="dl">Paid in full</span><span class="dv num"><small>{{ currency }}</small>{{ paid_after }}</span></div>
+    {% else %}
+    <div class="due"><span class="dl">Balance left</span><span class="dv num"><small>{{ currency }}</small>{{ balance_after }}</span></div>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

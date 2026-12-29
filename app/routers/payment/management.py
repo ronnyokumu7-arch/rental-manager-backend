@@ -17,7 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.core.errors import NotFoundError, ValidationFailedError
+from app.core.errors import AppException, ConflictError, NotFoundError, ServerError, ValidationFailedError
 from app.core.limiter import limiter
 from app.db.database import get_db
 from app.dependencies.auth import get_current_user
@@ -32,6 +32,7 @@ from app.services.cache import (
     get_cached_payment_list,
     set_cached_payment_list,
 )
+from app.services.invoice_pdf import generate_payment_receipt_pdf
 from ._helpers import get_authorized_payment_async
 
 router = APIRouter()
@@ -155,6 +156,59 @@ async def export_payments_csv(
         content=buffer.getvalue(),
         media_type="text/csv",
         headers={"Content-Disposition": "attachment; filename=payments_export.csv"},
+    )
+
+
+@router.get("/{payment_id}/receipt")
+@limiter.limit("30/minute")
+async def download_payment_receipt(
+    request: Request,
+    payment_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_active_subscription),
+):
+    """Receipt PDF for one received payment (own agency only)."""
+    payment = (
+        await db.execute(
+            select(Payment).where(Payment.id == payment_id, Payment.tenant_id == current_user.tenant_id)
+        )
+    ).scalars().first()
+    if not payment:
+        raise NotFoundError(
+            title="Payment Not Found",
+            message="We couldn't find this payment, or you may not have access to it.",
+        )
+    if payment.status != PaymentStatus.completed:
+        raise ConflictError(
+            title="No Receipt Yet",
+            message=(
+                "This payment hasn't been confirmed yet. Confirm it first, then download the receipt."
+                if payment.status == PaymentStatus.pending
+                else "This payment wasn't received, so it has no receipt."
+            ),
+        )
+    invoice = (
+        await db.execute(
+            select(Invoice).where(Invoice.id == payment.invoice_id, Invoice.tenant_id == current_user.tenant_id)
+        )
+    ).scalars().first()
+    if not invoice:
+        raise NotFoundError(title="Invoice Not Found", message="We couldn't find the invoice for this payment.")
+
+    try:
+        pdf_bytes = await generate_payment_receipt_pdf(payment, invoice, db)
+    except AppException:
+        raise
+    except Exception as e:
+        print(f"⚠️ Receipt PDF failed for payment {payment.id}: {e}")
+        raise ServerError(
+            title="PDF Generation Failed",
+            message="We couldn't make the receipt just now. Please try again in a moment.",
+        )
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f"attachment; filename=Receipt_{invoice.invoice_number}_{payment.id}.pdf"},
     )
 
 

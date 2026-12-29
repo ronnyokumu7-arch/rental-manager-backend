@@ -41,7 +41,7 @@ from app.services.cache import (
     invalidate_booking_cache, invalidate_contract_cache,
 )
 from app.services import contract_versions
-from app.services.invoice_pdf import generate_invoice_pdf
+from app.services.invoice_pdf import generate_invoice_pdf, invoice_file_name
 from app.services.invoices import calculate_invoice_discount, create_invoice_for_booking
 from app.services.invoice_sync import sync_invoice_to_booking
 
@@ -378,7 +378,7 @@ async def download_invoice_pdf(
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
-        headers={"Content-Disposition": f"attachment; filename=Invoice_{invoice.invoice_number}.pdf"},
+        headers={"Content-Disposition": f"attachment; filename={invoice_file_name(invoice)}"},
     )
 
 

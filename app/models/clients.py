@@ -2,7 +2,7 @@ import enum
 from sqlalchemy import Boolean, CheckConstraint, Column, Date, DateTime, Enum, ForeignKey, Integer, String, Text, UniqueConstraint, Index
 from sqlalchemy.orm import relationship
 from app.core.phone import standard_phone_fields
-from app.core.standard_text import person_name_fields, standard_email_fields
+from app.core.standard_text import person_name_fields, standard_email_fields, tax_pin_fields
 from app.db.database import Base, AuditMixin
 
 class ClientStatus(str, enum.Enum):
@@ -35,6 +35,7 @@ class Client(Base, AuditMixin):
     _phones = standard_phone_fields("phone", "driver_phone", "next_of_kin_phone")
     _emails = standard_email_fields("email")
     _people = person_name_fields("first_name", "last_name", "full_name", "driver_full_name", "next_of_kin_name")
+    _pins = tax_pin_fields("tax_pin")
     
     id = Column(Integer, primary_key=True, index=True)
     tenant_id = Column(Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
@@ -61,6 +62,8 @@ class Client(Base, AuditMixin):
     id_number = Column(String(50), nullable=True)  # value of the selected document
 
     dl_number = Column(String(50), nullable=True)
+    # Optional KRA PIN (or a foreign tax ID), printed on invoices and receipts.
+    tax_pin = Column(String(20), nullable=True)
     dl_expiry = Column(Date, nullable=True)
     # ✅ NEW: DL issue date → experience = (today - issued). Stored as date,
     # derived on read (never store computed years — they go stale).
