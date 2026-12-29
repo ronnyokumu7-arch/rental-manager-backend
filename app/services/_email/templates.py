@@ -32,8 +32,8 @@ class Agency:
 # ─── BRAND CONSTANTS ────────────────────────────────────────────
 BRAND = {
     "name": "Rental Garage",
-    "primary": "#7C3AED",
-    "primary_hover": "#6D28D9",
+    "primary": "#22407A",
+    "primary_hover": "#1B3463",
     "secondary": "#D97706",
     "secondary_light": "#FCD34D",
     "ink_primary": "#1C1917",

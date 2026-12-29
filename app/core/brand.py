@@ -55,7 +55,7 @@ class Brand:
     #: Sending address (must be a verified domain in Resend). None: the FROM_EMAIL setting.
     from_email: Optional[str] = None
     #: Email button and link colour.
-    accent: str = "#7C3AED"
+    accent: str = "#22407A"
 
     @property
     def is_platform(self) -> bool:
@@ -72,15 +72,15 @@ PLATFORM = Brand(
     # of the colour it sits on baked in, so it blends in, yet stays readable when Gmail darkens
     # emails. Top of the card: on white (and the dark card colour); footer: on the cream page
     # (and the dark page).
-    logo_url="https://app.rentalgarage.co.ke/brand/rental-garage/wordmark-email-card.png",
+    logo_url="https://app.rentalgarage.co.ke/brand/rental-garage/wordmark-email-card.png?v=2",
     logo_height=40,
     logo_width=197,
     logo_radius=8,
     logo_inset=8,
-    footer_logo_url="https://app.rentalgarage.co.ke/brand/rental-garage/wordmark-email.png",
-    logo_dark_url="https://app.rentalgarage.co.ke/brand/rental-garage/wordmark-email-card-dark.png",
-    footer_logo_dark_url="https://app.rentalgarage.co.ke/brand/rental-garage/wordmark-email-dark.png",
-    accent="#7C3AED",
+    footer_logo_url="https://app.rentalgarage.co.ke/brand/rental-garage/wordmark-email.png?v=2",
+    logo_dark_url="https://app.rentalgarage.co.ke/brand/rental-garage/wordmark-email-card-dark.png?v=2",
+    footer_logo_dark_url="https://app.rentalgarage.co.ke/brand/rental-garage/wordmark-email-dark.png?v=2",
+    accent="#22407A",
 )
 
 ROYRIDE = Brand(
