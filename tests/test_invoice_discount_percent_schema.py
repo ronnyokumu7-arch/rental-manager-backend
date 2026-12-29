@@ -142,8 +142,18 @@ class InvoiceUpdateSession:
         return None
 
 
+@pytest.fixture
+def no_contract(monkeypatch):
+    """These use a made-up session; the contract side is in test_contract_price.py."""
+    async def nothing(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(invoice_service.contract_versions, "price_before", nothing)
+    monkeypatch.setattr(invoice_service.contract_versions, "retire_if_price_changed", nothing)
+
+
 @pytest.mark.asyncio
-async def test_manual_invoice_regeneration_targets_open_extension_invoice():
+async def test_manual_invoice_regeneration_targets_open_extension_invoice(no_contract):
     paid_original = Invoice(
         status=InvoiceStatus.paid,
         invoice_kind="booking",
@@ -181,7 +191,7 @@ async def test_manual_invoice_regeneration_targets_open_extension_invoice():
 
 
 @pytest.mark.asyncio
-async def test_manual_invoice_regeneration_rejects_paid_invoice_without_extension():
+async def test_manual_invoice_regeneration_rejects_paid_invoice_without_extension(no_contract):
     paid_invoice = Invoice(
         status=InvoiceStatus.paid,
         invoice_kind="booking",

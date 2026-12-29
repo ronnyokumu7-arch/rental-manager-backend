@@ -15,8 +15,9 @@ from sqlalchemy.orm import selectinload
 
 from app.core.errors import BadRequestError, NotFoundError
 from app.models.contracts import Contract, ContractStatus
-from app.models.bookings import Booking
+from app.models.bookings import Booking, BookingStatus
 from app.models.vehicles import Vehicle  # ✅ NEW: for the handover snapshot
+from app.services import contract_price, contract_terms, contract_versions
 from app.services.number_generator import generate_contract_number
 
 CONTRACTS_DIR = "storage/contracts"
@@ -139,9 +140,16 @@ async def render_and_store_contract_pdf(contract_id: int) -> None:
 async def regenerate_contract_for_booking(
     booking_id: int,
     tenant_id: int,
-    db: AsyncSession
+    db: AsyncSession,
+    *,
+    user_id: Optional[int] = None,
 ) -> Contract:
-    """Replace an unsigned contract atomically with a fresh booking snapshot."""
+    """Make the contract again from the booking as it is now.
+
+    Signed: the signed contract is kept exactly as it was, and a new version with
+    every change since goes back to the client to sign.
+    Not signed: replaced with a fresh one (or refreshed in place when it already
+    has signed versions or a signed car checklist, so those are never lost)."""
     booking_stmt = select(Booking).where(
         Booking.id == booking_id,
         Booking.tenant_id == tenant_id
@@ -158,6 +166,19 @@ async def regenerate_contract_for_booking(
         Contract.tenant_id == tenant_id
     ).with_for_update()
     existing = (await db.execute(existing_stmt)).scalars().first()
+
+    if existing and contract_versions.client_signed(existing):
+        return await _new_version_of_signed(db, booking, existing, user_id=user_id)
+    if existing and (existing.handover_signed_at or (existing.version or 1) > 1):
+        existing.pdf_path = None
+        if existing.status == ContractStatus.void:
+            existing.status = ContractStatus.draft
+        if not existing.handover_signed_at:
+            existing.handover_items = await _snapshot_handover_items(db, booking)
+        await db.commit()
+        await db.refresh(existing)
+        return existing
+
     old_pdf_path = existing.pdf_path if existing else None
     # The client may already hold a link to this contract. Carry it over so the
     # refreshed contract opens from the same link instead of a dead one.
@@ -168,17 +189,6 @@ async def regenerate_contract_for_booking(
     )
 
     if existing:
-        if (
-            existing.status == ContractStatus.signed
-            or existing.signed_by_client
-            or existing.signed_at
-            or existing.client_signed_at
-            or existing.handover_signed_at
-        ):
-            raise BadRequestError(
-                title="Signed Contract Locked",
-                message="A signed contract cannot be regenerated.",
-            )
         await db.delete(existing)
         await db.flush()
 
@@ -196,4 +206,46 @@ async def regenerate_contract_for_booking(
         except OSError:
             pass
 
+    return contract
+
+
+async def new_car_checklist(db: AsyncSession, booking: Booking) -> None:
+    """Another car: its own checklist has to be checked and signed. Not on a
+    contract that stays signed (that one keeps what was signed)."""
+    contract = await contract_versions.booking_contract(db, booking)
+    if not contract or contract_versions.client_signed(contract):
+        return
+    contract.handover_items = await _snapshot_handover_items(db, booking)
+    contract.handover_checklist = None
+    contract.handover_signature_image_path = None
+    contract.handover_signed_at = None
+
+
+async def _new_version_of_signed(
+    db: AsyncSession, booking: Booking, contract: Contract, *, user_id: Optional[int]
+) -> Contract:
+    if booking.status == BookingStatus.cancelled:
+        raise BadRequestError(
+            title="Booking Cancelled",
+            message="This booking was cancelled, so there is nothing new to sign. The signed contract stays as it is.",
+        )
+    signed = contract_price.signed_snapshot(contract)
+    if signed:
+        vehicle = (await db.execute(select(Vehicle).where(Vehicle.id == booking.vehicle_id))).scalars().first()
+        terms = {k: v for k, v in (contract.signed_terms or {}).items() if k != contract_price.SNAPSHOT}
+        if (
+            contract_price.same(signed, await contract_price.live_snapshot(db, booking))
+            and terms == contract_terms.live_terms(booking, vehicle)
+        ):
+            raise BadRequestError(
+                title="Nothing Has Changed",
+                message="The signed contract already matches this booking, so there is no new version to make.",
+            )
+    await contract_versions.retire_signed_version(
+        db, booking, reason="New version made from the booking's latest details", user_id=user_id
+    )
+    if signed and (signed.get("vehicle") or {}).get("id") != booking.vehicle_id:
+        await new_car_checklist(db, booking)
+    await db.commit()
+    await db.refresh(contract)
     return contract

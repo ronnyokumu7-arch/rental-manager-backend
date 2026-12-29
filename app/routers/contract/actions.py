@@ -30,6 +30,7 @@ from app.models.contracts import Contract, ContractStatus
 from app.models.users import User
 from app.models.vehicles import Vehicle
 from app.schemas.contract import ContractOut
+from app.services import contract_price
 from app.services.cache import invalidate_booking_cache, invalidate_contract_cache
 from app.services.contracts import (
     regenerate_contract_for_booking,
@@ -93,6 +94,7 @@ async def regenerate_contract(
         booking_id,
         current_user.tenant_id,
         db,
+        user_id=current_user.id,
     )
 
     # ✅ FIXED: Re-fetch with eager loading so ContractOut serialization can't crash
@@ -184,7 +186,6 @@ async def send_contract_to_client_endpoint(
         
     booking = contract.booking
     client = booking.client
-    vehicle = booking.vehicle
     
     if not client or not client.email:
         raise BadRequestError(
@@ -204,6 +205,10 @@ async def send_contract_to_client_endpoint(
     await db.refresh(contract)
     await invalidate_contract_cache(current_user.tenant_id)
 
+    # The email says what the contract says.
+    shown = contract_price.view(await contract_price.shown(db, contract, booking))
+    car, price = shown["vehicle"], shown["price"]
+
     share_url = app_url(f"/contracts/view/{contract.share_token}")
     agency = await agency_for_email(db, current_user.tenant_id)
 
@@ -213,11 +218,11 @@ async def send_contract_to_client_endpoint(
             to=client.email,
             client_name=client.full_name,
             contract_number=contract.contract_number,
-            vehicle=f"{vehicle.make} {vehicle.model} ({vehicle.plate_number})" if vehicle else "N/A",
-            start_date=email_when(booking.start_date),
-            end_date=email_when(booking.end_date),
-            total_amount=str(booking.total_amount),
-            currency=booking.currency_code,
+            vehicle=f"{car.make} {car.model} ({car.plate_number})" if car else "N/A",
+            start_date=email_when(shown["booking"].start_date),
+            end_date=email_when(shown["booking"].end_date),
+            total_amount=price["total"],
+            currency=price["currency"],
             contract_url=share_url,
             agency=agency,
             link_expires=email_when(contract.share_token_expires_at, with_time=False),

@@ -48,7 +48,7 @@ from app.services.contract_pdf import generate_contract_pdf
 from app.services.activity_logs.contract import ContractActivityLogger
 from app.services.storage import upload_file
 # ✅ NEW: Import to fetch the merged policy document (defaults + tenant overrides)
-from app.services import contract_terms
+from app.services import contract_price, contract_terms
 from app.services.business_policy import get_effective_policy_document
 
 router = APIRouter()
@@ -183,7 +183,6 @@ async def view_contract_public(request: Request, token: str, db=Depends(get_db))
     contract = (await db.execute(stmt)).scalars().unique().first()
 
     booking = contract.booking
-    driver = booking.driver if booking else None
     invoice = (await db.execute(
         select(Invoice)
         .where(
@@ -234,6 +233,11 @@ async def view_contract_public(request: Request, token: str, db=Depends(get_db))
         except Exception:
             logger.exception(f"Failed to load effective policies for public contract {contract.id}")
 
+    # As signed, else the booking as it is now (the price is what is invoiced).
+    shown = await contract_price.shown(db, contract, booking)
+    price, facts = shown["price"], shown["booking"]
+    client_facts, car, driver_facts = shown["client"] or {}, shown["vehicle"] or {}, shown["driver"] or {}
+
     return PublicContractView(
         contract_number=contract.contract_number,
         booking_id=booking.id,
@@ -242,16 +246,19 @@ async def view_contract_public(request: Request, token: str, db=Depends(get_db))
         tenant_address=tenant_profile.address if tenant_profile else None,
         tenant_phone=tenant_profile.phone if tenant_profile else None,
         tenant_email=tenant_profile.email if tenant_profile else None,
-        client_name=booking.client.full_name if booking.client else "Unknown",
-        client_phone=booking.client.phone if booking.client else None,
-        id_number=booking.client.id_number if booking.client else None,
-        vehicle_make=booking.vehicle.make if booking.vehicle else "Unknown",
-        vehicle_model=booking.vehicle.model if booking.vehicle else "Unknown",
-        vehicle_plate=booking.vehicle.plate_number if booking.vehicle else "Unknown",
-        start_date=str(booking.start_date),
-        end_date=str(booking.end_date),
-        total_amount=str(booking.total_amount),
-        currency_code=booking.currency_code,
+        client_name=client_facts.get("full_name") or "Unknown",
+        client_phone=client_facts.get("phone"),
+        id_number=client_facts.get("id_number"),
+        vehicle_make=car.get("make") or "Unknown",
+        vehicle_model=car.get("model") or "Unknown",
+        vehicle_plate=car.get("plate_number") or "Unknown",
+        start_date=facts["start_date"],
+        end_date=facts["end_date"],
+        billable_days=facts.get("billable_days"),
+        version=contract.version or 1,
+        total_amount=price["total"],
+        price=price,
+        currency_code=price["currency"],
         invoice_token=invoice_token,
         invoice_status=invoice.status.value if invoice else None,
         invoice_amount_due=str(invoice.amount_due) if invoice else None,
@@ -259,9 +266,9 @@ async def view_contract_public(request: Request, token: str, db=Depends(get_db))
         status=contract.status,
         signed_by_client=contract.signed_by_client,
         created_at=contract.created_at,
-        driver_name=driver.full_name if driver else None,
-        driver_phone=driver.phone if driver else None,
-        driver_dl_number=driver.dl_number if driver else None,
+        driver_name=driver_facts.get("full_name"),
+        driver_phone=driver_facts.get("phone"),
+        driver_dl_number=driver_facts.get("dl_number"),
         # ✅ NEW: Pass dynamic terms and policies to the frontend
         contract_terms=tenant_profile.contract_terms if tenant_profile else None,
         contract_footer=tenant_profile.contract_footer if tenant_profile else None,
@@ -346,6 +353,8 @@ async def sign_contract_public(
 
     # What they signed: the deposit and the car's insurance/excess as they are now.
     contract_terms.freeze(contract, booking, await db.get(Vehicle, booking.vehicle_id) if booking.vehicle_id else None)
+    # And the price, dates, client and car: a signed contract always reads as signed.
+    contract_price.freeze(contract, await contract_price.live_snapshot(db, booking))
     contract.signed_by_client = True
     contract.client_signed_at = now
     contract.status = ContractStatus.signed

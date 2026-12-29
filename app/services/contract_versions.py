@@ -1,11 +1,16 @@
-"""Contract versions: what the client signed stays on record when dates change.
+"""Contract versions: what the client signed stays on record when things change.
 
-retire_signed_version() is called BEFORE the booking's dates and price change:
-  - an unsigned contract needs nothing (it always shows the booking as it is now);
-  - a contract the client signed is copied into contract_versions as it was
-    signed (dates, days, price, signature), then goes back for signing as the
-    next version. The signing link stays the same, and the car checklist the
-    client signed at pickup is kept (the car hasn't changed).
+A signed contract always reads as it was signed: price lines, dates, client, car
+(app/services/contract_price.py saves them with the signature). When the booking
+changes, a NEW version is made for the client to sign:
+  - dates changed (booking_factory.apply_change);
+  - the invoiced price changed (retire_if_price_changed);
+  - staff regenerate the contract (services/contracts.py), which picks up any
+    other change to the booking.
+
+retire_signed_version() copies the signed contract into contract_versions, then
+the contract goes back for signing as the next version, on the same link. An
+unsigned contract needs nothing: it always shows the booking as it is now.
 
 render_version_pdf() redraws an earlier version from that copy, so it reads
 exactly as it did when it was signed. Nothing is stored or changed by it.
@@ -14,6 +19,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from typing import Optional
 
 from sqlalchemy import select
@@ -21,9 +27,25 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.errors import NotFoundError
-from app.models.bookings import Booking
+from app.models.bookings import Booking, BookingStatus
 from app.models.contract_versions import ContractVersion
 from app.models.contracts import Contract, ContractStatus
+from app.models.vehicles import Vehicle
+from app.services import contract_price, contract_terms
+
+
+# Where a kept version stores its car checklist (in signed_terms).
+HANDOVER = "handover"
+
+
+def _time(value: Optional[str]) -> Optional[datetime]:
+    return datetime.fromisoformat(value) if value else None
+
+
+async def _vehicle(db: AsyncSession, booking: Booking) -> Optional[Vehicle]:
+    if not booking.vehicle_id:
+        return None
+    return (await db.execute(select(Vehicle).where(Vehicle.id == booking.vehicle_id))).scalars().first()
 
 
 def client_signed(contract: Contract) -> bool:
@@ -43,9 +65,14 @@ async def retire_signed_version(
     *,
     reason: str,
     user_id: Optional[int],
+    before: Optional[dict] = None,
 ) -> Optional[ContractVersion]:
     """Keep the signed version and send the contract back for signing. Flush-only.
-    Returns the kept version, or None when there was nothing signed to keep."""
+    Returns the kept version, or None when there was nothing signed to keep.
+
+    `before`: the booking as it was before the change, for contracts signed
+    before the contract kept its own copy. Left out: the booking as it is now
+    (so call this before changing it)."""
     contract = await booking_contract(db, booking, lock=True)
     if not contract or contract.status == ContractStatus.void:
         return None
@@ -53,20 +80,33 @@ async def retire_signed_version(
         contract.pdf_path = None        # its saved PDF has the old dates: draw it again
         return None
 
+    signed = contract_price.signed_snapshot(contract) or before or await contract_price.live_snapshot(db, booking)
+    vehicle = await _vehicle(db, booking)
+    facts, price = signed["booking"], signed["price"]
     kept = ContractVersion(
         tenant_id=contract.tenant_id,
         contract_id=contract.id,
         booking_id=booking.id,
         version=contract.version or 1,
-        pickup_at=booking.pickup_at or booking.start_date,
-        return_at=booking.scheduled_return_at or booking.end_date,
-        billable_days=booking.billable_days,
-        daily_rate=booking.daily_rate,
-        total_amount=booking.total_amount,
-        currency_code=booking.currency_code or "KES",
+        pickup_at=_time(facts["start_date"]),
+        return_at=_time(facts["end_date"]),
+        billable_days=facts["billable_days"],
+        daily_rate=Decimal(facts["daily_rate"]) if facts["daily_rate"] else None,
+        total_amount=Decimal(price["total"]),
+        currency_code=price["currency"],
         signature_image_path=contract.signature_image_path,
         client_signed_at=contract.client_signed_at or contract.signed_at,
-        signed_terms=contract.signed_terms,
+        signed_terms={
+            **contract_terms.terms_for(contract, booking, vehicle),
+            contract_price.SNAPSHOT: signed,
+            # The checklist signed with this version (a later one may have another car).
+            HANDOVER: {
+                "items": contract.handover_items,
+                "checklist": contract.handover_checklist,
+                "signature": contract.handover_signature_image_path,
+                "signed_at": contract.handover_signed_at.isoformat() if contract.handover_signed_at else None,
+            },
+        },
         reason=reason[:300],
         replaced_by=user_id,
         created_by=user_id,
@@ -89,6 +129,33 @@ async def retire_signed_version(
     return kept
 
 
+async def price_before(db: AsyncSession, booking: Booking) -> dict:
+    """Call before changing an invoice; give the result to retire_if_price_changed."""
+    return await contract_price.live_snapshot(db, booking)
+
+
+async def retire_if_price_changed(
+    db: AsyncSession, booking: Booking, before: dict, *, user_id: Optional[int]
+) -> Optional[ContractVersion]:
+    """After an invoice change, before the commit: if the booking's charge moved,
+    a signed contract is kept as signed and a new version goes out with the new
+    price. A finished or cancelled booking has nothing left to sign. Flush-only."""
+    if booking.status not in (BookingStatus.pending, BookingStatus.confirmed, BookingStatus.active):
+        return None
+    await db.flush()          # sessions here don't flush by themselves
+    after = await contract_price.live_snapshot(db, booking)
+    if contract_price.same_price(before, after):
+        return None
+    signed = contract_price.signed_snapshot(await booking_contract(db, booking)) or before
+    if contract_price.same_price(signed, after):
+        return None            # back to exactly what was signed
+    old, new = signed["price"], after["price"]
+    words = f"Price changed from {old['currency']} {Decimal(old['total']):,.2f} to {new['currency']} {Decimal(new['total']):,.2f}"
+    return await retire_signed_version(
+        db, booking, reason=words.replace(".00", ""), user_id=user_id, before=before
+    )
+
+
 async def versions_for(db: AsyncSession, contract: Contract) -> list[ContractVersion]:
     return list(
         (
@@ -99,6 +166,13 @@ async def versions_for(db: AsyncSession, contract: Contract) -> list[ContractVer
             )
         ).scalars().all()
     )
+
+
+async def _terms_as_signed(db: AsyncSession, contract: Contract, booking: Booking) -> dict:
+    """For versions with no saved terms: today's deposit, and never an excess
+    clause they weren't signed with (contract_terms.terms_for)."""
+    contract.signed_by_client, contract.signed_terms = True, None
+    return contract_terms.terms_for(contract, booking, await _vehicle(db, booking))
 
 
 async def render_version_pdf(db: AsyncSession, contract_id: int, tenant_id: int, version: int) -> bytes:
@@ -136,11 +210,27 @@ async def render_version_pdf(db: AsyncSession, contract_id: int, tenant_id: int,
             booking.billable_days = kept.billable_days
             booking.daily_rate = kept.daily_rate
             booking.total_amount = kept.total_amount
+            terms = dict(kept.signed_terms or {})
+            handover = terms.pop(HANDOVER, None)
+            if contract_price.SNAPSHOT not in terms:
+                # Kept before the whole contract was: its dates and total, never today's invoices.
+                terms = {
+                    **(terms or await _terms_as_signed(db, contract, booking)),
+                    contract_price.SNAPSHOT: await contract_price.snapshot_at_total(
+                        db, booking, kept.total_amount, kept.currency_code
+                    ),
+                }
+            contract.version = kept.version
             contract.signed_by_client = True
             contract.status = ContractStatus.signed
             contract.signature_image_path = kept.signature_image_path
             contract.client_signed_at = kept.client_signed_at
-            contract.signed_terms = kept.signed_terms
+            contract.signed_terms = terms
+            if handover:
+                contract.handover_items = handover["items"]
+                contract.handover_checklist = handover["checklist"]
+                contract.handover_signature_image_path = handover["signature"]
+                contract.handover_signed_at = _time(handover["signed_at"])
             return await generate_contract_pdf(contract, db)
     finally:
         await db.rollback()

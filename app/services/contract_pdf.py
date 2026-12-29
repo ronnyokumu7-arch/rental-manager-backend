@@ -2,7 +2,6 @@ import os
 import base64
 import asyncio
 import urllib.request
-from decimal import Decimal
 from typing import Optional, Any
 from pathlib import Path
 from jinja2 import Environment, FileSystemLoader, select_autoescape
@@ -20,7 +19,7 @@ from app.models.tenants import Tenant
 from app.models.tenant_profile import TenantProfile
 from app.services.browser_pool import browser_pool
 from app.services.storage import get_backend
-from app.services import contract_terms
+from app.services import contract_price, contract_terms
 from app.services.business_policy import get_effective_policy_document
 from app.services.markdown_lite import markdown_to_html
 
@@ -113,9 +112,7 @@ async def generate_contract_pdf(contract: Contract, db: AsyncSession) -> bytes:
     stmt = (
         select(Contract)
         .options(
-            selectinload(Contract.booking).selectinload(Booking.client),
             selectinload(Contract.booking).selectinload(Booking.vehicle),
-            selectinload(Contract.booking).selectinload(Booking.driver),
             selectinload(Contract.booking).selectinload(Booking.tenant).selectinload(Tenant.profile),
         )
         .where(Contract.id == contract.id)
@@ -127,9 +124,7 @@ async def generate_contract_pdf(contract: Contract, db: AsyncSession) -> bytes:
         raise ValueError("Contract or associated booking not found")
         
     booking = loaded_contract.booking
-    client = booking.client
     vehicle = booking.vehicle
-    driver = booking.driver
     tenant = booking.tenant
     tenant_profile = tenant.profile if tenant else None
 
@@ -151,56 +146,19 @@ async def generate_contract_pdf(contract: Contract, db: AsyncSession) -> bytes:
     # The deposit and the car's insurance/excess filled in (frozen once signed).
     policy_doc = contract_terms.apply_terms(policy_doc, contract_terms.terms_for(loaded_contract, booking, vehicle))
 
-    # ✅ PHASE 1: Booking snapshot is the source of truth.
-    daily_rate = Decimal("0.00")
-    rental_days = 1
-
-    if booking:
-        rental_days = (
-            booking.billable_days
-            if booking.billable_days is not None
-            else (booking.end_date - booking.start_date).days + 1
-        )
-        rental_days = max(1, rental_days)
-
-        if booking.daily_rate:
-            daily_rate = Decimal(str(booking.daily_rate))
-        elif vehicle and vehicle.daily_rate:
-            daily_rate = Decimal(str(vehicle.daily_rate))
-        elif booking.total_amount:
-            daily_rate = Decimal(str(booking.total_amount)) / Decimal(rental_days)
-
-    # ✅ PHASE 1: Driver fees from snapshot, no config lookup.
-    driver_total = Decimal("0.00")
-    if booking and booking.total_amount and daily_rate:
-        vehicle_subtotal = daily_rate * Decimal(rental_days)
-        driver_total = max(
-            Decimal("0.00"),
-            Decimal(str(booking.total_amount)) - vehicle_subtotal,
-        )
-
-    driver_fees_breakdown = {
-        "driver_daily": driver_total,
-        "driver_overtime": Decimal("0.00"),
-        "driver_accommodation": Decimal("0.00"),
-        "driver_total": driver_total,
-    }
+    # The price, dates, client, car and driver: as signed, else as they are now.
+    shown = contract_price.view(await contract_price.shown(db, loaded_contract, booking))
 
     # 3. PREPARE CONTEXT FOR JINJA2 TEMPLATE
     context = {
         "contract": loaded_contract,
-        "booking": booking,
-        "client": client,
-        "vehicle": vehicle,
-        "driver": driver,
+        **shown,        # booking, client, vehicle, driver, price
         "tenant": tenant,
         "tenant_profile": tenant_profile,
         "signature_data_uri": signature_data_uri,
         "handover_signature_data_uri": handover_signature_data_uri,
         "company_signature_data_uri": company_signature_data_uri,
         "policy_doc": policy_doc,
-        "daily_rate": daily_rate,
-        "driver_fees": driver_fees_breakdown,
     }
 
     # 4. RENDER HTML

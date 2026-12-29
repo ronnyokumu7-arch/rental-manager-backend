@@ -484,77 +484,35 @@
                 <thead>
                     <tr>
                         <th>Itemized Description</th>
-                        <th class="text-right" style="width: 110pt;">Daily Rate</th>
-                        <th class="text-right" style="width: 110pt;">Total Amount</th>
+                        <th class="text-right" style="width: 130pt;">Amount ({{ price.currency }})</th>
                     </tr>
                 </thead>
                 <tbody>
-                    {% set delivery = booking.delivery_fee | float if booking and booking.delivery_fee else 0 %}
-                    {% set tolls = booking.toll_fees | float if booking and booking.toll_fees else 0 %}
-                    {% set parking = booking.parking_fees | float if booking and booking.parking_fees else 0 %}
-                    {% set driver_total = driver_fees.driver_total | float if driver_fees and driver_fees.driver_total else 0 %}
-                    {% set extras = delivery + tolls + parking + driver_total %}
-                    {% set total_amt = booking.total_amount | float if booking and booking.total_amount else 0 %}
-                    {% set base_total = total_amt - extras %}
-
+                    {% for line in price.lines %}
                     <tr>
-                        <td>Vehicle Rental Charge</td>
-                        <td class="text-right">{{ booking.currency_code if booking else 'KES' }} {{ '%.2f'|format(daily_rate|float) }}</td>
-                        <td class="text-right">{{ booking.currency_code if booking else 'KES' }} {{ '%.2f'|format(base_total) }}</td>
+                        <td>{{ line.label }}{% if line.detail %} ({{ line.detail }}){% endif %}</td>
+                        <td class="text-right">{{ '{:,.2f}'.format(line.amount|float) }}</td>
                     </tr>
+                    {% endfor %}
 
-                    {% if delivery > 0 %}
+                    {% if price.discount|float > 0 %}
                     <tr>
-                        <td>Delivery Fee</td>
-                        <td class="text-right">—</td>
-                        <td class="text-right">{{ booking.currency_code if booking else 'KES' }} {{ '%.2f'|format(delivery) }}</td>
+                        <td>Discount{% if price.discount_reason %} ({{ price.discount_reason }}){% endif %}</td>
+                        <td class="text-right">-{{ '{:,.2f}'.format(price.discount|float) }}</td>
                     </tr>
                     {% endif %}
 
-                    {% if tolls > 0 %}
-                    <tr>
-                        <td>Toll Fees</td>
-                        <td class="text-right">—</td>
-                        <td class="text-right">{{ booking.currency_code if booking else 'KES' }} {{ '%.2f'|format(tolls) }}</td>
-                    </tr>
-                    {% endif %}
-
-                    {% if parking > 0 %}
-                    <tr>
-                        <td>Parking Fees</td>
-                        <td class="text-right">—</td>
-                        <td class="text-right">{{ booking.currency_code if booking else 'KES' }} {{ '%.2f'|format(parking) }}</td>
-                    </tr>
-                    {% endif %}
-
-                    {% if driver and driver_total > 0 %}
-                        {% if driver_fees.driver_daily > 0 %}
-                        <tr>
-                            <td>Driver Daily Fee</td>
-                            <td class="text-right">—</td>
-                            <td class="text-right">{{ booking.currency_code if booking else 'KES' }} {{ '%.2f'|format(driver_fees.driver_daily|float) }}</td>
-                        </tr>
-                        {% endif %}
-                        {% if driver_fees.driver_overtime > 0 %}
-                        <tr>
-                            <td>Driver Overtime</td>
-                            <td class="text-right">—</td>
-                            <td class="text-right">{{ booking.currency_code if booking else 'KES' }} {{ '%.2f'|format(driver_fees.driver_overtime|float) }}</td>
-                        </tr>
-                        {% endif %}
-                        {% if driver_fees.driver_accommodation > 0 %}
-                        <tr>
-                            <td>Driver Accommodation</td>
-                            <td class="text-right">—</td>
-                            <td class="text-right">{{ booking.currency_code if booking else 'KES' }} {{ '%.2f'|format(driver_fees.driver_accommodation|float) }}</td>
-                        </tr>
-                        {% endif %}
-                    {% endif %}
-                    
                     <tr class="total-row">
-                        <td colspan="2" class="text-right" style="border-top: 2pt solid #e2e8f0;">Total Contract Value Due</td>
-                        <td class="text-right" style="border-top: 2pt solid #e2e8f0;">{{ booking.currency_code if booking else 'KES' }} {{ '%.2f'|format(total_amt) }}</td>
+                        <td class="text-right" style="border-top: 2pt solid #e2e8f0;">Total Contract Value</td>
+                        <td class="text-right" style="border-top: 2pt solid #e2e8f0;">{{ price.currency }} {{ '{:,.2f}'.format(price.total|float) }}</td>
                     </tr>
+
+                    {% if price.deposit|float > 0 %}
+                    <tr>
+                        <td>Refundable security deposit (separate from the total)</td>
+                        <td class="text-right">{{ '{:,.2f}'.format(price.deposit|float) }}</td>
+                    </tr>
+                    {% endif %}
                 </tbody>
             </table>
         </section>
@@ -691,7 +649,7 @@
         <!-- [COMPONENT: FOOTER] -->
         <footer class="document-footer">
             <div class="footer-meta">
-                <div>Contract: <span>{{ contract.contract_number }}</span></div>
+                <div>Contract: <span>{{ contract.contract_number }}{% if (contract.version or 1) > 1 %} · Version {{ contract.version }}{% endif %}</span></div>
                 <div class="footer-divider">•</div>
                 <div>Booking: <span>{{ booking.booking_number if booking else 'N/A' }}</span></div>
             </div>

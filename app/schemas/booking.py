@@ -81,6 +81,10 @@ class BookingUpdate(BaseModel):
     return_location: Optional[str] = Field(default=None, max_length=255)
     driver_id: Optional[int] = None
     service_details: Optional[Dict[str, Any]] = None
+    # Another car or driver: True takes its rate. Left out: the agreed price stays.
+    use_new_rate: Optional[bool] = None
+    # Needed when the edit leaves the client overpaid (0 = no refund).
+    refund: Optional[Decimal] = Field(default=None, ge=0, decimal_places=2)
 
 
 class CancelBookingPayload(BaseModel):
@@ -278,4 +282,28 @@ class ChangeQuoteOut(BaseModel):
     money: Optional[ChangeMoneyOut] = None
     # "resign": the client signed, so the signed version is kept and they sign again
     # "updates": not signed yet, the contract simply shows the new dates
+    contract: Optional[str] = None
+
+
+class RateChoiceOut(BaseModel):
+    """Another car or driver with another rate: keep the agreed price, or take the new rate."""
+    agreed_rate: Decimal
+    new_rate: Decimal
+    agreed_total: Decimal
+    new_total: Decimal
+
+
+class EditQuoteOut(BaseModel):
+    """What an edit would do. Nothing is saved."""
+    changed: List[str]
+    price_before: Decimal
+    price_after: Decimal
+    delta_amount: Decimal
+    days_before: Optional[int] = None
+    days_after: Optional[int] = None
+    currency_code: str
+    rate_choice: Optional[RateChoiceOut] = None
+    money: ChangeMoneyOut
+    # "resign": signed version kept, client signs again · "updates": not signed yet,
+    # shows the new details · "kept": stays as signed
     contract: Optional[str] = None

@@ -508,6 +508,8 @@ async def reschedule_booking_public(
         exclude_booking_id=booking.id,
     )
 
+    old_pickup = booking.pickup_at or booking.start_date
+    old_return = booking.scheduled_return_at or booking.end_date
     booking.pickup_at = payload.pickup_at
     booking.scheduled_return_at = payload.scheduled_return_at
     booking.start_date = payload.pickup_at
@@ -536,6 +538,12 @@ async def reschedule_booking_public(
             daily_rate=rate,
             driver_daily_fee=Decimal(driver_daily_fee) if driver_daily_fee else None,
         )
+        old_quote = quote_selfdrive(
+            pickup_at=old_pickup,
+            return_at=old_return,
+            daily_rate=rate,
+            driver_daily_fee=Decimal(driver_daily_fee) if driver_daily_fee else None,
+        )
     except ValueError:
         raise ValidationFailedError(
             title="Invalid Schedule",
@@ -543,8 +551,10 @@ async def reschedule_booking_public(
         )
 
     booking.billable_days = quote.billable_days
-    booking.computed_total = quote.total
-    booking.total_amount = quote.total
+    # Only the days change the price: delivery and other fees in it stay.
+    fees = Decimal(booking.computed_total) - old_quote.total if booking.computed_total is not None else Decimal(0)
+    booking.computed_total = quote.total + fees
+    booking.total_amount = booking.computed_total
     booking.manually_adjusted = False
     booking.price_note = None
 

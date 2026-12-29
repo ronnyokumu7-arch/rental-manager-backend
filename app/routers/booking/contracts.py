@@ -9,7 +9,7 @@
 ✅ AUDIT (Phase B):
   - NEW GUARD: cancelled bookings can't produce contracts (was silent).
   - Existing unsigned contracts are refreshed from the current booking.
-  - Signed contracts are locked against regeneration.
+  - A signed contract is kept as it was signed; regenerating makes a new version.
   - Success → type=success with clear next-step copy.
 """
 from fastapi import APIRouter, BackgroundTasks, Depends, Request
@@ -46,7 +46,7 @@ async def generate_contract_for_booking(
 ):
     """
     Manually generate a contract for a booking.
-    Creates a contract or refreshes an existing unsigned contract.
+    Creates a contract, refreshes an unsigned one, or makes a new version of a signed one.
     """
     booking = await get_authorized_booking_async(booking_id, current_user, db)
 
@@ -70,6 +70,7 @@ async def generate_contract_for_booking(
             booking.id,
             current_user.tenant_id,
             db,
+            user_id=current_user.id,
         )
     else:
         contract = await create_contract_for_booking(booking, db)

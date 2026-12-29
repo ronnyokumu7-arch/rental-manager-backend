@@ -618,7 +618,10 @@ async def _driver_fee_for(db: AsyncSession, booking: Booking) -> Optional[Decima
 
 
 async def _reprice_change(db: AsyncSession, booking: Booking, new_p: datetime, new_r: datetime):
-    """Recompute-diff on the rate locked at creation. Non-selfdrive → delta 0."""
+    """Recompute-diff on the rate locked at creation. Non-selfdrive → delta 0.
+
+    Only the days change the price. Delivery and anything else already in it was
+    charged once: it isn't charged again, and it stays in the total."""
     old_p = timeutils.normalize(booking.pickup_at or booking.start_date)
     old_r = timeutils.normalize(booking.scheduled_return_at or booking.end_date)
 
@@ -641,10 +644,16 @@ async def _reprice_change(db: AsyncSession, booking: Booking, new_p: datetime, n
     except ValueError as e:
         raise ValidationFailedError(title="Pricing Failed", message=str(e))
 
-    baseline = booking.computed_total if booking.computed_total is not None else old_quote.total
-    delta = new_quote.total - Decimal(baseline)
-    return {"new_days": new_quote.billable_days, "new_engine_total": new_quote.total,
-            "delta": delta, "lines": _lines_payload(new_quote)}
+    baseline = Decimal(booking.computed_total) if booking.computed_total is not None else old_quote.total
+    delta = new_quote.total - old_quote.total
+    new_total = baseline + delta
+    lines = _lines_payload(new_quote)
+    already_charged = new_total - new_quote.total
+    if already_charged:
+        lines.append({"description": "Delivery and other amounts already in the price",
+                      "quantity": "1", "amount": already_charged})
+    return {"new_days": new_quote.billable_days, "new_engine_total": new_total,
+            "delta": delta, "lines": lines}
 
 
 def _day(dt: datetime) -> str:

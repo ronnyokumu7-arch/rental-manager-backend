@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import BadRequestError
 from app.models.bookings import Booking
 from app.models.invoices import Invoice, InvoiceStatus
+from app.services import contract_versions
 from app.services.number_generator import generate_invoice_number
 
 # Quotation public link validity (days)
@@ -291,13 +292,17 @@ async def create_invoice_for_booking(
     discount_reason: Optional[str] = None,
     due_date_override: Optional[datetime] = None,
     notes: Optional[str] = None,
+    user_id: Optional[int] = None,
 ) -> Invoice:
     """
     Create or update an invoice for a booking.
 
     The percentage discount is applied to the full booking total, including
     delivery and other charges. It never changes the booking's daily rate.
+    When the price changes after the client signed, the signed contract is kept
+    and a new version goes out with the new price.
     """
+    before = await contract_versions.price_before(db, booking)
     existing_stmt = (
         select(Invoice)
         .where(
@@ -388,6 +393,7 @@ async def create_invoice_for_booking(
         if notes is not None:
             existing_invoice.notes = notes
 
+        await contract_versions.retire_if_price_changed(db, booking, before, user_id=user_id)
         await db.commit()
         await db.refresh(existing_invoice)
         return existing_invoice
@@ -434,6 +440,7 @@ async def create_invoice_for_booking(
     db.add(db_invoice)
     await db.flush()
     await _sync_deposit(db, booking)
+    await contract_versions.retire_if_price_changed(db, booking, before, user_id=user_id)
 
     await db.commit()
     await db.refresh(db_invoice)

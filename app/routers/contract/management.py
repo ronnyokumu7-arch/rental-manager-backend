@@ -6,7 +6,6 @@
 ✅ AUDIT (Phase B): PDF read/regeneration failures → typed ServerError
    (was: raw 500 on IO error or browser-pool outage).
 """
-import os  # ✅ ADDED: needed for the stored-PDF fast path
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy import select
@@ -100,29 +99,17 @@ async def download_contract_pdf(
 ):
     contract = await get_authorized_contract_async(contract_id, current_user, db)
 
-    # ✅ FAST PATH: The PDF was already rendered to disk at creation time.
-    # Serve it directly — no Chromium/browser pool, no 15s hang.
-    pdf_bytes = None
-    if contract.pdf_path and os.path.exists(contract.pdf_path):
-        try:
-            with open(contract.pdf_path, "rb") as f:
-                pdf_bytes = f.read()
-        except OSError as e:
-            print(f"⚠️ Stored contract PDF unreadable ({contract.pdf_path}): {e}")
-            pdf_bytes = None
-
-    if pdf_bytes is None:
-        # Only regenerate if the stored file is missing/unreadable (e.g., after a Render redeploy)
-        try:
-            pdf_bytes = await generate_contract_pdf(contract, db)
-        except (AppException,):
-            raise
-        except Exception as e:
-            print(f"⚠️ Contract PDF regeneration failed for {contract.id}: {e}")
-            raise ServerError(
-                title="PDF Not Available Yet",
-                message="We couldn't generate the contract PDF just now. Please try again in a moment.",
-            )
+    # Always drawn now: a PDF saved earlier may show an older price or dates.
+    try:
+        pdf_bytes = await generate_contract_pdf(contract, db)
+    except (AppException,):
+        raise
+    except Exception as e:
+        print(f"⚠️ Contract PDF generation failed for {contract.id}: {e}")
+        raise ServerError(
+            title="PDF Not Available Yet",
+            message="We couldn't generate the contract PDF just now. Please try again in a moment.",
+        )
 
     return Response(
         content=pdf_bytes,

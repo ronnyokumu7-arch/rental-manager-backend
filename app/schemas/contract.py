@@ -73,6 +73,23 @@ class ContractOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class ContractPriceLine(BaseModel):
+    label: str
+    detail: Optional[str] = None
+    amount: str
+
+
+class ContractPrice(BaseModel):
+    """The contract's price: the lines less the discount add up to the total.
+    The deposit is separate (it goes back to the client)."""
+    currency: str
+    lines: List[ContractPriceLine]
+    discount: str = "0"
+    discount_reason: Optional[str] = None
+    total: str
+    deposit: str = "0"
+
+
 class PublicContractView(BaseModel):
     """
     Schema for public contract viewing (no auth required).
@@ -98,7 +115,11 @@ class PublicContractView(BaseModel):
     vehicle_plate: str
     start_date: str
     end_date: str
+    billable_days: Optional[int] = None
+    version: int = 1
+    # What the client is charged for the booking, and how it adds up.
     total_amount: str
+    price: Optional[ContractPrice] = None
     currency_code: str
     invoice_token: Optional[str] = None
     invoice_status: Optional[str] = None

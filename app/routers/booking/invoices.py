@@ -21,7 +21,9 @@ from app.db.database import get_db
 from app.dependencies.auth import get_current_user
 from app.models.users import User
 from app.services.invoices import create_invoice_for_booking
-from app.services.cache import invalidate_booking_cache, invalidate_invoice_cache
+from app.services.cache import (
+    invalidate_booking_cache, invalidate_contract_cache, invalidate_invoice_cache,
+)
 from ._helpers import get_authorized_booking_async
 
 router = APIRouter()
@@ -87,7 +89,8 @@ async def generate_invoice(
         discount_percent=payload.discount_percent if payload else None,
         discount_reason=payload.discount_reason if payload else None,
         due_date_override=payload.due_date if payload else None,
-        notes=payload.notes if payload else None
+        notes=payload.notes if payload else None,
+        user_id=current_user.id,
     )
     
     # ✅ Ensure share token exists and is valid (7-day expiry)
@@ -104,6 +107,7 @@ async def generate_invoice(
     # ✅ Invalidate booking cache in case the service updated any booking-related state
     await invalidate_booking_cache(current_user.tenant_id)
     await invalidate_invoice_cache(current_user.tenant_id)
+    await invalidate_contract_cache(current_user.tenant_id)   # a new price can mean a new version
     
     return {
         "share_url": f"{base_url}/invoice/{invoice.share_token}",

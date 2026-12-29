@@ -10,7 +10,6 @@ os.environ.setdefault(
     "postgresql+asyncpg://test:test@localhost:5432/contract_regeneration_test",
 )
 
-from app.core.errors import BadRequestError
 from app.models.contracts import Contract, ContractStatus
 from app.services import contracts as contract_service
 
@@ -47,23 +46,6 @@ class ContractSession:
 
     async def refresh(self, _value):
         return None
-
-
-@pytest.mark.asyncio
-async def test_regeneration_rejects_signed_contract_without_deleting_it():
-    booking = SimpleNamespace(id=12, tenant_id=4)
-    signed_contract = Contract(
-        booking_id=booking.id,
-        tenant_id=booking.tenant_id,
-        status=ContractStatus.signed,
-    )
-    db = ContractSession([booking, signed_contract])
-
-    with pytest.raises(BadRequestError, match="A signed contract cannot be regenerated"):
-        await contract_service.regenerate_contract_for_booking(booking.id, booking.tenant_id, db)
-
-    assert db.deleted == []
-    assert db.commits == 0
 
 
 @pytest.mark.asyncio

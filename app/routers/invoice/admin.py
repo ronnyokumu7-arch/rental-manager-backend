@@ -38,8 +38,9 @@ from app.schemas.pagination import PaginatedResponse, paginate_items
 from app.services.cache import (
     get_cached_invoice_list, set_cached_invoice_list,
     invalidate_invoice_cache, invalidate_subscription_cache,
-    invalidate_booking_cache,
+    invalidate_booking_cache, invalidate_contract_cache,
 )
+from app.services import contract_versions
 from app.services.invoice_pdf import generate_invoice_pdf
 from app.services.invoices import calculate_invoice_discount, create_invoice_for_booking
 from app.services.invoice_sync import sync_invoice_to_booking
@@ -192,6 +193,7 @@ async def create_invoice(
         discount_reason=payload.discount_reason,
         due_date_override=payload.due_date,
         notes=payload.notes,
+        user_id=current_user.id,
     )
     
     # ✅ FIXED: Re-fetch with eager loading for Invoice.booking.vehicle
@@ -234,6 +236,12 @@ async def update_invoice(
             title="Invoice Locked",
             message=f"Cannot modify the pricing of a {invoice.status.value} invoice.",
         )
+
+    # The booking's price before this edit, for the contract (see below).
+    booking = None
+    if has_price_update and invoice.booking_id:
+        booking = (await db.execute(select(Booking).where(Booking.id == invoice.booking_id))).scalars().first()
+    price_before = await contract_versions.price_before(db, booking) if booking else None
 
     update_data = updates.model_dump(exclude_unset=True)
     amount_due_was_supplied = "amount_due" in update_data
@@ -279,6 +287,10 @@ async def update_invoice(
     if amount_due_was_supplied:
         booking_synced = (await sync_invoice_to_booking(db, invoice)) is not None
 
+    # A signed contract keeps the price it was signed with; the new price goes in a new version.
+    if booking:
+        await contract_versions.retire_if_price_changed(db, booking, price_before, user_id=current_user.id)
+
     await db.commit()
     
     # ✅ FIXED: Re-fetch with eager loading for Invoice.booking.vehicle
@@ -286,6 +298,8 @@ async def update_invoice(
     
     # ✅ Invalidate caches
     await invalidate_invoice_cache(current_user.tenant_id)
+    if has_price_update:
+        await invalidate_contract_cache(current_user.tenant_id)
     if booking_synced:
         await invalidate_booking_cache(current_user.tenant_id)
     
