@@ -1,5 +1,3 @@
-# app/schemas/vehicle.py
-
 from datetime import datetime
 from decimal import Decimal
 from typing import Literal, Optional, List
@@ -157,25 +155,17 @@ class VehicleOut(VehicleBase):
     """
     id: int
     tenant_id: int
-    
-    # ✅ FIX: Made Optional to prevent 422 errors if DB has NULL status
-    status: Optional[VehicleStatus] = None 
-    
+    status: VehicleStatus
     mileage_due: bool = False
 
     insurance_doc: Optional[str] = None
     registration_doc: Optional[str] = None
     inspection_doc: Optional[str] = None
     service_doc: Optional[str] = None
-    
-    # ✅ FIX: Made Optional with default to prevent crashes on NULL
-    is_archived: bool = False 
-    
+    is_archived: bool
     archived_at: Optional[datetime] = None
-    
-    # ✅ FIX: Made Optional. Server defaults might not populate instantly on async commit.
-    created_at: Optional[datetime] = None
-    updated_at: Optional[datetime] = None
+    created_at: datetime
+    updated_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
 

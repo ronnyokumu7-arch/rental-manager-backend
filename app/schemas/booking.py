@@ -129,26 +129,17 @@ class BookingOut(BaseModel):
     destination: Optional[str] = None
     pickup_location: Optional[str] = None
     return_location: Optional[str] = None
-    
-    # ✅ FIX: Made Optional to prevent 422 response serialization crashes.
-    # The factory sets these, but async DB refresh can return null briefly.
-    start_date: Optional[datetime] = None
-    end_date: Optional[datetime] = None
-    
+    start_date: datetime
+    end_date: datetime
     original_end_date: Optional[datetime] = None
     daily_rate: Optional[Decimal] = None
-    
-    # ✅ FIX: Made Optional. Factory sets this, but strict validation crashes on null.
-    total_amount: Optional[Decimal] = None
-    
+    total_amount: Decimal
     currency_code: str
     status: BookingStatus
     is_archived: bool = False
     archived_at: Optional[datetime] = None
-    
-    # ✅ FIX: Made Optional. Server defaults might not populate instantly on async commit.
-    created_at: Optional[datetime] = None
-    updated_at: Optional[datetime] = None
+    created_at: datetime
+    updated_at: datetime
 
     service_type: str
     pickup_at: Optional[datetime] = None
