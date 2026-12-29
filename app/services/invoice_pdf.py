@@ -16,16 +16,23 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from datetime import datetime
+import uuid
+from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import urlsplit
+
+import segno
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import timeutils
+from app.core.brand import app_url, current_brand
+from app.core.config import get_settings
+from app.core.free_tenant import is_free_tenant
 from app.models.bookings import Booking
 from app.models.clients import Client
 from app.models.drivers import Driver
@@ -64,7 +71,27 @@ _FONTS = [
     for family, file, weights in (("RG Sans", "inter", (400, 600, 700, 800)),
                                   ("RG Mono", "jetbrains-mono", (500, 700)))
     for weight in weights
+] + [
+    # Royride's text logo (as on royride.com and app.royride.com): Figtree Bold, cut to
+    # the letters it needs plus the dotless "ı".
+    {"family": "RG Wordmark", "weight": 700,
+     "src": _data_uri(ASSETS / "fonts" / "figtree-wordmark-700.woff2", "font/woff2")},
 ]
+
+# Colours of each brand's documents (keys as in app/core/brand.py). The line-work
+# strands are in app/services/document_art.py: PALETTES.
+THEMES = {
+    "rental-garage": {  # Midnight navy
+        "main": "#22407A", "soft": "#6F8FCC", "deep": "#142748", "text": "#1B3463",
+        "tint": "#F4F7FC", "tint_line": "#DFE6F3", "micro": "#6F8FCC", "rule": "#DCE4F2",
+    },
+    "royride": {  # Petrol
+        "main": "#005B7F", "soft": "#4FA6CB", "deep": "#003A52", "text": "#004A68",
+        "tint": "#F1F8FB", "tint_line": "#D3E8F0", "micro": "#4FA6CB", "rule": "#D2E7EF",
+    },
+}
+
+SHARE_DAYS = 30
 
 METHOD_LABEL = {
     "mpesa": "M-Pesa",
@@ -114,6 +141,93 @@ def day(value: Optional[datetime]) -> str:
 def day_time(value: Optional[datetime]) -> str:
     v = _local(value)
     return v.strftime("%d/%m/%Y · %H:%M") if v else "—"
+
+
+def _percent(value: Any) -> str:
+    """At most two decimals: a custom total can make 25.490196 %."""
+    return f"{_dec(value).quantize(Decimal('0.01')):f}".rstrip("0").rstrip(".")
+
+
+# The two looks of every invoice and receipt (document_parts.html):
+# - OWN_BRAND: the agency's own: QR in the top corner, the agency's logo alone under the note.
+# - PLATFORM_BRAND: "Rental Garage branded": Rental Garage's logo at the top with the
+#   agency's name under it, navy line-work, the QR under the note. Saved for the plans
+#   (branded documents sold separately); nothing uses it yet: see _plan_style.
+OWN_BRAND = "own"
+PLATFORM_BRAND = "rental-garage"
+
+
+def _plan_style(tenant_id: int) -> str:
+    """The look the agency's plan gives. Plans decide this later; for now every agency
+    gets its own brand."""
+    return OWN_BRAND
+
+
+def document_style(tenant_id: int, agency: str) -> str:
+    """Which look this agency's documents get.
+
+    Royride is the one agency that gets everything free (app/core/free_tenant.py), so
+    its documents always keep Royride's own look, whatever the plans say.
+    """
+    if is_free_tenant(tenant_id) or _document_brand(agency, tenant_id) == "royride":
+        return OWN_BRAND
+    return _plan_style(tenant_id)
+
+
+def _document_brand(agency: str, tenant_id: int) -> str:
+    """Royride's own look only for Royride's documents on Royride's address.
+
+    The address (app/core/brand.py) says which brand a request is for; the agency must
+    be the free tenant (FREE_TENANT_ID), so another agency signed in on that address
+    never gets Royride's logo. Until that setting exists, the agency name decides.
+    """
+    brand = current_brand()
+    if brand.key != "royride":
+        return "rental-garage"
+    if get_settings().free_tenant_id is not None:
+        return "royride" if is_free_tenant(tenant_id) else "rental-garage"
+    return "royride" if agency == brand.name.upper() else "rental-garage"
+
+
+async def _share_url(invoice: Invoice, db: AsyncSession) -> Optional[str]:
+    """The client's invoice page, for the QR code.
+
+    Keeps the link the client already has (see keep_share_link) and makes sure it
+    works for 30 days from this print.
+    """
+    if invoice.status == InvoiceStatus.void:
+        return None
+    keep_share_link(invoice)
+    await db.flush()
+    return app_url(f"/invoice/{invoice.share_token}")
+
+
+def keep_share_link(invoice: Invoice) -> None:
+    """The invoice's one client link: printed QR codes and sent links must keep working.
+
+    Keeps a link that still works, makes a new one only when there is none or it has
+    run out, and moves the expiry to 30 days from now. Used by the PDF and by "Copy
+    Share Link", so neither ever kills a link the client already has.
+    """
+    now = timeutils.now_utc()
+    expires = invoice.share_token_expires_at
+    if not invoice.share_token or (expires is not None and expires <= now):
+        invoice.share_token = str(uuid.uuid4())
+    invoice.share_token_expires_at = now + timedelta(days=SHARE_DAYS)
+
+
+def _qr_svg(url: str, colour: str) -> str:
+    return segno.make(url, error="m").svg_inline(scale=1, border=0, dark=colour, omitsize=True)
+
+
+def _qr(url: Optional[str], state: str, theme: dict) -> Optional[dict]:
+    if not url:
+        return None
+    title, note = {
+        "paid": ("Scan to view online", "Opens this invoice on your phone."),
+        "quotation": ("Scan to accept", "Opens the quotation on your phone, to accept it."),
+    }.get(state, ("Scan to pay", "Opens this invoice on your phone, with the ways to pay."))
+    return {"svg": _qr_svg(url, theme["deep"]), "title": title, "note": note, "site": urlsplit(url).netloc}
 
 
 def money_state(invoice: Invoice) -> str:
@@ -215,12 +329,12 @@ def _trip(booking, vehicle) -> Optional[dict]:
     }
 
 
-def _art(seed: str, state: str, label: str, sub: str, ring: str) -> dict:
+def _art(seed: str, state: str, label: str, sub: str, ring: str, brand: str) -> dict:
     return {
-        "art_top": document_art.band(seed),
-        "art_bottom": document_art.band(seed, height=26.0, bottom=True),
-        "art_seal": document_art.seal(seed, state=state, label=label, sub=sub, ring_text=ring),
-        "art_mark": document_art.watermark(seed, state),
+        "art_top": document_art.band(seed, brand=brand),
+        "art_bottom": document_art.band(seed, height=26.0, bottom=True, brand=brand),
+        "art_seal": document_art.seal(seed, state=state, label=label, sub=sub, ring_text=ring, brand=brand),
+        "art_mark": document_art.watermark(seed, state, brand),
         "pattern_code": document_art.pattern_code(seed),
     }
 
@@ -250,11 +364,14 @@ async def _context(invoice: Invoice, db: AsyncSession) -> dict:
     has_discount = _dec(invoice.discount_percent) > 0 and _dec(invoice.discount_amount) > 0
     discount = _dec(invoice.discount_amount) if has_discount else ZERO
     gross = total + discount
-    percent = f"{_dec(invoice.discount_percent):.6f}".rstrip("0").rstrip(".")
+    percent = _percent(invoice.discount_percent)
 
     agency = (getattr(tenant, "name", None) or getattr(profile, "company_name", None) or "Rental agency").upper()
     payments = await _completed_payments(db, invoice)
     currency = invoice.currency_code or "KES"
+    style = document_style(invoice.tenant_id, agency)
+    brand = _document_brand(agency, invoice.tenant_id) if style == OWN_BRAND else "rental-garage"
+    theme = THEMES[brand]
     is_receipt = state == "paid"
     paid_on = day(invoice.paid_at or (payments[-1].paid_at if payments else None))
     seal_sub = {
@@ -314,6 +431,10 @@ async def _context(invoice: Invoice, db: AsyncSession) -> dict:
             _pay_options(profile, mpesa, invoice, agency) if state in ("unpaid", "overdue", "part_paid") else []
         ),
         "note": invoice.notes,
+        "brand": brand,
+        "style": style,
+        "theme": theme,
+        "qr": _qr(await _share_url(invoice, db), state, theme),
         "microtext": f"{agency} • {invoice.invoice_number} • {currency} {money(total)} • RENTAL GARAGE • ",
         "fonts": _FONTS,
         "platform_wordmark": _RG_WORDMARK,
@@ -323,6 +444,7 @@ async def _context(invoice: Invoice, db: AsyncSession) -> dict:
             STATE_TEXT[state].upper(),
             seal_sub,
             f"{agency} · {invoice.invoice_number} · {currency} {money(total)}",
+            brand,
         ),
     }
 
@@ -408,6 +530,7 @@ async def payment_receipt_context(payment: Payment, invoice: Invoice, db: AsyncS
                 "RECEIVED",
                 day(payment.paid_at or payment.created_at),
                 f"{agency} · {receipt_no} · {currency} {money(payment.amount)}",
+                ctx["brand"],
             ),
         }
     )

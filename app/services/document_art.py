@@ -18,19 +18,33 @@ import math
 import random
 from html import escape
 
-VIOLET = "#7C3AED"
-INDIGO = "#3730A3"
 GOLD = "#C8962E"
 
-# The seal's colour for each state of the money.
+# The line-work's two strand colours, per brand (app/core/brand.py keys): the brand's
+# own colour and a lighter one, so the weave shows. The gold thread is shared.
+PALETTES = {
+    # Rental Garage Midnight navy (frontend globals.css --color-primary)
+    "rental-garage": {"a": "#22407A", "b": "#6F8FCC"},
+    # Royride Petrol (royride.com)
+    "royride": {"a": "#005B7F", "b": "#4FA6CB"},
+}
+
+# The seal's colour for each state of the money ("unpaid" and "quotation": the brand's).
 TONES = {
     "paid": "#047857",
     "part_paid": "#B45309",
-    "unpaid": "#3730A3",
     "overdue": "#B91C1C",
     "void": "#78716C",
-    "quotation": "#7C3AED",
 }
+
+
+def palette(key: str) -> dict:
+    return PALETTES.get(key, PALETTES["rental-garage"])
+
+
+def _tone(state: str, key: str) -> str:
+    pal = palette(key)
+    return TONES.get(state) or (pal["b"] if state == "quotation" else pal["a"])
 
 
 def _rng(seed: str) -> random.Random:
@@ -47,7 +61,7 @@ def _path(points: list[tuple[float, float]]) -> str:
     return "M" + " L".join(f"{x:.2f},{y:.2f}" for x, y in points)
 
 
-def band(seed: str, *, height: float = 46.0, bottom: bool = False) -> str:
+def band(seed: str, *, height: float = 46.0, bottom: bool = False, brand: str = "rental-garage") -> str:
     """A ribbon of crossing hairlines along the page edge (210 mm wide, `height` mm tall).
 
     The top ribbon thickens towards the top-right corner; the bottom one is the
@@ -79,7 +93,8 @@ def band(seed: str, *, height: float = 46.0, bottom: bool = False) -> str:
         return pts
 
     out = []
-    for fam, (colour, sign) in enumerate(((VIOLET, 1), (INDIGO, -1))):
+    pal = palette(brand)
+    for fam, (colour, sign) in enumerate(((pal["b"], 1), (pal["a"], -1))):
         for i in range(lines):
             t = i / (lines - 1)
             width = 0.16 if i % 6 else 0.26
@@ -101,7 +116,7 @@ def band(seed: str, *, height: float = 46.0, bottom: bool = False) -> str:
             f'<stop offset="0" stop-color="{c}" stop-opacity="0.04"/>'
             f'<stop offset="0.45" stop-color="{c}" stop-opacity="0.22"/>'
             f'<stop offset="1" stop-color="{c}" stop-opacity="0.55"/></linearGradient>'
-            for fam, c in enumerate((VIOLET, INDIGO))
+            for fam, c in enumerate((pal["b"], pal["a"]))
         )
         + f'<linearGradient id="rgBandGold" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="{W}" y2="0">'
         f'<stop offset="0" stop-color="{GOLD}" stop-opacity="0"/>'
@@ -131,10 +146,10 @@ def _rosette(cx: float, cy: float, radius: float, amp: float, petals: int, rings
     return "".join(out)
 
 
-def seal(seed: str, *, state: str, label: str, sub: str, ring_text: str) -> str:
+def seal(seed: str, *, state: str, label: str, sub: str, ring_text: str, brand: str = "rental-garage") -> str:
     """The round status stamp: lace rosette, a ring of fine repeating text, the status inside."""
     r = _rng(seed + ":seal")
-    tone = TONES.get(state, INDIGO)
+    tone = _tone(state, brand)
     petals_out = r.choice((18, 20, 22, 24))
     petals_in = r.choice((9, 10, 11, 12, 13))
     phase = r.uniform(0, math.pi)
@@ -168,10 +183,10 @@ def seal(seed: str, *, state: str, label: str, sub: str, ring_text: str) -> str:
     )
 
 
-def watermark(seed: str, state: str) -> str:
+def watermark(seed: str, state: str, brand: str = "rental-garage") -> str:
     """A very faint large rosette behind the totals."""
     r = _rng(seed + ":mark")
-    tone = TONES.get(state, INDIGO)
+    tone = _tone(state, brand)
     return (
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="-50 -50 100 100" aria-hidden="true">'
         + _rosette(0, 0, 40, 6, r.choice((14, 16, 18)), 9, tone, 0.18, 0.5, r.uniform(0, math.pi))

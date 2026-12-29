@@ -7,8 +7,6 @@
   - PDF generation failures → typed ServerError (was raw 500).
   - share-link response carries a success envelope.
 """
-import uuid
-from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Optional
 
@@ -41,7 +39,7 @@ from app.services.cache import (
     invalidate_booking_cache, invalidate_contract_cache,
 )
 from app.services import contract_versions
-from app.services.invoice_pdf import generate_invoice_pdf, invoice_file_name
+from app.services.invoice_pdf import generate_invoice_pdf, invoice_file_name, keep_share_link
 from app.services.invoices import calculate_invoice_discount, create_invoice_for_booking
 from app.services.invoice_sync import sync_invoice_to_booking
 
@@ -392,8 +390,8 @@ async def generate_invoice_share_link(
 ):
     invoice = await _load_invoice_or_404(db, invoice_id, current_user.tenant_id)
 
-    invoice.share_token = str(uuid.uuid4())
-    invoice.share_token_expires_at = datetime.now(timezone.utc) + timedelta(days=30)
+    # The same link every time (printed QR codes and sent links keep working), good for 30 more days.
+    keep_share_link(invoice)
 
     # ✅ FIXED: Flip status from draft to sent (mirrors contracts behavior)
     if invoice.status == InvoiceStatus.draft:

@@ -1,4 +1,5 @@
 {% extends "document_base.html" %}
+{% from "document_parts.html" import sign_off with context %}
 {#- Receipt for one payment (app/services/invoice_pdf.py: generate_payment_receipt_pdf). -#}
 {% block doc_title %}Receipt {{ receipt_no }}{% endblock %}
 {% block extra_style %}
@@ -84,11 +85,16 @@
       <div class="label">Thank you</div>
       <div class="note">{% if settled %}This invoice is now paid in full.{% else %}{{ currency }} {{ balance_after }} of this invoice is still to be paid.{% endif %} Keep this receipt for your records.</div>
     </div>
+    {{ sign_off() }}
   </div>
 
   <div class="totals">
     <div class="mark">{{ art_mark | safe }}</div>
     <table class="sum">
+      {% if discount %}
+      <tr><td>Subtotal</td><td class="r num">{{ subtotal }}</td></tr>
+      <tr><td>{{ discount_label }}{% if discount_reason %}<span class="why">{{ discount_reason }}</span>{% endif %}</td><td class="r num">− {{ discount }}</td></tr>
+      {% endif %}
       <tr><td>Invoice total</td><td class="r num">{{ total }}</td></tr>
       <tr><td>Paid before</td><td class="r num">{{ paid_before }}</td></tr>
       <tr><td>This payment</td><td class="r num">{{ payment.amount }}</td></tr>

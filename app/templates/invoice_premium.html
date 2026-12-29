@@ -1,4 +1,5 @@
 {% extends "document_base.html" %}
+{% from "document_parts.html" import sign_off with context %}
 {#- Invoice, which becomes a receipt once fully paid (app/services/invoice_pdf.py). -#}
 {% block body %}
 <div class="title-row">
@@ -105,6 +106,7 @@
       <div class="note">This {{ 'booking is' if trip else 'invoice is' }} paid in full. Keep this receipt for your records.</div>
     </div>
     {% endif %}
+    {{ sign_off() }}
   </div>
 
   <div class="totals">

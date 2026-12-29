@@ -103,8 +103,14 @@ def api(monkeypatch):
     maker = async_sessionmaker(engine, class_=RlsAsyncSession, expire_on_commit=False, autoflush=False)
 
     async def real_db():
+        # As app.db.database.get_db: saved when the request ends well.
         async with maker() as session:
-            yield session
+            try:
+                yield session
+                await session.commit()
+            except Exception:
+                await session.rollback()
+                raise
 
     who = {"tenant": A}
 
@@ -121,6 +127,7 @@ def api(monkeypatch):
     app.state.limiter = limiter
     app.include_router(payment_router)
     app.include_router(invoice_admin.router, prefix="/invoices")
+    monkeypatch.setattr(invoice_admin, "invalidate_invoice_cache", _no_cache)
     app.dependency_overrides[get_db] = real_db
     app.dependency_overrides[require_active_subscription] = staff
     was = limiter.enabled
@@ -131,6 +138,10 @@ def api(monkeypatch):
     limiter.enabled = was
     asyncio.run(_system(CLEAN))
     asyncio.run(engine.dispose())
+
+
+async def _no_cache(*_args, **_kwargs):
+    return None
 
 
 def _file(res):
@@ -186,3 +197,67 @@ def test_another_agencys_payment_and_invoice_are_not_found(api):
     theirs = api.get("/payments/9705/receipt")
     assert theirs.status_code == 200 and "PIN" not in theirs.text.split("Received from")[1].split("Trip")[0]
     assert api.get("/payments/9703/receipt").status_code == 404
+
+
+async def _link(invoice_id):
+    engine = _engine()
+    async with engine.begin() as conn:
+        await conn.execute(text("SELECT set_config('app.is_system', 'true', true)"))
+        row = (await conn.execute(
+            text("SELECT share_token, share_token_expires_at FROM invoices WHERE id = :i"), {"i": invoice_id}
+        )).one()
+    await engine.dispose()
+    return row
+
+
+def test_qr_opens_the_invoice_page_and_keeps_one_link(api):
+    import asyncio
+
+    page = api.get("/invoices/9701/pdf").text
+    assert "Scan to pay" in page and "<svg" in page.split("Scan to pay")[0][-20000:]
+    token, expires = asyncio.run(_link(9701))
+    assert token and expires > NOW + 29 * DAY  # works for 30 days from the print
+    # Printing again, and "Copy Share Link", keep the same link: printed QR codes keep working.
+    api.get("/invoices/9701/pdf")
+    shared = api.post("/invoices/9701/share-link")
+    assert shared.status_code == 200, shared.text
+    assert shared.json()["share_token"] == token
+    assert asyncio.run(_link(9701))[0] == token
+    # A paid invoice's receipt and each payment's receipt carry it too.
+    assert "Scan to view online" in api.get("/invoices/9703/pdf").text
+    assert "Scan to view online" in api.get("/payments/9704/receipt").text
+
+
+def test_a_link_that_ran_out_is_replaced(api):
+    import asyncio
+
+    asyncio.run(_system(
+        "UPDATE invoices SET share_token = 'old-link-0000', share_token_expires_at = :gone WHERE id = 9701",
+        gone=NOW - DAY,
+    ))
+    api.get("/invoices/9701/pdf")
+    token, expires = asyncio.run(_link(9701))
+    assert token != "old-link-0000" and expires > NOW
+
+
+def test_void_invoice_has_no_qr(api):
+    import asyncio
+
+    asyncio.run(_system("UPDATE invoices SET status = 'void' WHERE id = 9701"))
+    page = api.get("/invoices/9701/pdf").text
+    assert "Void" in page and "Scan to" not in page
+    assert asyncio.run(_link(9701))[0] is None
+
+
+def test_two_looks_own_brand_now_rental_garage_branded_saved(api, monkeypatch):
+    from app.services import invoice_pdf
+
+    # Today: the agency's own look, the QR in the top corner (before the title).
+    page = api.get("/invoices/9701/pdf").text
+    assert page.index('class="qr-card"') < page.index("<h1")
+    assert 'class="sign-logo"' in page
+    # Saved for the plans: Rental Garage's logo at the top, the QR under the note.
+    monkeypatch.setattr(invoice_pdf, "_plan_style", lambda tenant_id: invoice_pdf.PLATFORM_BRAND)
+    page = api.get("/invoices/9701/pdf").text
+    assert page.index('alt="Rental Garage"') < page.index("<h1") < page.index('class="qr-card"')
+    assert 'class="sign-logo"' not in page and "RECEIPT AGENCY A" in page.split("<h1")[0]

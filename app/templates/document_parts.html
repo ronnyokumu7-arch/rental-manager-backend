@@ -1,0 +1,36 @@
+{#- Pieces shared by invoices and receipts (document_base.html). Import them
+    `with context`: they read style, brand, agency and qr.
+    style "own" (the agency's own brand) or "rental-garage" (Rental Garage branded):
+    invoice_pdf.document_style. -#}
+{% macro logo(name=True) -%}
+  {% if style == 'rental-garage' %}
+    <img src="{{ platform_wordmark }}" alt="Rental Garage" style="max-height: 9mm;">
+  {% elif brand == 'royride' %}
+    <div class="wordmark" role="img" aria-label="Royride"><span class="wa">roy</span><span class="wb">r</span><span class="wb wi">ı<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6.6" fill="none" stroke="#005B7F" stroke-width="3.6" stroke-linecap="round" stroke-dasharray="31 10.5" transform="rotate(36 10 10)"/></svg></span><span class="wb">de</span></div>
+  {% elif agency.logo %}
+    <img src="{{ agency.logo }}" alt="{{ agency.name }}">
+  {% else %}
+    <img src="{{ platform_wordmark }}" alt="Rental Garage" style="max-height: 9mm;">
+  {% endif %}
+  {% if name %}<div class="brand-name">{{ agency.name }}</div>{% endif %}
+{%- endmacro %}
+{% macro qr_card() -%}
+  <div class="qr-card">
+    <div class="qr">{{ qr.svg | safe }}</div>
+    <div>
+      <div class="qt">{{ qr.title }}</div>
+      <div class="qn">{{ qr.note }}</div>
+      <div class="qs">{{ qr.site }}</div>
+    </div>
+  </div>
+{%- endmacro %}
+{#- The top corner: the QR in the agency's own look, else (and with no QR, as on a
+    void invoice) the logo with the agency's name. -#}
+{% macro head_brand() -%}
+  {% if qr and style == 'own' %}{{ qr_card() }}{% else %}{{ logo() }}{% endif %}
+{%- endmacro %}
+{#- Below the left column: whichever of the two is not at the top. -#}
+{% macro sign_off() -%}
+  {% if qr and style == 'own' %}<div class="sign-logo">{{ logo(name=False) }}</div>
+  {% elif qr %}<div class="sign-qr">{{ qr_card() }}</div>{% endif %}
+{%- endmacro %}

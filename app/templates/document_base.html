@@ -9,6 +9,9 @@
   {% for f in fonts %}@font-face { font-family: "{{ f.family }}"; src: url("{{ f.src }}") format("woff2"); font-weight: {{ f.weight }}; }
   {% endfor %}
   @page { size: A4; margin: 0; }
+  /* The brand's colours (THEMES in app/services/invoice_pdf.py). */
+  :root { --c-main: {{ theme.main }}; --c-soft: {{ theme.soft }}; --c-deep: {{ theme.deep }}; --c-text: {{ theme.text }};
+          --c-tint: {{ theme.tint }}; --c-tint-line: {{ theme.tint_line }}; --c-micro: {{ theme.micro }}; --c-rule: {{ theme.rule }}; }
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { background: #FFFFFF; }
   body {
@@ -29,7 +32,29 @@
 
   /* ── Head: logo, seal ─────────────────────────────────── */
   .head { display: flex; justify-content: space-between; align-items: flex-start; height: 40mm; }
-  .brand { padding-top: 3mm; }
+  .brand { padding-top: 3mm; position: relative; }
+  /* The pattern fades out behind the logo, so a logo on a white box doesn't sit on lines. */
+  .brand::before { content: ""; position: absolute; left: -14mm; right: -14mm; top: -8mm; bottom: -8mm; z-index: -1;
+                   background: radial-gradient(closest-side, #FFFFFF 62%, rgba(255,255,255,0.85) 78%, rgba(255,255,255,0)); }
+  /* Royride's text logo, as on royride.com: grey "roy", petrol "ride", the open ring over the i. */
+  .wordmark { display: inline-flex; align-items: baseline; font-family: "RG Wordmark", "RG Sans", sans-serif; font-weight: 700;
+              letter-spacing: -0.03em; line-height: 1; font-size: 30pt; text-transform: lowercase; }
+  .wordmark .wa { color: #8E8E93; }
+  .wordmark .wb { color: #005B7F; }
+  .wordmark .wi { position: relative; }
+  .wordmark .wi svg { position: absolute; left: 50%; top: 0.13em; width: 0.25em; height: 0.25em; transform: translateX(-10%); }
+  .qr-card { display: flex; gap: 3.4mm; align-items: center; }
+  .qr-card .qr { flex: none; width: 23mm; height: 23mm; padding: 1.8mm; background: #FFFFFF; border-radius: 2.4mm;
+                 border: 0.25mm solid var(--c-tint-line); box-shadow: 0 0.6mm 2.4mm rgba(20, 18, 31, 0.06); }
+  .qr-card .qr svg { display: block; width: 100%; height: 100%; }
+  .qr-card .qt { font-size: 8.4pt; font-weight: 700; color: #14121F; }
+  .qr-card .qn { font-size: 7.4pt; color: #57534E; margin-top: 0.6mm; max-width: 52mm; }
+  .qr-card .qs { font-family: "RG Mono", monospace; font-size: 6.8pt; color: var(--c-text); margin-top: 1mm; letter-spacing: 0.02em; }
+  .head .qr-card .qr { width: 21mm; height: 21mm; }
+  /* The agency's logo, alone, in the space under the note (the QR sits at the top). */
+  .sign-logo { margin-top: 21mm; }
+  .sign-logo img { display: block; max-height: 13mm; max-width: 56mm; object-fit: contain; }
+  .sign-qr { margin-top: 8mm; }
   .brand img { display: block; max-height: 13mm; max-width: 56mm; object-fit: contain; }
   .brand .brand-name { margin-top: 2.4mm; font-size: 7.4pt; font-weight: 700; letter-spacing: 0.14em; color: #57534E; }
   .seal { width: 40mm; height: 40mm; margin-top: -2mm; margin-right: -2mm; }
@@ -37,32 +62,32 @@
 
   /* ── Title ────────────────────────────────────────────── */
   .title-row { display: flex; justify-content: space-between; align-items: flex-end; margin-top: 2mm; }
-  .kicker { font-size: 6.8pt; font-weight: 700; letter-spacing: 0.22em; text-transform: uppercase; color: #7C3AED; }
+  .kicker { font-size: 6.8pt; font-weight: 700; letter-spacing: 0.22em; text-transform: uppercase; color: var(--c-main); }
   .kicker::before { content: ""; display: inline-block; width: 7mm; height: 0.5mm; margin: 0 2.2mm 0.6mm 0;
                     vertical-align: middle; background: linear-gradient(90deg, #C8962E, #E9C46A); border-radius: 1mm; }
   h1 { font-size: 34pt; line-height: 1.02; font-weight: 800; letter-spacing: -0.035em; color: #14121F; margin-top: 1.6mm; }
-  .docno { margin-top: 1.6mm; font-size: 9pt; font-weight: 600; color: #3730A3; letter-spacing: 0.02em; }
+  .docno { margin-top: 1.6mm; font-size: 9pt; font-weight: 600; color: var(--c-text); letter-spacing: 0.02em; }
   .meta { display: grid; grid-template-columns: repeat(2, auto); column-gap: 9mm; row-gap: 2.6mm; text-align: left; }
   .meta dt { font-size: 6.6pt; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: #8A847D; }
   .meta dd { font-size: 9pt; font-weight: 600; color: #1C1917; margin-top: 0.4mm; }
-  .meta dd.state-unpaid { color: #3730A3; } .meta dd.state-overdue { color: #B91C1C; }
+  .meta dd.state-unpaid { color: var(--c-main); } .meta dd.state-overdue { color: #B91C1C; }
   .meta dd.state-part_paid { color: #B45309; } .meta dd.state-paid { color: #047857; }
-  .meta dd.state-void { color: #78716C; } .meta dd.state-quotation { color: #7C3AED; }
+  .meta dd.state-void { color: #78716C; } .meta dd.state-quotation { color: var(--c-soft); }
 
   /* The security rule: one line of very fine repeating text. */
-  .micro { margin: 6mm 0 6.5mm; height: 3.2mm; border-top: 0.25mm solid #E4E0F5; border-bottom: 0.25mm solid #E4E0F5;
+  .micro { margin: 6mm 0 6.5mm; height: 3.2mm; border-top: 0.25mm solid var(--c-rule); border-bottom: 0.25mm solid var(--c-rule);
            overflow: hidden; white-space: nowrap; font-family: "RG Mono", monospace; font-size: 3.6pt;
-           line-height: 2.75mm; letter-spacing: 0.12em; color: #8B6FD6; }
+           line-height: 2.75mm; letter-spacing: 0.12em; color: var(--c-micro); }
   .micro span { color: #C8962E; }
 
   /* ── Parties ──────────────────────────────────────────── */
   .parties { display: grid; grid-template-columns: 1fr 1fr 1.15fr; gap: 7mm; margin-bottom: 7mm; }
-  .label { font-size: 6.6pt; font-weight: 700; letter-spacing: 0.16em; text-transform: uppercase; color: #7C3AED; margin-bottom: 1.8mm; }
+  .label { font-size: 6.6pt; font-weight: 700; letter-spacing: 0.16em; text-transform: uppercase; color: var(--c-main); margin-bottom: 1.8mm; }
   .party-name { font-size: 10pt; font-weight: 700; color: #14121F; margin-bottom: 1mm; letter-spacing: -0.005em; }
   .party-line { font-size: 8pt; color: #57534E; }
-  .trip { border-radius: 3mm; background: linear-gradient(160deg, #F7F5FF, #FBFAFE 70%); border: 0.25mm solid #ECE8FA; padding: 3.2mm 3.6mm; }
-  .trip .party-name .plate { font-family: "RG Mono", monospace; font-size: 7.4pt; font-weight: 700; color: #3730A3;
-                             background: #FFFFFF; border: 0.25mm solid #DCD5F5; border-radius: 1.2mm; padding: 0.3mm 1.4mm; margin-left: 1.2mm; vertical-align: 1px; }
+  .trip { border-radius: 3mm; background: linear-gradient(160deg, var(--c-tint), #FFFFFF 85%); border: 0.25mm solid var(--c-tint-line); padding: 3.2mm 3.6mm; }
+  .trip .party-name .plate { font-family: "RG Mono", monospace; font-size: 7.4pt; font-weight: 700; color: var(--c-text);
+                             background: #FFFFFF; border: 0.25mm solid var(--c-tint-line); border-radius: 1.2mm; padding: 0.3mm 1.4mm; margin-left: 1.2mm; vertical-align: 1px; }
   .trip-grid { display: grid; grid-template-columns: auto 1fr; column-gap: 3mm; row-gap: 0.6mm; font-size: 7.8pt; }
   .trip-grid .k { color: #8A847D; }
   .trip-grid .v { color: #1C1917; font-weight: 600; }
@@ -89,7 +114,7 @@
   table.paid { width: 100%; border-collapse: collapse; }
   table.paid td { padding: 1.7mm 0; border-bottom: 0.25mm dashed #E2DED8; font-size: 8pt; }
   table.paid td.r { text-align: right; font-weight: 600; }
-  table.paid .ref { font-family: "RG Mono", monospace; font-size: 7.4pt; color: #3730A3; font-weight: 600; }
+  table.paid .ref { font-family: "RG Mono", monospace; font-size: 7.4pt; color: var(--c-text); font-weight: 600; }
   .note { font-size: 8pt; color: #44403C; white-space: pre-line; }
   .muted { color: #8A847D; }
 
@@ -101,15 +126,21 @@
   table.sum td.r { text-align: right; color: #1C1917; font-weight: 600; }
   table.sum tr.total td { border-top: 0.4mm solid #14121F; padding-top: 2.6mm; font-size: 10.5pt; font-weight: 800; color: #14121F; }
   table.sum .why { display: block; font-size: 7pt; color: #8A847D; }
-  .due { margin-top: 3.4mm; border-radius: 3mm; padding: 3.6mm 4mm; color: #FFFFFF;
-         background: linear-gradient(135deg, #1E1B4B 0%, #3730A3 62%, #5B3FD9 100%);
+  /* The amount that matters, framed like a certificate instead of a filled block:
+     a brand-colour frame with a fine inner line, a faint tint, a gold thread at the foot. */
+  .due { --due-line: var(--c-main); --due-ink: var(--c-deep); --due-tint: var(--c-tint); --due-hair: var(--c-tint-line);
+         margin-top: 3.4mm; border-radius: 3mm; padding: 4mm 4.6mm 4.4mm; color: var(--due-ink);
+         background: linear-gradient(180deg, #FFFFFF 0%, var(--due-tint) 100%);
+         border: 0.35mm solid var(--due-line);
+         box-shadow: inset 0 0 0 0.9mm #FFFFFF, inset 0 0 0 1.15mm var(--due-hair);
          display: flex; justify-content: space-between; align-items: baseline; position: relative; overflow: hidden; }
-  .due::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 0.7mm; background: linear-gradient(90deg, #C8962E, #F1D27C, #C8962E); }
-  .due .dl { font-size: 7pt; font-weight: 700; letter-spacing: 0.16em; text-transform: uppercase; opacity: 0.85; }
-  .due .dv { font-size: 15pt; font-weight: 800; letter-spacing: -0.01em; }
-  .due .dv small { font-size: 8pt; font-weight: 700; opacity: 0.8; margin-right: 1mm; letter-spacing: 0.04em; }
-  .due.overdue { background: linear-gradient(135deg, #450A0A 0%, #991B1B 65%, #B91C1C 100%); }
-  .due.settled { background: linear-gradient(135deg, #022C22 0%, #065F46 60%, #047857 100%); }
+  .due::after { content: ""; position: absolute; left: 4.6mm; right: 4.6mm; bottom: 1.6mm; height: 0.45mm; border-radius: 0.3mm;
+                background: linear-gradient(90deg, rgba(200,150,46,0), #C8962E 18%, #F1D27C 50%, #C8962E 82%, rgba(200,150,46,0)); }
+  .due .dl { font-size: 7pt; font-weight: 700; letter-spacing: 0.16em; text-transform: uppercase; color: var(--due-line); }
+  .due .dv { font-size: 16pt; font-weight: 800; letter-spacing: -0.01em; }
+  .due .dv small { font-size: 8pt; font-weight: 700; color: var(--due-line); margin-right: 1mm; letter-spacing: 0.04em; }
+  .due.overdue { --due-line: #B91C1C; --due-ink: #7F1D1D; --due-tint: #FEF4F4; --due-hair: #F7D4D4; }
+  .due.settled { --due-line: #047857; --due-ink: #064E3B; --due-tint: #EFFAF5; --due-hair: #CDEBDD; }
 
   .void-mark { position: absolute; left: 0; right: 0; top: 118mm; text-align: center; font-size: 120pt; font-weight: 900;
                letter-spacing: 0.08em; color: #B91C1C; opacity: 0.07; transform: rotate(-24deg); z-index: 2; pointer-events: none; }
@@ -142,6 +173,7 @@
 </style>
 </head>
 <body>
+{% from "document_parts.html" import head_brand with context %}
 <div class="sheet">
   <div class="band band-top">{{ art_top | safe }}</div>
   <div class="band band-bottom">{{ art_bottom | safe }}</div>
@@ -150,13 +182,7 @@
   <div class="content">
     <header class="head">
       <div class="brand">
-        {% if agency.logo %}
-          <img src="{{ agency.logo }}" alt="{{ agency.name }}">
-          <div class="brand-name">{{ agency.name }}</div>
-        {% else %}
-          <img src="{{ platform_wordmark }}" alt="Rental Garage" style="max-height: 9mm;">
-          <div class="brand-name">{{ agency.name }}</div>
-        {% endif %}
+        {{ head_brand() }}
       </div>
       <div class="seal">{{ art_seal | safe }}</div>
     </header>

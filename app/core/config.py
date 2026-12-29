@@ -114,6 +114,11 @@ class Settings(BaseSettings):
     uploads_dir: str = "./uploads"
     google_maps_api_key: str = ""
     
+    # ── THE FREE TENANT (app/core/free_tenant.py) ──
+    # The one agency that gets everything free, whatever the plans say (Royride).
+    # Set on Render only; never in the code. Not set = no agency is free.
+    free_tenant_id: Optional[int] = None
+    
     # ─────────────────────────────────────────────────────────────────────────
     # ⚠️ SUPERADMIN PASSWORD - NO DEFAULT! Must be set in production.
     # ─────────────────────────────────────────────────────────────────────────
