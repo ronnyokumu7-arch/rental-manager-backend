@@ -19,6 +19,9 @@ BODY_TYPES = (
     "pickup", "van", "minibus", "coupe", "convertible",
 )
 MAX_SEATS = 60
+# Gearbox and fuel (stored as these keys; labels live in the frontend). Optional.
+TRANSMISSIONS = ("automatic", "manual")
+FUEL_TYPES = ("petrol", "diesel", "hybrid", "electric")
 
 
 class Vehicle(Base, AuditMixin):
@@ -84,6 +87,16 @@ class Vehicle(Base, AuditMixin):
     # ✅ NEW: Vehicle Features/Equipment List (JSON array of strings)
     # e.g., ["Spare Wheel", "Car Jack", "First Aid Kit", "Radio/Infotainment"]
     features = Column(JSON, nullable=True, default=list, server_default="[]")
+
+    # Agency website (app/website): what customers see on the agency's own site.
+    transmission = Column(String(20), nullable=True)   # one of TRANSMISSIONS
+    fuel_type = Column(String(20), nullable=True)      # one of FUEL_TYPES
+    # What the client pays for a whole month (empty = monthly hire not offered / ask).
+    monthly_rate = Column(Numeric(12, 2), nullable=True)
+    # What the client pays per day with one of the agency's drivers (empty = self-drive only).
+    chauffeur_daily_rate = Column(Numeric(10, 2), nullable=True)
+    # Listed on the agency's website. Off = never shown there, whatever else is true.
+    show_on_website = Column(Boolean, nullable=False, default=True, server_default="true")
     
     # Lifecycle & Metadata
     notes = Column(Text, nullable=True)
@@ -103,6 +116,10 @@ class Vehicle(Base, AuditMixin):
         CheckConstraint("year >= 1900", name="ck_vehicles_year_valid"),
         CheckConstraint("current_mileage >= 0", name="ck_vehicles_mileage_non_negative"),
         CheckConstraint("deposit_amount >= 0", name="ck_vehicles_deposit_non_negative"),
+        CheckConstraint("monthly_rate IS NULL OR monthly_rate > 0", name="ck_vehicles_monthly_rate_positive"),
+        CheckConstraint("chauffeur_daily_rate IS NULL OR chauffeur_daily_rate > 0", name="ck_vehicles_chauffeur_rate_positive"),
+        CheckConstraint("transmission IS NULL OR transmission IN ('automatic', 'manual')", name="ck_vehicles_transmission_valid"),
+        CheckConstraint("fuel_type IS NULL OR fuel_type IN ('petrol', 'diesel', 'hybrid', 'electric')", name="ck_vehicles_fuel_type_valid"),
         CheckConstraint("excess_amount IS NULL OR excess_amount >= 0", name="ck_vehicles_excess_amount_non_negative"),
         CheckConstraint("excess_percent IS NULL OR (excess_percent > 0 AND excess_percent <= 100)", name="ck_vehicles_excess_percent_range"),
         CheckConstraint("(supports_airport_transfer = false) OR (airport_transfer_base_rate > 0)", name="ck_vehicles_airport_transfer_base_rate_non_negative"),

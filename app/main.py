@@ -73,6 +73,8 @@ from app.routers import (
 
 from app.endpoints.health import router as agency_health_router
 from app.partners.router import router as partner_router
+from app.website.router import router as website_public_router
+from app.website.staff_router import router as website_staff_router
 from app.realtime.router import router as live_router
 from app.realtime.hub import hub as live_hub, listen_dsn
 
@@ -268,5 +270,8 @@ for router in routers:
 app.include_router(agency_health_router, prefix="/api/v1")
 # Partner portal: its own auth, its own tokens, isolated by RLS.
 app.include_router(partner_router, prefix="/api/v1")
+# The agency's own website: public (website key) and staff sides.
+app.include_router(website_public_router, prefix="/api/v1")
+app.include_router(website_staff_router, prefix="/api/v1")
 # Live change streams for every portal (Server-Sent Events).
 app.include_router(live_router, prefix="/api/v1")

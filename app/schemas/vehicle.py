@@ -14,6 +14,11 @@ BodyType = Literal[
 ]
 
 
+# Must match app.models.vehicles.TRANSMISSIONS / FUEL_TYPES (checked in tests).
+Transmission = Literal["automatic", "manual"]
+FuelType = Literal["petrol", "diesel", "hybrid", "electric"]
+
+
 class VehicleBase(BaseModel):
     """
     Base schema for Agency-managed vehicles.
@@ -59,6 +64,13 @@ class VehicleBase(BaseModel):
 
     # ✅ NEW: Vehicle Features/Equipment List
     features: Optional[List[str]] = Field(default=None, description="List of available features/equipment")
+
+    # Agency website: gearbox, fuel, monthly and with-driver prices, and whether it's listed.
+    transmission: Optional[Transmission] = None
+    fuel_type: Optional[FuelType] = None
+    monthly_rate: Optional[Decimal] = Field(default=None, gt=0, le=100_000_000, decimal_places=2)
+    chauffeur_daily_rate: Optional[Decimal] = Field(default=None, gt=0, le=100_000_000, decimal_places=2)
+    show_on_website: bool = True
 
     @field_validator("plate_number")
     @classmethod
@@ -121,7 +133,14 @@ class VehicleUpdate(BaseModel):
     # ✅ NEW: Agency can update features
     features: Optional[List[str]] = None
 
-    @field_validator("body_type", "seats", mode="before")
+    # Agency website: gearbox, fuel, monthly and with-driver prices, and whether it's listed.
+    transmission: Optional[Transmission] = None
+    fuel_type: Optional[FuelType] = None
+    monthly_rate: Optional[Decimal] = Field(default=None, gt=0, le=100_000_000, decimal_places=2)
+    chauffeur_daily_rate: Optional[Decimal] = Field(default=None, gt=0, le=100_000_000, decimal_places=2)
+    show_on_website: Optional[bool] = None
+
+    @field_validator("body_type", "seats", "show_on_website", mode="before")
     @classmethod
     def no_clearing(cls, v):
         # Once set, body type and seats can be changed but not removed.
