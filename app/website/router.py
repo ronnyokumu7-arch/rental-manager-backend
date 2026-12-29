@@ -20,6 +20,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.errors import BadRequestError, NotFoundError, RateLimitedError
 from app.core.limiter import limiter
+from app.core.phone import normalize_phone
+from app.core.standard_text import person_name
 from app.db.database import AsyncSessionLocal, get_db, set_system_rls_context
 from app.models.notifications import NotificationPriority, NotificationType
 from app.models.users import User, UserRole
@@ -220,11 +222,11 @@ async def site_enquiry(
         return_at=ret,
         flight=body.flight or None,
         quoted_total=body.quoted_total,
-        full_name=body.full_name,
-        phone=body.phone,
+        full_name=person_name(body.full_name),
+        phone=normalize_phone(body.phone),
         email=str(body.email).lower() if body.email else None,
-        emergency_name=body.emergency_name or None,
-        emergency_phone=body.emergency_phone or None,
+        emergency_name=person_name(body.emergency_name) or None,
+        emergency_phone=normalize_phone(body.emergency_phone) or None,
         message=body.message or None,
         ip_hash=visitor,
     )

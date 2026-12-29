@@ -229,7 +229,7 @@ def test_request_is_saved_for_this_agency_only_and_holds_no_car(site):
     payload = {
         "service": "self_drive", "group_key": "toyota-prado-7-seats", "pickup_place": "Utawala office",
         "pickup_at": (NOW + 2 * DAY).isoformat(), "return_at": (NOW + 5 * DAY).isoformat(),
-        "full_name": "Jane Wanjiru", "phone": "+254712345678", "customer_ip": "41.90.1.2",
+        "full_name": "jane  wanjiru", "phone": "0712 345 678", "customer_ip": "41.90.1.2",
     }
     res = site.post("/site/enquiries", json=payload, headers={"X-Site-Key": KEY_A})
     assert res.status_code == 201, res.text
@@ -240,7 +240,7 @@ def test_request_is_saved_for_this_agency_only_and_holds_no_car(site):
         engine = _engine()
         async with engine.begin() as conn:
             await conn.execute(text("SELECT set_config('app.tenant_id', :t, true)"), {"t": str(tenant)})
-            rows = (await conn.execute(text("SELECT tenant_id, car_label, ip_hash FROM website_enquiries"))).all()
+            rows = (await conn.execute(text("SELECT tenant_id, car_label, ip_hash, full_name, phone FROM website_enquiries"))).all()
             bookings = (await conn.execute(text("SELECT count(*) FROM bookings WHERE vehicle_id IN (9201, 9202) AND status <> 'cancelled'"))).scalar()
         await engine.dispose()
         return rows, bookings
@@ -248,6 +248,7 @@ def test_request_is_saved_for_this_agency_only_and_holds_no_car(site):
     rows_a, bookings = asyncio.run(read_as(9101))
     assert [(r[0], r[1]) for r in rows_a] == [(9101, "Toyota Prado · 7 seats")]
     assert rows_a[0][2] and "41.90" not in rows_a[0][2]
+    assert (rows_a[0][3], rows_a[0][4]) == ("Jane Wanjiru", "+254712345678")  # tidied like everywhere else
     assert bookings == 1  # only the seeded one: a request never books a car
     rows_b, _ = asyncio.run(read_as(9102))
     assert rows_b == []
