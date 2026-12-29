@@ -84,6 +84,13 @@ def stamp_image(
         fmt = (base.format or "PNG").upper()
         if fmt == "PDF" or base.mode not in ("RGB", "RGBA", "L"):
             return data
+        # Stamp at the size the file is stored at (storage shrinks to this
+        # anyway). At full phone size the four image layers below took
+        # ~200 MB for a moment; at 1600 px they take ~40 MB.
+        from app.services.image_processing import MAX_LONG_EDGE, draft_to_long_edge
+        draft_to_long_edge(base, MAX_LONG_EDGE)
+        if max(base.size) > MAX_LONG_EDGE:
+            base.thumbnail((MAX_LONG_EDGE, MAX_LONG_EDGE), Image.LANCZOS)
         base = base.convert("RGBA")
         w, h = base.size
 

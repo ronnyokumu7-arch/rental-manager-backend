@@ -5,7 +5,7 @@ Approving refuses while a live booking overlaps the days. Approving a service
 request also creates a maintenance task for that date, in the same save.
 """
 from decimal import Decimal
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends
@@ -14,9 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import BadRequestError, ConflictError, NotFoundError
-from app.core.timeutils import PLATFORM_TZ
 from app.db.database import get_db
-from app.models.task import Task, TaskCategory, TaskPriority, TaskStatus
 from app.models.users import User
 from app.models.vehicles import Vehicle
 from app.partners.agency.deps import require_partner_admin
@@ -205,24 +203,8 @@ async def approve_time_off(
         message=f"{car.plate_number} is kept free for {KIND_LABEL[row.kind]} on {days}." + (f" {note}" if note else ""),
         action="partner_time_off_approved",
     )
-    if row.kind == "service":
-        db.add(Task(
-            tenant_id=user.tenant_id,
-            user_id=user.id,
-            title=f"Service {car.plate_number} for its owner",
-            description=(
-                f"{partner.full_name} asked for {car.plate_number} to be serviced on {days}. "
-                "The car is kept free from bookings on these days."
-                + (f" Owner's note: {row.partner_note}" if row.partner_note else "")
-            ),
-            category=TaskCategory.maintenance,
-            status=TaskStatus.pending,
-            priority=TaskPriority.medium,
-            due_date=datetime.combine(row.starts_on, time(9, 0), tzinfo=PLATFORM_TZ),
-            is_system_generated=False,
-            target_type="vehicle",
-            target_id=car.id,
-        ))
+    # No task is made for a service request: automatic tasks are switched off
+    # for now (manual tasks stay). The car is still kept free on these days.
     await db.commit()
     await db.refresh(row)
     return await _out(db, user.tenant_id, row, car)

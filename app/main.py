@@ -103,14 +103,9 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         print(f"⚠️ Redis initialization warning: {e}")
 
-    # ✅ 3. Pre-warm the headless browser
-    if not settings.debug:
-        try:
-            from app.services.browser_pool import browser_pool
-            await browser_pool.get_browser()
-            print("✅ Headless Chrome is pre-warmed and ready for PDF generation!")
-        except Exception as e:
-            print(f"⚠️ Browser pre-warm warning: {e}")
+    # 3. Headless Chrome (contract PDFs) is NOT started here: it takes 200-300 MB
+    #    of a 512 MB server. It starts on the first PDF and closes when idle
+    #    (app/services/browser_pool.py).
 
     # ✅ 4. Start background scheduler
     start_scheduler()

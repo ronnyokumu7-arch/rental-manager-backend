@@ -1,6 +1,7 @@
 import asyncio
 import os
 import logging
+from contextlib import asynccontextmanager
 
 from pyppeteer import launch
 
@@ -13,6 +14,12 @@ SYSTEM_CHROMIUM_PATHS = [
     "/usr/bin/google-chrome",
 ]
 
+# Chrome takes 200-300 MB while open, on a 512 MB server. It starts when a PDF
+# is needed and closes after this many seconds without one (its memory goes
+# back at once: it is a separate program). The next PDF takes ~1-2 s longer.
+IDLE_CLOSE_SECONDS = int(os.getenv("PDF_BROWSER_IDLE_SECONDS", "120"))
+
+
 def _find_system_chromium():
     for path in SYSTEM_CHROMIUM_PATHS:
         if os.path.exists(path):
@@ -23,6 +30,40 @@ class BrowserPool:
     def __init__(self):
         self.browser = None
         self.lock = asyncio.Lock()
+        # One PDF at a time: two at once would double Chrome's memory.
+        self.render_lock = asyncio.Lock()
+        self._idle_handle = None
+
+    @asynccontextmanager
+    async def rendering(self):
+        """Wrap every PDF render: one at a time, and close Chrome when idle."""
+        async with self.render_lock:
+            self._cancel_idle_close()
+            try:
+                yield
+            finally:
+                self._schedule_idle_close()
+
+    def _cancel_idle_close(self):
+        if self._idle_handle is not None:
+            self._idle_handle.cancel()
+            self._idle_handle = None
+
+    def _schedule_idle_close(self):
+        self._cancel_idle_close()
+        loop = asyncio.get_running_loop()
+        self._idle_handle = loop.call_later(
+            IDLE_CLOSE_SECONDS, lambda: asyncio.ensure_future(self._close_if_idle())
+        )
+
+    async def _close_if_idle(self):
+        self._idle_handle = None
+        if self.render_lock.locked():
+            return  # a PDF is being made; it schedules the next check itself
+        async with self.lock:
+            if self.browser is not None:
+                await self._close_browser()
+                logger.info("💤 Headless Chrome closed after %ss without PDFs.", IDLE_CLOSE_SECONDS)
 
     async def get_browser(self, force_restart: bool = False):
         async with self.lock:
@@ -52,6 +93,19 @@ class BrowserPool:
                         "--no-first-run",
                         "--no-zygote",
                         "--disable-gpu",
+                        # Memory savers: one renderer, no background extras.
+                        "--renderer-process-limit=1",
+                        "--in-process-gpu",
+                        "--enable-features=NetworkServiceInProcess2",
+                        "--disable-extensions",
+                        "--disable-background-networking",
+                        "--disable-default-apps",
+                        "--disable-sync",
+                        "--disable-translate",
+                        "--mute-audio",
+                        "--no-default-browser-check",
+                        "--disable-features=site-per-process,TranslateUI,BackForwardCache",
+                        "--js-flags=--max-old-space-size=128",
                         # ❌ REMOVED: "--single-process" (causes CDP drops on Render)
                     ],
                 }
@@ -79,6 +133,7 @@ class BrowserPool:
             self.browser = None
 
     async def close(self):
+        self._cancel_idle_close()
         await self._close_browser()
         logger.info("✅ Headless Chrome closed gracefully.")
 

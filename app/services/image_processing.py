@@ -40,6 +40,21 @@ IMAGE_EXTENSIONS = {"jpg", "jpeg", "png", "webp", "heic", "heif", "avif", "bmp",
 PDF_EXTENSIONS = {"pdf"}
 
 
+def draft_to_long_edge(img, long_edge: int) -> None:
+    """Ask a JPEG to decode at the smallest built-in scale (1/2, 1/4, 1/8) that
+    still keeps its longest side at least `long_edge`. Other formats: no-op.
+    Call before load()."""
+    w, h = img.size
+    longest = max(w, h)
+    if longest <= long_edge:
+        return
+    k = long_edge / longest
+    try:
+        img.draft(img.mode, (max(1, int(w * k + 0.999)), max(1, int(h * k + 0.999))))
+    except Exception:
+        pass  # decoding at full size still works, just uses more memory
+
+
 async def process_upload(file: UploadFile, category: str = "compliance") -> Tuple[bytes, str]:
     """
     Process an uploaded file for storage.
@@ -75,6 +90,9 @@ async def process_upload(file: UploadFile, category: str = "compliance") -> Tupl
 
     try:
         img = Image.open(io.BytesIO(file_bytes))
+        # JPEGs decode straight at a reduced size (memory: a 12 MP photo is
+        # ~48 MB at full size). Never below MAX_LONG_EDGE, so quality is kept.
+        draft_to_long_edge(img, MAX_LONG_EDGE)
         img.load()  # force full decode so corrupt files fail here, not at storage
     except (UnidentifiedImageError, OSError, ValueError) as e:
         raise BadRequestError(message="We couldn't read that image. Choose a different file.")
@@ -84,6 +102,10 @@ async def process_upload(file: UploadFile, category: str = "compliance") -> Tupl
         img = ImageOps.exif_transpose(img)
     except Exception:
         pass  # no EXIF or unparseable — keep original orientation
+
+    # Shrink to the stored size before any other work (same result, far less memory).
+    if max(img.size) > MAX_LONG_EDGE:
+        img.thumbnail((MAX_LONG_EDGE, MAX_LONG_EDGE), Image.LANCZOS)
 
     # 2. Handle alpha channel (signature vs photo detection)
     if img.mode in ("RGBA", "LA", "P"):
@@ -95,7 +117,7 @@ async def process_upload(file: UploadFile, category: str = "compliance") -> Tupl
         # signature (ink on transparent background) — preserve as PNG.
         # Photos with alpha (rare) have <50% transparency → flatten to white.
         alpha = img.split()[-1]  # Extract alpha channel
-        transparent_pixels = sum(1 for px in alpha.getdata() if px < 128)
+        transparent_pixels = sum(alpha.histogram()[:128])  # alpha < 128
         total_pixels = img.width * img.height
         transparency_ratio = transparent_pixels / total_pixels
         
