@@ -23,7 +23,7 @@
   <dl class="meta">
     <div><dt>Received</dt><dd class="num">{{ payment.date }}</dd></div>
     <div><dt>For invoice</dt><dd class="mono">{{ number }}</dd></div>
-    <div><dt>Status</dt><dd class="state-paid">Received</dd></div>
+    <div><dt>Status</dt><dd class="state-{{ receipt_state }}">{{ receipt_status }}</dd></div>
     <div><dt>Booking</dt><dd class="mono">{{ trip.booking_number if trip and trip.booking_number else '—' }}</dd></div>
   </dl>
 </div>

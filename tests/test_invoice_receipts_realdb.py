@@ -182,6 +182,9 @@ def test_one_payment_receipt_shows_what_was_left(api):
     second = api.get("/payments/9704/receipt").text
     assert "RINV-3-P2" in second and "now paid in full" in second
     assert "PIN A009158579K" in second
+    # Seal and status: "PAID" only when the bill is cleared; a part payment says "RECEIVED".
+    assert 'state-part_paid">Part payment<' in first.text and ">RECEIVED<" in first.text and ">PAID<" not in first.text
+    assert 'state-paid">Paid in full<' in second and ">PAID<" in second and ">RECEIVED<" not in second
     assert _file(first) == "Receipt_RINV-3_9703.pdf"
 
 

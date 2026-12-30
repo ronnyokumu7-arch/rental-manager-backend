@@ -509,6 +509,10 @@ async def payment_receipt_context(payment: Payment, invoice: Invoice, db: AsyncS
     left = max(ZERO, _dec(invoice.amount_due) - after)
     receipt_no = f"{invoice.invoice_number}-P{len(earlier) + 1}"
     currency = payment.currency_code or ctx["currency"]
+    # "PAID" only when this payment clears the bill; a payment that leaves a balance
+    # says "RECEIVED", so no one reads a part payment as the whole bill paid.
+    settled = left <= 0
+    seal_state, seal_word, status = ("paid", "PAID", "Paid in full") if settled else ("part_paid", "RECEIVED", "Part payment")
     agency = ctx["agency"]["name"]
     ctx.update(
         {
@@ -526,12 +530,14 @@ async def payment_receipt_context(payment: Payment, invoice: Invoice, db: AsyncS
             "paid_before": money(before),
             "paid_after": money(after),
             "balance_after": money(left),
-            "settled": left <= 0,
+            "settled": settled,
+            "receipt_state": seal_state,
+            "receipt_status": status,
             "microtext": f"{agency} • {receipt_no} • {currency} {money(payment.amount)} • RENTAL GARAGE • ",
             **_art(
                 f"{invoice.tenant_id}:{invoice.invoice_number}:payment:{payment.id}",
-                "paid",
-                "RECEIVED",
+                seal_state,
+                seal_word,
                 day(payment.paid_at or payment.created_at),
                 f"{agency} · {receipt_no} · {currency} {money(payment.amount)}",
                 ctx["brand"],
