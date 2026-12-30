@@ -15,6 +15,18 @@ from test_contract_price import _discount, _load, _pdf, _public, _request, _sign
 
 pytestmark = [pytest.mark.asyncio, requires_test_db]
 
+
+@pytest.fixture(autouse=True)
+def no_rate_limit():
+    """These tests add and edit clauses many times a minute: past the routes' limits."""
+    from app.core.limiter import limiter
+
+    was = limiter.enabled
+    limiter.enabled = False
+    yield
+    limiter.enabled = was
+
+
 SIGNED = "Return the car with a full tank."
 LATER = "Return the car with any amount of fuel."
 
