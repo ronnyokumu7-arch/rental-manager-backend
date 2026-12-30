@@ -44,7 +44,8 @@ async def db():
     import app.models.airport_transfer  # noqa: F401  (Booking refers to it by name)
 
     tables = ["tenants", "users", "clients", "vehicles", "bookings", "invoices", "payments", "refunds",
-              "activity_logs", "contracts", "contract_versions", "tenant_profiles", "partner_time_off"]
+              "activity_logs", "contracts", "contract_versions", "tenant_profiles", "partner_time_off",
+              "tenant_policies"]  # a signed contract sent back keeps its clause wording
     async with fresh_database(tables, autoflush=False) as (session, _engine):
         from sqlalchemy import text
         from app.models.bookings import Booking, BookingStatus

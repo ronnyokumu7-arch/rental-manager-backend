@@ -31,6 +31,8 @@ class ContractVersion(Base, AuditMixin):
     client_signed_at = Column(DateTime(timezone=True), nullable=True)
     # The deposit and insurance terms that version was signed with.
     signed_terms = Column(JSON, nullable=True)
+    # The clause wording that version was signed with (app.services.contract_clauses).
+    signed_clauses = Column(JSON(none_as_null=True), nullable=True)  # None is stored as NULL
 
     # Why it was replaced, in plain words ("Return moved from 15 Jul to 13 Jul").
     reason = Column(String(300), nullable=True)

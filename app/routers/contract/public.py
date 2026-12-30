@@ -48,8 +48,7 @@ from app.services.contract_pdf import generate_contract_pdf
 from app.services.activity_logs.contract import ContractActivityLogger
 from app.services.storage import upload_file
 # ✅ NEW: Import to fetch the merged policy document (defaults + tenant overrides)
-from app.services import contract_price, contract_terms
-from app.services.business_policy import get_effective_policy_document
+from app.services import contract_clauses, contract_price, contract_terms
 
 router = APIRouter()
 
@@ -220,7 +219,7 @@ async def view_contract_public(request: Request, token: str, db=Depends(get_db))
     effective_policies = None
     if booking.tenant_id:
         try:
-            policy_doc = await get_effective_policy_document(db, booking.tenant_id)
+            policy_doc = await contract_clauses.for_contract(db, contract)  # as signed, else live
             policy_doc = contract_terms.apply_terms(
                 policy_doc, contract_terms.terms_for(contract, booking, booking.vehicle)
             )
@@ -355,6 +354,8 @@ async def sign_contract_public(
     contract_terms.freeze(contract, booking, await db.get(Vehicle, booking.vehicle_id) if booking.vehicle_id else None)
     # And the price, dates, client and car: a signed contract always reads as signed.
     contract_price.freeze(contract, await contract_price.live_snapshot(db, booking))
+    # And the clause wording: later edits to Business Policies never change it.
+    await contract_clauses.freeze(db, contract)
     contract.signed_by_client = True
     contract.client_signed_at = now
     contract.status = ContractStatus.signed

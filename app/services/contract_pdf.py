@@ -19,8 +19,7 @@ from app.models.tenants import Tenant
 from app.models.tenant_profile import TenantProfile
 from app.services.browser_pool import browser_pool
 from app.services.storage import get_backend
-from app.services import contract_price, contract_terms
-from app.services.business_policy import get_effective_policy_document
+from app.services import contract_clauses, contract_price, contract_terms
 from app.services.markdown_lite import markdown_to_html
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -142,7 +141,8 @@ async def generate_contract_pdf(contract: Contract, db: AsyncSession) -> bytes:
         company_signature_data_uri = await resolve_signature_data_uri(tenant_profile, "company_signature_path")
 
     # ✅ POLICY DOCUMENT: 3-category merged doc (defaults + overrides + custom clauses)
-    policy_doc = await get_effective_policy_document(db, loaded_contract.tenant_id)
+    # The clause wording as signed (contract_clauses), else the agency's wording now.
+    policy_doc = await contract_clauses.for_contract(db, loaded_contract)
     # The deposit and the car's insurance/excess filled in (frozen once signed).
     policy_doc = contract_terms.apply_terms(policy_doc, contract_terms.terms_for(loaded_contract, booking, vehicle))
 

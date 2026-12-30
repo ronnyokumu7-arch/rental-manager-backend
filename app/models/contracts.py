@@ -59,6 +59,9 @@ class Contract(Base, AuditMixin):
     # The deposit and the car's insurance/excess as they were when the client
     # signed (app.services.contract_terms). Unsigned contracts show the live figures.
     signed_terms = Column(JSON, nullable=True)
+    # The clause wording as the client signed it (app.services.contract_clauses).
+    # Unsigned contracts show the agency's live wording.
+    signed_clauses = Column(JSON(none_as_null=True), nullable=True)  # None is stored as NULL
     
     # Relationships
     booking = relationship("Booking", back_populates="contract", foreign_keys=[booking_id])

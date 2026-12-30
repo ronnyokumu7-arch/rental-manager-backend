@@ -30,6 +30,7 @@ from app.services.business_policy import (
     default_document,
     get_effective_policy_document,
 )
+from app.services import contract_clauses
 from app.services.cache import invalidate_contract_cache
 from app.services.activity_log import ActivityLogService
 
@@ -136,6 +137,8 @@ async def create_policy(
                 message="This clause is already customized. Update the existing policy instead.",
             )
 
+    # Signed contracts keep the wording they were signed with (contract_clauses).
+    await contract_clauses.protect_signed(db, current_user.tenant_id)
     policy = TenantPolicy(**payload.model_dump(), tenant_id=current_user.tenant_id)
     db.add(policy)
     try:
@@ -176,6 +179,8 @@ async def update_policy(
     current_user: User = tenant_admin_only,
 ):
     policy = await get_authorized_policy_async(policy_id, current_user, db)
+    # Signed contracts keep the wording they were signed with (contract_clauses).
+    await contract_clauses.protect_signed(db, current_user.tenant_id)
     for field, value in payload.model_dump(exclude_unset=True).items():
         setattr(policy, field, value)
     await db.commit()
@@ -204,6 +209,8 @@ async def toggle_policy(
     current_user: User = tenant_admin_only,
 ):
     policy = await get_authorized_policy_async(policy_id, current_user, db)
+    # Signed contracts keep the wording they were signed with (contract_clauses).
+    await contract_clauses.protect_signed(db, current_user.tenant_id)
     policy.is_active = not policy.is_active
     await db.commit()
     await db.refresh(policy)
@@ -231,6 +238,8 @@ async def delete_policy(
     current_user: User = tenant_admin_only,
 ):
     policy = await get_authorized_policy_async(policy_id, current_user, db)
+    # Signed contracts keep the wording they were signed with (contract_clauses).
+    await contract_clauses.protect_signed(db, current_user.tenant_id)
     await db.delete(policy)
     await db.commit()
 
