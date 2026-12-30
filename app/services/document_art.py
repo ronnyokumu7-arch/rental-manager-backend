@@ -120,14 +120,17 @@ def band(seed: str, *, height: float = 46.0, bottom: bool = False, brand: str = 
         "<defs>"
         + "".join(
             f'<linearGradient id="rgBandFade{fam}" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="{W}" y2="0">'
-            f'<stop offset="0" stop-color="{c}" stop-opacity="0.04"/>'
-            f'<stop offset="0.45" stop-color="{c}" stop-opacity="0.22"/>'
+            # Clear on the left, where the QR, logo and their text sit; strong at the right.
+            f'<stop offset="0" stop-color="{c}" stop-opacity="0"/>'
+            f'<stop offset="0.36" stop-color="{c}" stop-opacity="0.02"/>'
+            f'<stop offset="0.6" stop-color="{c}" stop-opacity="0.22"/>'
             f'<stop offset="1" stop-color="{c}" stop-opacity="0.55"/></linearGradient>'
             for fam, c in enumerate((pal["b"], pal["a"]))
         )
         + f'<linearGradient id="rgBandGold" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="{W}" y2="0">'
         f'<stop offset="0" stop-color="{GOLD}" stop-opacity="0"/>'
-        f'<stop offset="0.5" stop-color="{GOLD}" stop-opacity="0.5"/>'
+        f'<stop offset="0.42" stop-color="{GOLD}" stop-opacity="0"/>'
+        f'<stop offset="0.66" stop-color="{GOLD}" stop-opacity="0.5"/>'
         f'<stop offset="1" stop-color="{GOLD}" stop-opacity="0.9"/></linearGradient>'
         "</defs>"
     )

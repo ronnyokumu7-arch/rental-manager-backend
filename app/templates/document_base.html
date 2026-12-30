@@ -33,9 +33,6 @@
   /* ── Head: logo, seal ─────────────────────────────────── */
   .head { display: flex; justify-content: space-between; align-items: flex-start; height: 40mm; }
   .brand { padding-top: 3mm; position: relative; }
-  /* The pattern fades out behind the logo, so a logo on a white box doesn't sit on lines. */
-  .brand::before { content: ""; position: absolute; left: -14mm; right: -14mm; top: -8mm; bottom: -8mm; z-index: -1;
-                   background: radial-gradient(closest-side, #FFFFFF 62%, rgba(255,255,255,0.85) 78%, rgba(255,255,255,0)); }
   /* Royride's text logo, as on royride.com: grey "roy", petrol "ride", the open ring over the i. */
   .wordmark { display: inline-flex; align-items: baseline; font-family: "RG Wordmark", "RG Sans", sans-serif; font-weight: 700;
               letter-spacing: -0.03em; line-height: 1; font-size: 30pt; text-transform: lowercase; }
@@ -43,14 +40,15 @@
   .wordmark .wb { color: #005B7F; }
   .wordmark .wi { position: relative; }
   .wordmark .wi svg { position: absolute; left: 50%; top: 0.13em; width: 0.25em; height: 0.25em; transform: translateX(-10%); }
-  .qr-card { display: flex; gap: 3.4mm; align-items: center; }
-  .qr-card .qr { flex: none; width: 23mm; height: 23mm; padding: 1.8mm; background: #FFFFFF; border-radius: 2.4mm;
-                 border: 0.25mm solid var(--c-tint-line); box-shadow: 0 0.6mm 2.4mm rgba(20, 18, 31, 0.06); }
+  .qr-card { display: flex; gap: 0.6mm; align-items: center; margin-left: -3mm; }
+  /* The code as it is: no frame. A thin solid white margin (the page's own white) keeps
+     the faint line-work away from it, so phones always read it. */
+  .qr-card .qr { flex: none; width: 27mm; height: 27mm; padding: 3mm; background: #FFFFFF; }
   .qr-card .qr svg { display: block; width: 100%; height: 100%; }
   .qr-card .qt { font-size: 8.4pt; font-weight: 700; color: #14121F; }
   .qr-card .qn { font-size: 7.4pt; color: #57534E; margin-top: 0.6mm; max-width: 52mm; }
   .qr-card .qs { font-family: "RG Mono", monospace; font-size: 6.8pt; color: var(--c-text); margin-top: 1mm; letter-spacing: 0.02em; }
-  .head .qr-card .qr { width: 21mm; height: 21mm; }
+  .head .qr-card .qr { width: 25mm; height: 25mm; }
   /* The agency's logo, alone, in the space under the note (the QR sits at the top). */
   .sign-logo { margin-top: 21mm; }
   .sign-logo img { display: block; max-height: 13mm; max-width: 56mm; object-fit: contain; }
@@ -195,7 +193,7 @@
     <div class="foot-row">
       <div>Computer-generated {{ title | lower }}. No signature needed.</div>
       <div class="code">OFFICIAL SEAL {{ seal_code }}</div>
-      <div class="made">Issued with <img src="{{ platform_wordmark }}" alt="Rental Garage"></div>
+      <div class="made">Powered by <img src="{{ platform_wordmark }}" alt="Rental Garage"></div>
     </div>
   </footer>
 </div>
