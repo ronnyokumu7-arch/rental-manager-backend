@@ -120,7 +120,8 @@ async def test_signing_keeps_the_original_with_its_seal(db, monkeypatch):
     pdf = await contract_originals.fetch(original)
     assert pdf and hashlib.sha256(pdf).hexdigest() == original.sha256
     assert original.seal_code.encode() in pdf and original.version == 1 and original.template == "premium@1"
-    assert links[-1].endswith(f"/check/{contract.check_token}")  # the QR leads to the check page
+    # The QR leads to the check page on Rental Garage's website.
+    assert links[-1] == f"https://rentalgarage.co.ke/check/{contract.check_token}"
     assert (await _keep(db)).id == original.id  # kept once
 
 

@@ -20,6 +20,12 @@ from app.models.contracts import ContractStatus
 from app.services import contract_seal, contract_terms, document_art, invoice_pdf
 from app.services.invoice_pdf import day, day_time, money
 
+# Where a signed contract's QR leads: the check page on Rental Garage's own website
+# (user decision 2026-12-30), for every agency, Royride included. A record kept by
+# Rental Garage reads as independent of the agency. Same site as the emails' link
+# (app/services/_email/templates.py SITE_URL).
+CHECK_SITE = "https://rentalgarage.co.ke"
+
 # Seal and status for each state of the contract.
 STATES = {
     "signed": ("paid", "SIGNED", "Signed"),
@@ -80,7 +86,7 @@ def _qr(contract: Any, theme: dict, state: str) -> Optional[dict]:
     """Signed: the public check page, where the genuine versions are kept. Not yet
     signed: the signing link."""
     if state == "signed" and getattr(contract, "check_token", None):
-        url = app_url(f"/check/{contract.check_token}")
+        url = f"{CHECK_SITE}/check/{contract.check_token}"
         title, note = "Scan to check this agreement", "Shows if this copy is genuine and still valid."
     else:
         token = getattr(contract, "share_token", None)
