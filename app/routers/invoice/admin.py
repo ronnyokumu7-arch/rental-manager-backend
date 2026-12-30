@@ -380,6 +380,79 @@ async def download_invoice_pdf(
     )
 
 
+@router.get("/{invoice_id}/receipts", response_model=dict)
+@limiter.limit("60/minute")
+async def list_invoice_receipts(
+    request: Request,
+    invoice_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_active_subscription),
+):
+    """Every receipt of this invoice kept as an original (the first print of each),
+    with its status now: valid, replaced or cancelled. See receipt_originals."""
+    from app.services import receipt_originals
+
+    invoice = await _load_invoice_or_404(db, invoice_id, current_user.tenant_id)
+    rows = await receipt_originals.receipts(db, invoice)
+    return success_with_data(
+        title="Receipts",
+        message="Every receipt kept for this invoice.",
+        data={
+            "receipts": [
+                {
+                    "id": r["original"].id,
+                    "receipt_no": r["original"].receipt_no,
+                    "kind": r["original"].kind,
+                    "payment_id": r["original"].payment_id,
+                    "amount": format(r["original"].amount, "f"),
+                    "currency": r["original"].currency_code,
+                    "issued_at": r["original"].issued_at.isoformat() if r["original"].issued_at else None,
+                    "status": r["status"],
+                }
+                for r in rows
+            ]
+        },
+    )
+
+
+@router.get("/{invoice_id}/receipts/{receipt_id}/original")
+@limiter.limit("20/minute")
+async def download_receipt_original(
+    request: Request,
+    invoice_id: int,
+    receipt_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_active_subscription),
+):
+    """The receipt exactly as first printed and kept. Not a new drawing."""
+    from app.models.receipt_originals import ReceiptOriginal
+    from app.services import receipt_originals
+
+    invoice = await _load_invoice_or_404(db, invoice_id, current_user.tenant_id)
+    original = (
+        await db.execute(
+            select(ReceiptOriginal).where(
+                ReceiptOriginal.id == receipt_id,
+                ReceiptOriginal.invoice_id == invoice.id,
+                ReceiptOriginal.tenant_id == invoice.tenant_id,
+            )
+        )
+    ).scalars().first()
+    if original is None:
+        raise NotFoundError(title="Receipt Not Found", message="We couldn't find that receipt for this invoice.")
+    pdf = await receipt_originals.fetch(original)
+    if pdf is None:
+        raise ServerError(
+            title="Original Not Available",
+            message="We couldn't open the original just now. Please try again in a moment.",
+        )
+    return Response(
+        content=pdf,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="receipt-{original.receipt_no}-original.pdf"'},
+    )
+
+
 @router.post("/{invoice_id}/share-link", response_model=dict)
 @limiter.limit("20/minute")
 async def generate_invoice_share_link(

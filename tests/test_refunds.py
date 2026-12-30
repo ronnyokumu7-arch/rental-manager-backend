@@ -33,7 +33,7 @@ async def db():
     import app.models.airport_transfer  # noqa: F401  (Booking refers to it by name)
 
     tables = ["tenants", "users", "clients", "vehicles", "bookings", "invoices", "payments", "refunds", "booking_charges",
-              "activity_logs", "contracts"]
+              "activity_logs", "contracts", "receipt_originals"]
     async with fresh_database(tables, autoflush=False) as (session, _engine):
         from app.models.bookings import Booking, BookingStatus
         from app.models.clients import Client, ClientStatus

@@ -36,6 +36,7 @@ from app.routers import (
     contact_messages,
     link_previews,
     auth,
+    check,  # The public check page: agreements and receipts (rentalgarage.co.ke/check)
     bookings,
     client_auth,  # ✅ NEW: Client Portal Authentication
     client_portal,  # ✅ NEW: Client Portal self-service (bookings, etc.)
@@ -255,6 +256,7 @@ routers = [
     agency_requests,  # Demo requests from the landing site
     contact_messages,  # Questions from the landing site's contact form
     link_previews,  # Agency name + number for shared-link previews
+    check,
 ]
 
 # ✅ CLEAN: Register all routers without the blunt global block.

@@ -66,10 +66,8 @@ def _iso(value) -> Optional[str]:
     return value.isoformat() if value else None
 
 
-@router.get("/public/check/{token}", response_model=dict)
-@limiter.limit("30/minute")
-async def check_contract(request: Request, token: str, db=Depends(get_db)):
-    contract = await _by_check_token(db, token)
+async def agreement_data(db, contract: Contract) -> dict:
+    """What the check page shows for an agreement (also used by /check/{token})."""
     booking = await db.get(Booking, contract.booking_id)
     tenant = await db.get(Tenant, contract.tenant_id)
     shown = await contract_price.shown(db, contract, booking) if booking else {}
@@ -77,29 +75,33 @@ async def check_contract(request: Request, token: str, db=Depends(get_db)):
     client = shown.get("client") or {}
     period = shown.get("booking") or {}
     versions = await contract_originals.versions(db, contract)
+    return {
+        "agency": (getattr(tenant, "name", None) or "").upper() or None,
+        "contract_number": contract.contract_number,
+        "booking_number": getattr(booking, "booking_number", None),
+        "vehicle": " ".join(str(x) for x in (car.get("make"), car.get("model")) if x) or None,
+        "plate": car.get("plate_number"),
+        "renter": _short_name(client.get("full_name")),
+        "pickup_at": period.get("start_date"),
+        "return_at": period.get("end_date"),
+        "current_version": contract.version or 1,
+        "versions": [{**v, "signed_at": _iso(v["signed_at"]), "replaced_at": _iso(v["replaced_at"])} for v in versions],
+    }
+
+
+@router.get("/public/check/{token}", response_model=dict)
+@limiter.limit("30/minute")
+async def check_contract(request: Request, token: str, db=Depends(get_db)):
+    contract = await _by_check_token(db, token)
     return success_with_data(
         title="Agreement Found",
         message="Here is every version of this agreement and whether it is valid.",
-        data={
-            "agency": (getattr(tenant, "name", None) or "").upper() or None,
-            "contract_number": contract.contract_number,
-            "booking_number": getattr(booking, "booking_number", None),
-            "vehicle": " ".join(str(x) for x in (car.get("make"), car.get("model")) if x) or None,
-            "plate": car.get("plate_number"),
-            "renter": _short_name(client.get("full_name")),
-            "pickup_at": period.get("start_date"),
-            "return_at": period.get("end_date"),
-            "current_version": contract.version or 1,
-            "versions": [{**v, "signed_at": _iso(v["signed_at"]), "replaced_at": _iso(v["replaced_at"])} for v in versions],
-        },
+        data=await agreement_data(db, contract),
     )
 
 
-@router.post("/public/check/{token}/verify", response_model=dict)
-@limiter.limit("10/minute")
-async def verify_seal(request: Request, token: str, payload: SealCode, db=Depends(get_db)):
-    contract = await _by_check_token(db, token)
-    found = await contract_originals.match(db, contract, payload.seal_code)
+async def agreement_verify(db, contract: Contract, seal_code: str) -> dict:
+    found = await contract_originals.match(db, contract, seal_code)
     if not found:
         return success_with_data(
             title="No Match",
@@ -116,11 +118,14 @@ async def verify_seal(request: Request, token: str, payload: SealCode, db=Depend
     )
 
 
-@router.post("/public/check/{token}/original")
+@router.post("/public/check/{token}/verify", response_model=dict)
 @limiter.limit("10/minute")
-async def original_pdf(request: Request, token: str, payload: SealCode, db=Depends(get_db)):
-    contract = await _by_check_token(db, token)
-    found = await contract_originals.match(db, contract, payload.seal_code)
+async def verify_seal(request: Request, token: str, payload: SealCode, db=Depends(get_db)):
+    return await agreement_verify(db, await _by_check_token(db, token), payload.seal_code)
+
+
+async def agreement_original(db, contract: Contract, seal_code: str) -> Response:
+    found = await contract_originals.match(db, contract, seal_code)
     if not found:
         raise NotFoundError(
             title="No Match",
@@ -136,3 +141,9 @@ async def original_pdf(request: Request, token: str, payload: SealCode, db=Depen
         content=pdf, media_type="application/pdf",
         headers={"Content-Disposition": f'attachment; filename="contract-{contract.contract_number}-v{found.version}-original.pdf"'},
     )
+
+
+@router.post("/public/check/{token}/original")
+@limiter.limit("10/minute")
+async def original_pdf(request: Request, token: str, payload: SealCode, db=Depends(get_db)):
+    return await agreement_original(db, await _by_check_token(db, token), payload.seal_code)

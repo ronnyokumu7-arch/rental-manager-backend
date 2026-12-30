@@ -57,6 +57,7 @@ INSERT INTO payments (id, invoice_id, tenant_id, amount, currency_code, method, 
 """
 
 CLEAN = """
+DELETE FROM receipt_originals WHERE tenant_id IN (9701, 9702);
 DELETE FROM payments WHERE tenant_id IN (9701, 9702);
 DELETE FROM invoices WHERE tenant_id IN (9701, 9702);
 DELETE FROM bookings WHERE tenant_id IN (9701, 9702);
@@ -82,7 +83,7 @@ async def _system(sql, **params):
 
 
 @pytest.fixture
-def api(monkeypatch):
+def api(monkeypatch, tmp_path):
     import asyncio
 
     import app.models  # noqa: F401  (register every table, as the app does)
@@ -123,6 +124,13 @@ def api(monkeypatch):
         return html.encode()
 
     monkeypatch.setattr(invoice_pdf, "_print", html_instead_of_pdf)
+    # Kept receipt originals go to a temporary folder, never real storage.
+    from app.core.config import get_settings
+    from app.services import storage
+
+    monkeypatch.setattr(get_settings(), "uploads_dir", str(tmp_path))
+    monkeypatch.setattr(storage, "_get_upload_dir", lambda: tmp_path)
+    monkeypatch.setattr(storage, "get_backend", lambda: storage.LocalDiskBackend())
     app = FastAPI()
     app.state.limiter = limiter
     app.include_router(payment_router)
@@ -226,9 +234,10 @@ def test_qr_opens_the_invoice_page_and_keeps_one_link(api):
     assert shared.status_code == 200, shared.text
     assert shared.json()["share_token"] == token
     assert asyncio.run(_link(9701))[0] == token
-    # A paid invoice's receipt and each payment's receipt carry it too.
-    assert "Scan to view online" in api.get("/invoices/9703/pdf").text
-    assert "Scan to view online" in api.get("/payments/9704/receipt").text
+    # Receipts (a paid invoice, each payment) open the check page instead (2026-12-30).
+    for page in (api.get("/invoices/9703/pdf").text, api.get("/payments/9704/receipt").text):
+        assert "Scan to check this receipt" in page and "rentalgarage.co.ke" in page
+        assert "Scan to view online" not in page and "Scan to pay" not in page
 
 
 def test_a_link_that_ran_out_is_replaced(api):
@@ -266,14 +275,16 @@ def test_two_looks_own_brand_now_rental_garage_branded_saved(api, monkeypatch):
     assert 'class="sign-logo"' not in page and "RECEIPT AGENCY A" in page.split("<h1")[0]
 
 
-def test_every_print_has_its_own_official_seal(api):
+def test_an_unpaid_invoice_gets_a_new_seal_a_receipt_keeps_its_own(api):
     import re
 
     seal = re.compile(r"OFFICIAL SEAL ([A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4})")
     first = seal.search(api.get("/invoices/9701/pdf").text).group(1)
     again = seal.search(api.get("/invoices/9701/pdf").text).group(1)
     receipt = seal.search(api.get("/payments/9704/receipt").text).group(1)
-    assert len({first, again, receipt}) == 3  # the same invoice twice: two different seals
+    receipt_again = seal.search(api.get("/payments/9704/receipt").text).group(1)
+    assert first != again  # the same unpaid invoice twice: two different seals
+    assert receipt == receipt_again and receipt not in (first, again)  # a receipt: one seal, every print
 
 
 def test_the_invoices_internal_note_is_never_printed(api):

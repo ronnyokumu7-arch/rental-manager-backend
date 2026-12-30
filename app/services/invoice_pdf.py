@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import logging
 import uuid
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -42,7 +43,7 @@ from app.models.payments import Payment, PaymentStatus
 from app.models.tenant_profile import TenantProfile
 from app.models.tenants import Tenant
 from app.models.vehicles import Vehicle
-from app.services import document_art
+from app.services import document_art, receipt_originals
 from app.services.browser_pool import browser_pool
 from app.services.contract_price import price_lines
 
@@ -230,6 +231,20 @@ def _qr(url: Optional[str], state: str, theme: dict) -> Optional[dict]:
     return {"svg": _qr_svg(url, theme["deep"]), "title": title, "note": note, "site": urlsplit(url).netloc}
 
 
+def _check_qr(invoice: Invoice, theme: dict) -> dict:
+    """A receipt's QR: the public check page on rentalgarage.co.ke (same site as the
+    agreement check), where the kept receipts of this invoice and their status are."""
+    from app.services.contract_formal import CHECK_SITE
+
+    url = f"{CHECK_SITE}/check/{invoice.check_token}"
+    return {
+        "svg": _qr_svg(url, theme["deep"]),
+        "title": "Scan to check this receipt",
+        "note": "Shows if this copy is genuine and still valid.",
+        "site": urlsplit(url).netloc,
+    }
+
+
 def money_state(invoice: Invoice) -> str:
     if invoice.status == InvoiceStatus.void:
         return "void"
@@ -329,10 +344,12 @@ def _trip(booking, vehicle) -> Optional[dict]:
     }
 
 
-def _art(seed: str, state: str, label: str, sub: str, ring: str, brand: str) -> dict:
-    """The line-work and the official seal: a new seal for every print, and the
-    drawing follows the seal, so no two copies look the same."""
-    code = document_art.seal_code()
+def _art(seed: str, state: str, label: str, sub: str, ring: str, brand: str,
+         code: Optional[str] = None) -> dict:
+    """The line-work and the official seal; the drawing follows the seal. A receipt
+    passes its own code (receipt_originals), the same on every print; anything else
+    gets a new seal for every print, so no two copies look the same."""
+    code = code or document_art.seal_code()
     seed = f"{seed}:{code}"
     return {
         "art_top": document_art.band(seed, brand=brand),
@@ -378,6 +395,8 @@ async def _context(invoice: Invoice, db: AsyncSession) -> dict:
     theme = THEMES[brand]
     is_receipt = state == "paid"
     paid_on = day(invoice.paid_at or (payments[-1].paid_at if payments else None))
+    # A paid invoice is a receipt: its own seal code, kept original and check QR.
+    receipt_code = receipt_originals.paid_code(invoice, payments) if is_receipt else None
     seal_sub = {
         "paid": paid_on,
         "part_paid": f"{money(max(ZERO, total - paid))} left",
@@ -441,7 +460,7 @@ async def _context(invoice: Invoice, db: AsyncSession) -> dict:
         "brand": brand,
         "style": style,
         "theme": theme,
-        "qr": _qr(await _share_url(invoice, db), state, theme),
+        "qr": _check_qr(invoice, theme) if receipt_code else _qr(await _share_url(invoice, db), state, theme),
         "microtext": f"{agency} • {invoice.invoice_number} • {currency} {money(total)} • RENTAL GARAGE • ",
         "fonts": _FONTS,
         "platform_wordmark": _RG_WORDMARK,
@@ -452,7 +471,16 @@ async def _context(invoice: Invoice, db: AsyncSession) -> dict:
             seal_sub,
             f"{agency} · {invoice.invoice_number} · {currency} {money(total)}",
             brand,
+            code=receipt_code,
         ),
+        # What generate_invoice_pdf keeps as the original (not used by the template).
+        "keep": receipt_code and {
+            "payment": None,
+            "receipt_no": invoice.invoice_number,
+            "seal_code": receipt_code,
+            "amount": paid,
+            "issued_at": invoice.paid_at or (payments[-1].paid_at if payments else None) or invoice.updated_at,
+        },
     }
 
 
@@ -493,8 +521,24 @@ def render_payment_receipt_html(context: dict) -> str:
     return template_env.get_template("payment_receipt.html").render(**context)
 
 
+async def _keep(db: AsyncSession, invoice: Invoice, context: dict, pdf: bytes) -> None:
+    """The first print of a receipt is kept as its original, in this same request."""
+    keep = context.get("keep")
+    if not keep:
+        return
+    try:
+        async with db.begin_nested():
+            await receipt_originals.remember(db, invoice=invoice, pdf=pdf, **keep)
+    except Exception:
+        # Never stops the download: nothing was kept, so the next print tries again.
+        logging.getLogger(__name__).exception("Could not keep the receipt original of invoice %s", invoice.id)
+
+
 async def generate_invoice_pdf(invoice: Invoice, db: AsyncSession) -> bytes:
-    return await _print(render_invoice_html(await _context(invoice, db)))
+    context = await _context(invoice, db)
+    pdf = await _print(render_invoice_html(context))
+    await _keep(db, invoice, context, pdf)
+    return pdf
 
 
 def invoice_file_name(invoice: Invoice) -> str:
@@ -511,6 +555,11 @@ async def payment_receipt_context(payment: Payment, invoice: Invoice, db: AsyncS
     after = before + _dec(payment.amount)
     left = max(ZERO, _dec(invoice.amount_due) - after)
     receipt_no = f"{invoice.invoice_number}-P{len(earlier) + 1}"
+    code = receipt_originals.payment_code(invoice, payment)
+    kept = await receipt_originals.stored(db, invoice.id, code)
+    if kept is not None:
+        # Every print of a receipt carries the number it was first issued with.
+        receipt_no = kept.receipt_no
     currency = payment.currency_code or ctx["currency"]
     # "PAID" only when this payment clears the bill; a payment that leaves a balance
     # says "RECEIVED", so no one reads a part payment as the whole bill paid.
@@ -537,6 +586,14 @@ async def payment_receipt_context(payment: Payment, invoice: Invoice, db: AsyncS
             "receipt_state": seal_state,
             "receipt_status": status,
             "microtext": f"{agency} • {receipt_no} • {currency} {money(payment.amount)} • RENTAL GARAGE • ",
+            "qr": _check_qr(invoice, ctx["theme"]) if code else ctx["qr"],
+            "keep": code and kept is None and {
+                "payment": payment,
+                "receipt_no": receipt_no,
+                "seal_code": code,
+                "amount": payment.amount,
+                "issued_at": payment.paid_at or payment.created_at,
+            },
             **_art(
                 f"{invoice.tenant_id}:{invoice.invoice_number}:payment:{payment.id}",
                 seal_state,
@@ -544,6 +601,7 @@ async def payment_receipt_context(payment: Payment, invoice: Invoice, db: AsyncS
                 day(payment.paid_at or payment.created_at),
                 f"{agency} · {receipt_no} · {currency} {money(payment.amount)}",
                 ctx["brand"],
+                code=code,
             ),
         }
     )
@@ -551,4 +609,7 @@ async def payment_receipt_context(payment: Payment, invoice: Invoice, db: AsyncS
 
 
 async def generate_payment_receipt_pdf(payment: Payment, invoice: Invoice, db: AsyncSession) -> bytes:
-    return await _print(render_payment_receipt_html(await payment_receipt_context(payment, invoice, db)))
+    context = await payment_receipt_context(payment, invoice, db)
+    pdf = await _print(render_payment_receipt_html(context))
+    await _keep(db, invoice, context, pdf)
+    return pdf

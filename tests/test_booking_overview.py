@@ -30,7 +30,7 @@ def _staff(tenant_id: int):
 async def db():
     import app.models.airport_transfer  # noqa: F401  (Booking refers to it by name)
 
-    tables = ["tenants", "users", "clients", "vehicles", "bookings", "contracts", "invoices", "payments", "refunds", "contract_versions", "contract_originals", "booking_charges", "activity_logs"]
+    tables = ["tenants", "users", "clients", "vehicles", "bookings", "contracts", "invoices", "payments", "refunds", "contract_versions", "contract_originals", "receipt_originals", "booking_charges", "activity_logs"]
     async with fresh_database(tables, autoflush=False) as (session, _engine):
         from app.models.activity_log import ActivityLog
         from app.models.bookings import Booking, BookingStatus

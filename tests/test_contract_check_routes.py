@@ -16,5 +16,11 @@ def test_the_app_serves_the_check_routes():
         ("POST", "/api/v1/contracts/public/check/{token}/verify"),
         ("POST", "/api/v1/contracts/public/check/{token}/original"),
         ("GET", "/api/v1/contracts/{contract_id}/versions/{version}/original"),
+        # One check page for agreements and receipts, and the agency's receipts (2026-12-30).
+        ("GET", "/api/v1/check/{token}"),
+        ("POST", "/api/v1/check/{token}/verify"),
+        ("POST", "/api/v1/check/{token}/original"),
+        ("GET", "/api/v1/invoices/{invoice_id}/receipts"),
+        ("GET", "/api/v1/invoices/{invoice_id}/receipts/{receipt_id}/original"),
     ):
         assert (method, path) in served, f"{method} {path} is not served"

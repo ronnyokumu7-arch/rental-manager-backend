@@ -1,4 +1,5 @@
 import enum
+import secrets
 from decimal import Decimal
 
 from sqlalchemy import (
@@ -13,6 +14,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import relationship
 
@@ -71,6 +73,14 @@ class Invoice(Base, AuditMixin):
     # Public Sharing
     share_token = Column(String(36), unique=True, nullable=True, index=True)
     share_token_expires_at = Column(DateTime(timezone=True), nullable=True)
+    # The permanent link of the public check page (receipt_originals), separate from the
+    # pay link above, which expires. Never shown in the app; it is the receipts' QR.
+    # The check page link (rentalgarage.co.ke/check/<token>); the database makes one
+    # too (migration f3b5d7e9a1c4), so every insert has one.
+    check_token = Column(
+        String(64), nullable=False, unique=True, default=lambda: secrets.token_urlsafe(32),
+        server_default=text("replace(gen_random_uuid()::text, '-', '') || replace(gen_random_uuid()::text, '-', '')"),
+    )
 
     # Relationships
     booking = relationship("Booking", back_populates="invoices", foreign_keys=[booking_id])

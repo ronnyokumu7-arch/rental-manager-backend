@@ -8,6 +8,7 @@ from starting (the SAME check Start trip runs), and its history.
 Same access as opening the booking; every query is pinned to the booking's
 own agency.
 """
+import logging
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any, Optional
@@ -35,6 +36,8 @@ from app.services.booking_lifecycle import BookingLifecycleService
 from app.services.booking_money import booking_money
 from app.routers.refunds import RefundOut, refund_out
 from ._helpers import get_authorized_booking_async
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -107,6 +110,19 @@ class OverviewPayment(BaseModel):
     reported_by_client: bool
     # Why the agency turned a reported payment down, if it did.
     rejected_reason: Optional[str] = None
+
+
+class OverviewReceipt(BaseModel):
+    """A receipt kept as its original (the first print): one payment's, or the paid
+    invoice's. Status now: valid, replaced or cancelled (see receipt_originals)."""
+    id: int
+    invoice_id: int
+    payment_id: Optional[int] = None
+    kind: str
+    receipt_no: str
+    amount: float
+    issued_at: Optional[datetime] = None
+    status: str
 
 
 REJECTED_PREFIX = "Not accepted by the agency: "
@@ -196,6 +212,7 @@ class BookingOverviewOut(BaseModel):
     invoices: list[OverviewInvoice]
     payments: list[OverviewPayment]
     refunds: list[RefundOut] = []
+    receipts: list[OverviewReceipt] = []
     money: Optional[OverviewMoney] = None
     readiness: OverviewReadiness
     history: list[OverviewEvent]
@@ -239,6 +256,14 @@ async def booking_overview(
         )
     ).scalars().all()
     invoice_ids = [inv.id for inv in invoices]
+    from app.services import receipt_originals
+    receipts = []
+    try:
+        # Its own savepoint: a problem here never takes the booking page down with it.
+        async with db.begin_nested():
+            receipts = [r for inv in invoices for r in await receipt_originals.receipts(db, inv)]
+    except Exception:
+        logger.exception("Could not load the kept receipts of booking %s", booking.id)
 
     payments = []
     if invoice_ids:
@@ -404,6 +429,19 @@ async def booking_overview(
             for p in payments
         ],
         refunds=[refund_out(r, name) for r, name in refund_rows],
+        receipts=[
+            OverviewReceipt(
+                id=r["original"].id,
+                invoice_id=r["original"].invoice_id,
+                payment_id=r["original"].payment_id,
+                kind=r["original"].kind,
+                receipt_no=r["original"].receipt_no,
+                amount=_money(r["original"].amount),
+                issued_at=r["original"].issued_at,
+                status=r["status"],
+            )
+            for r in receipts
+        ],
         money=OverviewMoney(
             currency_code=money.currency,
             charged=_money(money.charged),
