@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -8,6 +9,8 @@ from app.services import booking_lifecycle
 from app.services.booking_lifecycle import BookingLifecycleService
 from app.services.notification import NotificationService
 from app.services.notification_triggers import NotificationTriggers
+
+AGREED = datetime.now(timezone.utc) - timedelta(hours=2, minutes=5)
 
 
 class FlushOnlySession:
@@ -24,6 +27,8 @@ async def test_auto_completion_releases_vehicle_and_notifies(monkeypatch):
         booking_number="BK-42",
         status=BookingStatus.active,
         actual_return_at=None,
+        scheduled_return_at=AGREED,
+        end_date=AGREED,
     )
     vehicle = SimpleNamespace(status=VehicleStatus.rented, mileage_due=False)
     notified = []
@@ -55,7 +60,8 @@ async def test_auto_completion_releases_vehicle_and_notifies(monkeypatch):
 
     assert result is booking
     assert booking.status == BookingStatus.completed
-    assert booking.actual_return_at is not None
+    # The agreed return time, not "now": 2 hours late would be an extra partner day.
+    assert booking.actual_return_at == AGREED
     assert vehicle.status == VehicleStatus.available
     assert vehicle.mileage_due is True
     assert notified == [42]

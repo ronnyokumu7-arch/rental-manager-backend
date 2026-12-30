@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.errors import NotFoundError
+from app.core.free_tenant import keep_free_tenant_open
 from app.core.limiter import limiter
 from app.db.database import get_db
 from app.dependencies.auth import get_current_user
@@ -114,6 +115,7 @@ async def hard_delete_vault_tenant(
     db: AsyncSession = Depends(get_db),
     current_user: User = super_admin_only,
 ):
+    keep_free_tenant_open(tenant_id)
     stmt = select(Tenant).where(Tenant.id == tenant_id)
     result = await db.execute(stmt)
     tenant = result.scalars().first()

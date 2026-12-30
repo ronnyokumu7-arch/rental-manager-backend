@@ -25,6 +25,7 @@ from app.models.platform_settings import PlatformSettings
 from app.models.tenants import Tenant
 from app.models.users import User, UserRole
 from app.core.errors import PaymentRequiredError
+from app.core.free_tenant import is_free_tenant
 
 PLATFORM_TZ = ZoneInfo("Africa/Nairobi")
 DEFAULT_GRACE_DAYS = 3
@@ -41,7 +42,7 @@ async def require_not_commission_locked(
     # Super admins bypass the gate
     if current_user.role == UserRole.super_admin:
         return current_user
-    if current_user.tenant_id is None:
+    if current_user.tenant_id is None or is_free_tenant(current_user.tenant_id):
         return current_user
 
     # ✅ Trial exemption: free trips during the 30-day trial

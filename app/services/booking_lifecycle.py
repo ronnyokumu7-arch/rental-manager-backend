@@ -22,12 +22,14 @@ from typing import Optional
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import timeutils
 from app.core.errors import (
     BadRequestError,
     ValidationFailedError,
     ConflictError,
     NotFoundError,
 )
+from app.core.free_tenant import is_free_tenant
 from app.models.bookings import Booking, BookingStatus, CancellationReason, EarlyEndReason
 from app.models.clients import Client, ClientStatus
 from app.models.commission import CommissionEvent, CommissionStatus
@@ -624,6 +626,8 @@ class BookingLifecycleService:
         ✅ RATE: read from PlatformSettings (super-admin configurable).
         ✅ booking_id is unique → a trip can never be double-charged.
         """
+        if is_free_tenant(tenant_id):
+            return  # the free tenant never pays
         tenant = await db.get(Tenant, tenant_id)
         if not tenant:
             return  # No tenant → no commission
@@ -846,7 +850,11 @@ class BookingLifecycleService:
         vehicle = await cls._load_vehicle_locked(db, booking.vehicle_id, booking.tenant_id)
 
         booking.status = BookingStatus.completed
-        booking.actual_return_at = datetime.now(timezone.utc)
+        # Nobody said when the car really came back, so the agreed return time counts.
+        # Stamping "now" (2 hours late) gave the car's partner an extra paid day.
+        now = datetime.now(timezone.utc)
+        agreed = booking.scheduled_return_at or booking.end_date
+        booking.actual_return_at = min(timeutils.normalize(agreed), now) if agreed else now
 
         # ✅ Vehicle returns to the rentable pool; mileage flagged for operator logging
         vehicle.status = VehicleStatus.available

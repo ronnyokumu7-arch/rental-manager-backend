@@ -14,6 +14,7 @@ from app.services.cache import (
     set_cached_subscription_warning,
 )
 from app.core.errors import AuthorizationError
+from app.core.free_tenant import is_free_tenant
 
 
 async def get_tenant_subscription_status(
@@ -55,6 +56,9 @@ async def require_active_subscription(
 
     if not current_user.tenant_id:
         raise AuthorizationError(message="Your account is not associated with a rental business.")
+
+    if is_free_tenant(current_user.tenant_id):
+        return current_user  # never locked out, whatever its subscription says
 
     # ✅ ALWAYS FRESH: Explicitly fetch tenant (no caching for security enforcement)
     stmt = select(Tenant).where(Tenant.id == current_user.tenant_id)
@@ -98,7 +102,7 @@ async def get_subscription_warning(
     if current_user.role == UserRole.super_admin:
         return None
 
-    if not current_user.tenant_id:
+    if not current_user.tenant_id or is_free_tenant(current_user.tenant_id):
         return None
     
     # ✅ CACHED: Check Redis first (5-minute TTL)

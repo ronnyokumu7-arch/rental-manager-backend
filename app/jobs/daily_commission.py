@@ -20,6 +20,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.free_tenant import is_free_tenant
 from app.core.redis_client import get_redis
 from app.services.email import send_commission_statement
 from app.db.database import AsyncSessionLocal, set_system_rls_context
@@ -118,6 +119,9 @@ async def _run_routine_logic(db: AsyncSession, now: datetime) -> dict:
     for tenant_id, count, total, oldest_at in rows:
         # ✅ Per-tenant isolation: one bad row must not kill the whole run
         try:
+            if is_free_tenant(tenant_id):
+                stats["skipped"] += 1
+                continue  # never billed
             if oldest_at is None:
                 stats["skipped"] += 1
                 logger.warning(f"[daily_commission] tenant {tenant_id}: oldest trip date is NULL — skipped.")

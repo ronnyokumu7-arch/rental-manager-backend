@@ -24,6 +24,7 @@ from app.core.errors import (
     ServerError,
 )
 from app.db.database import get_db  # ✅ Updated to async DB path
+from app.core.free_tenant import keep_free_tenant_open
 from app.core.limiter import limiter   #  Rate limiter
 from app.dependencies.auth import get_current_user
 from app.dependencies.rbac import require_role
@@ -393,6 +394,9 @@ async def update_tenant(
             title="Lifecycle Field Protected",
             message=f"Lifecycle fields {sorted(forbidden)} cannot be changed here. Use the dedicated lifecycle endpoints instead.",
         )
+
+    if update_data.get("subscription_status") not in (None, SubscriptionStatus.active):
+        keep_free_tenant_open(tenant_id)
 
     for field, value in update_data.items():
         setattr(tenant, field, value)

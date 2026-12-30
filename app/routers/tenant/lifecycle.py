@@ -30,6 +30,7 @@ from app.core.errors import (
     ConflictError,
     NotFoundError,
 )
+from app.core.free_tenant import keep_free_tenant_open
 from app.db.database import get_db
 from app.core.limiter import limiter
 from app.dependencies.auth import get_current_user
@@ -84,6 +85,7 @@ async def suspend_tenant(
     current_user: User = super_admin_only,
 ):
     _guard_self(current_user, tenant_id, "suspend")
+    keep_free_tenant_open(tenant_id)
     tenant = await _load_tenant(db, tenant_id)
 
     if tenant.is_archived:
@@ -152,6 +154,7 @@ async def archive_tenant(
 ):
     """Moves tenant to Vault (soft delete) with a recorded reason."""
     _guard_self(current_user, tenant_id, "vault")
+    keep_free_tenant_open(tenant_id)
     tenant = await _load_tenant(db, tenant_id)
 
     if tenant.is_archived:
@@ -328,6 +331,7 @@ async def delete_tenant(
     current_user: User = super_admin_only,
 ):
     _guard_self(current_user, tenant_id, "delete")
+    keep_free_tenant_open(tenant_id)
     stmt = select(Tenant).where(Tenant.id == tenant_id)
     result = await db.execute(stmt)
     tenant = result.scalars().first()

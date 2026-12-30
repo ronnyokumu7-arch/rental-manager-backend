@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.config import get_settings
 from app.core.redis_client import get_redis
 from app.db.database import AsyncSessionLocal, set_system_rls_context
 from app.models.subscriptions import Subscription, SubscriptionStatus, PlanType, BillingCycle
@@ -30,6 +31,12 @@ async def run_subscription_lifecycle():
     Uses a Redis distributed lock to prevent duplicate execution across multiple workers/pods.
     Fail-soft: if Redis is unavailable, the job skips with a warning (does not crash).
     """
+    # This job can lock agencies out, and the free tenant must never be. Without the
+    # setting that says which agency that is, don't run at all.
+    if get_settings().free_tenant_id is None:
+        logger.error("FREE_TENANT_ID is not set: skipping the subscription lifecycle job.")
+        return
+
     # ✅ Get Redis client from centralized module (returns None if unavailable)
     redis_client = await get_redis()
     if redis_client is None:
@@ -94,6 +101,7 @@ async def run_subscription_lifecycle():
 async def _handle_trial_conversions(db: AsyncSession, now: datetime):
     """Convert free_trial → starter_trial when trial ends."""
     stmt = select(Subscription).options(selectinload(Subscription.tenant)).where(
+        Subscription.tenant_id != get_settings().free_tenant_id,
         Subscription.plan == PlanType.free_trial,
         Subscription.status == SubscriptionStatus.trial,
         Subscription.ends_at <= now,
@@ -127,6 +135,7 @@ async def _handle_trial_conversions(db: AsyncSession, now: datetime):
 async def _handle_expired_subscriptions(db: AsyncSession, now: datetime):
     """Move active/starter_trial subscriptions to past_due when they expire."""
     stmt = select(Subscription).options(selectinload(Subscription.tenant)).where(
+        Subscription.tenant_id != get_settings().free_tenant_id,
         Subscription.status.in_([
             SubscriptionStatus.active,
             SubscriptionStatus.starter_trial,
@@ -161,6 +170,7 @@ async def _handle_expired_subscriptions(db: AsyncSession, now: datetime):
 async def _handle_grace_period_expirations(db: AsyncSession, now: datetime):
     """Suspend tenants whose grace period has ended."""
     stmt = select(Subscription).options(selectinload(Subscription.tenant)).where(
+        Subscription.tenant_id != get_settings().free_tenant_id,
         Subscription.status == SubscriptionStatus.past_due,
         Subscription.grace_period_ends_at <= now,
     )
@@ -193,6 +203,7 @@ async def _handle_trial_ending_warnings(db: AsyncSession, now: datetime):
     warning_threshold = now + timedelta(days=7, hours=12)  # 7.4 days left rounds to 7
 
     stmt = select(Subscription).options(selectinload(Subscription.tenant)).where(
+        Subscription.tenant_id != get_settings().free_tenant_id,
         Subscription.status.in_([
             SubscriptionStatus.trial,
             SubscriptionStatus.starter_trial,

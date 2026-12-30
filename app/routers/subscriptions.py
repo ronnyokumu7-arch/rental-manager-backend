@@ -20,6 +20,7 @@ from app.core.errors import (
     UnprocessableEntityError,
 )
 from app.db.database import get_db
+from app.core.free_tenant import keep_free_tenant_open
 from app.core.limiter import limiter
 from app.dependencies.auth import get_current_user
 from app.dependencies.rbac import require_role
@@ -291,6 +292,7 @@ async def suspend_subscription(
             title="Already Suspended",
             message="This subscription is already suspended.",
         )
+    keep_free_tenant_open(sub.tenant_id)
     sub.status = SubscriptionStatus.suspended
     
     tenant_stmt = select(Tenant).where(Tenant.id == sub.tenant_id)
@@ -368,6 +370,7 @@ async def cancel_subscription(
             title="Already Cancelled",
             message="This subscription is already cancelled.",
         )
+    keep_free_tenant_open(sub.tenant_id)
     sub.status = SubscriptionStatus.cancelled
     
     tenant_stmt = select(Tenant).where(Tenant.id == sub.tenant_id)

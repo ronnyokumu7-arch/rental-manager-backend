@@ -3,13 +3,15 @@ import logging
 import uuid
 from datetime import datetime, timezone, timedelta
 
-from sqlalchemy import select, func
+from sqlalchemy import exists, func, select
 from sqlalchemy.orm import selectinload
 
 from app.core.redis_client import get_redis
 from app.db.database import AsyncSessionLocal, set_system_rls_context
 from app.models.bookings import Booking, BookingStatus
+from app.models.invoices import Invoice, InvoiceStatus
 from app.services.booking_lifecycle import BookingLifecycleService
+from app.services.booking_money import refunds_owed
 
 logger = logging.getLogger(__name__)
 
@@ -20,6 +22,7 @@ AUTO_END_GRACE_HOURS = 2  # ✅ Operator buffer to extend / follow up before aut
 async def run_booking_auto_archive():
     """
     Auto-archives old bookings (completed or cancelled, including no-shows).
+    Bookings with money still owed, by the client or back to them, stay where staff see them.
     Uses a Redis distributed lock to prevent duplicate execution across multiple workers/pods.
     Fail-soft: if Redis is unavailable, the job skips with a warning (does not crash).
 
@@ -69,9 +72,21 @@ async def run_booking_auto_archive():
                     Booking.status.in_(archivable_statuses),
                     Booking.is_archived == False,
                     Booking.updated_at <= cutoff,
+                    ~exists().where(
+                        Invoice.booking_id == Booking.id,
+                        Invoice.doc_type == "invoice",
+                        Invoice.status != InvoiceStatus.void,
+                        Invoice.amount_due > func.coalesce(Invoice.amount_paid, 0),
+                    ),
                 )
                 result = await db.execute(stmt)
                 bookings = result.scalars().all()
+                owed_back = {
+                    refund.booking_id
+                    for tenant_id in {b.tenant_id for b in bookings}
+                    for refund in await refunds_owed(db, tenant_id)
+                }
+                bookings = [b for b in bookings if b.id not in owed_back]
 
                 if not bookings:
                     logger.info("No bookings found to archive.")
