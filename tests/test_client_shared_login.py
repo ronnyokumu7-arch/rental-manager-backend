@@ -704,6 +704,17 @@ async def test_login_codes_are_hidden_from_agency_and_public_sessions(engine_db)
     from _realdb import TEST_DB
 
     session, engine = engine_db
+
+    # The check reads as a temporary database user it creates and removes. A test
+    # login without the right to create users (rolsuper or rolcreaterole) can't do
+    # that: skip with the reason instead of failing before anything is checked.
+    async with engine.connect() as conn:
+        can_make_users = (await conn.execute(text(
+            "SELECT rolsuper OR rolcreaterole FROM pg_roles WHERE rolname = current_user"
+        ))).scalar()
+    if not can_make_users:
+        pytest.skip("needs a test database login that can create users (superuser or CREATEROLE)")
+
     await _tenant(session, 1, "Alpha Rentals")
     await _client(session, client_id=10, tenant_id=1)
     await _code_login(session, remember=True)  # one login row and one device (no agency)
