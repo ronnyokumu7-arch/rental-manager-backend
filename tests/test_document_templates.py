@@ -1,10 +1,11 @@
 """Which contract template each agency gets, and signed contracts keep theirs (2026-12-30).
 
 Plans: pay as you go and Starter get Classic; Pro and Enterprise get Premium; the
-free tenant (Royride) always gets the best one, including one in preview. Until
-Premium is ready, only Royride gets it (the preview); everyone else gets Classic. A signed contract is drawn on the template it was
-signed on, whatever its agency's plan becomes; one signed before templates existed
-is Classic 1. See app/services/document_templates.py.
+free tenant (Royride) always gets the best one, including one in preview. During the
+launch promotion (PROMOTION, 2026-12-30) every agency gets the best ready one free,
+and the plans only decide once it is off. A signed contract is drawn on the template
+it was signed on, whatever its agency's plan becomes or the promotion does; one
+signed before templates existed is Classic 1. See app/services/document_templates.py.
 
 The real-database tests need a THROWAWAY Postgres: see tests/_realdb.py. They reuse
 the contract price setup (tests/test_contract_price.py).
@@ -20,11 +21,9 @@ from app.services import document_templates as dt
 
 
 @pytest.fixture
-def premium_ready(monkeypatch):
-    """Premium as it will be once approved."""
-    templates = dict(dt.CONTRACT_TEMPLATES)
-    templates[dt.PREMIUM] = replace(templates[dt.PREMIUM], ready=True)
-    monkeypatch.setattr(dt, "CONTRACT_TEMPLATES", templates)
+def plans_decide(monkeypatch):
+    """The launch promotion turned off: the plans are in charge again."""
+    monkeypatch.setattr(dt, "PROMOTION", False)
 
 
 @pytest.fixture
@@ -34,10 +33,19 @@ def royride(monkeypatch):
 
 # ── Who gets what ────────────────────────────────────────────────────────────────
 
-def test_until_premium_is_ready_only_royride_previews_it(royride):
+def test_during_the_promotion_every_agency_gets_premium_free(royride):
+    assert dt.PROMOTION is True and dt.CONTRACT_TEMPLATES[dt.PREMIUM].ready
     for plan in ("pay_as_you_go", "starter", "pro", "enterprise", "free_trial", None):
-        assert dt.contract_choice(2, plan) == dt.Choice(dt.CLASSIC, dt.PLAN)
-    assert dt.contract_choice(1, "pro") == dt.Choice(dt.PREMIUM, dt.FREE)
+        assert dt.contract_choice(2, plan) == dt.Choice(dt.PREMIUM, dt.PROMO)
+    assert dt.contract_choice(1, "starter") == dt.Choice(dt.PREMIUM, dt.FREE)  # Royride: free, not promotion
+
+
+def test_the_promotion_never_hands_out_a_template_still_in_preview(royride, monkeypatch):
+    templates = dict(dt.CONTRACT_TEMPLATES)
+    templates[dt.PREMIUM] = replace(templates[dt.PREMIUM], ready=False, preview=True)
+    monkeypatch.setattr(dt, "CONTRACT_TEMPLATES", templates)
+    assert dt.contract_choice(2, "pro") == dt.Choice(dt.CLASSIC, dt.PROMO)
+    assert dt.contract_choice(1, "pro") == dt.Choice(dt.PREMIUM, dt.FREE)  # Royride still previews it
 
 
 def test_without_a_preview_royride_gets_the_best_ready_one(royride, monkeypatch):
@@ -47,7 +55,7 @@ def test_without_a_preview_royride_gets_the_best_ready_one(royride, monkeypatch)
     assert dt.contract_choice(1, "pro") == dt.Choice(dt.CLASSIC, dt.FREE)
 
 
-def test_the_plan_table_once_premium_is_ready(premium_ready, royride):
+def test_the_plan_table_once_the_promotion_is_off(plans_decide, royride):
     assert dt.contract_choice(2, "pay_as_you_go").key == dt.CLASSIC
     assert dt.contract_choice(2, "starter").key == dt.CLASSIC
     assert dt.contract_choice(2, "pro").key == dt.PREMIUM
@@ -56,12 +64,12 @@ def test_the_plan_table_once_premium_is_ready(premium_ready, royride):
     assert dt.contract_choice(2, "some_new_plan").key == dt.CLASSIC
 
 
-def test_royride_gets_the_best_whatever_its_plan(premium_ready, royride):
+def test_royride_gets_the_best_whatever_its_plan(plans_decide, royride):
     for plan in ("pay_as_you_go", "starter", "pro", None):
         assert dt.contract_choice(1, plan) == dt.Choice(dt.PREMIUM, dt.FREE)
 
 
-def test_without_the_free_tenant_setting_no_agency_is_free(premium_ready):
+def test_without_the_free_tenant_setting_no_agency_is_free(plans_decide):
     assert dt.contract_choice(1, "starter") == dt.Choice(dt.CLASSIC, dt.PLAN)
 
 
@@ -97,7 +105,7 @@ async def _plan(db, plan):
 
 @requires_test_db
 @pytest.mark.asyncio
-async def test_signing_records_the_template_and_a_plan_change_never_moves_it(db, monkeypatch, premium_ready):
+async def test_signing_records_the_template_and_a_plan_change_never_moves_it(db, monkeypatch, plans_decide):
     seen = _drawn(monkeypatch)
     await _plan(db, "pro")
     await _pdf(db, monkeypatch)
@@ -112,7 +120,20 @@ async def test_signing_records_the_template_and_a_plan_change_never_moves_it(db,
 
 @requires_test_db
 @pytest.mark.asyncio
-async def test_signed_before_templates_stays_classic(db, monkeypatch, premium_ready):
+async def test_signed_during_the_promotion_keeps_premium_after_it_ends(db, monkeypatch):
+    seen = _drawn(monkeypatch)
+    await _plan(db, "pay_as_you_go")
+    await _sign(db)
+    contract, _b = await _load(db)
+    assert (contract.template, contract.template_source) == (dt.PREMIUM, dt.PROMO)
+    monkeypatch.setattr(dt, "PROMOTION", False)  # later: the plans decide again
+    await _pdf(db, monkeypatch)
+    assert seen[-1] == dt.PREMIUM  # signed on Premium: stays Premium
+
+
+@requires_test_db
+@pytest.mark.asyncio
+async def test_signed_before_templates_stays_classic(db, monkeypatch, plans_decide):
     seen = _drawn(monkeypatch)
     await _sign(db)
     contract, _b = await _load(db)
@@ -125,7 +146,7 @@ async def test_signed_before_templates_stays_classic(db, monkeypatch, premium_re
 
 @requires_test_db
 @pytest.mark.asyncio
-async def test_a_kept_version_keeps_its_template_and_the_new_one_follows_the_plan(db, monkeypatch, premium_ready):
+async def test_a_kept_version_keeps_its_template_and_the_new_one_follows_the_plan(db, monkeypatch, plans_decide):
     seen = _drawn(monkeypatch)
     await _discount(db, "16000")
     await _sign(db)  # signed on Classic (plan free_trial)
@@ -153,6 +174,7 @@ async def test_royride_previews_premium_and_classic_prints_as_before(db, monkeyp
     assert (contract.template, contract.template_source) == (dt.PREMIUM, dt.FREE)
 
     monkeypatch.setattr(dt, "is_free_tenant", lambda tenant_id: False)  # any other agency
+    monkeypatch.setattr(dt, "PROMOTION", False)  # on a plan that gives Classic
     contract.template = contract.template_source = None
     contract.signed_by_client = False
     from app.models.contracts import ContractStatus

@@ -6,11 +6,15 @@ may use a template is decided here, in one place:
 
   - the free tenant (Royride, app/core/free_tenant.py) always gets the best one,
     including one still in preview;
+  - while the launch promotion is on (PROMOTION), every agency gets the best ready
+    one free (user decision 2026-12-30: "let everyone use everything for free now,
+    but keep them as pro features anyway");
   - otherwise the agency's plan decides (PLAN_CONTRACT);
   - later: a single use bought in the store (source "purchase").
 
 Every signed contract records the template and how the agency got it ("free",
-"plan", later "purchase"), which is also the record of what sells. A contract with
+"promotion", "plan", later "purchase"), which is also the record of what sells.
+Turning the promotion off never changes a signed contract. A contract with
 nothing recorded was made before templates existed: it is Classic 1, the only one
 there was.
 """
@@ -39,9 +43,9 @@ class Template:
 CONTRACT_TEMPLATES = {
     # Today's contract, unchanged since before templates existed.
     CLASSIC: Template(CLASSIC, "Classic", "contract_premium.html", ready=True),
-    # The formal contract (app/services/contract_formal.py). Royride previews it first;
-    # Pro and Enterprise get it once the user sets ready=True.
-    PREMIUM: Template(PREMIUM, "Premium", "contract_formal.html", ready=False, preview=True),
+    # The formal contract (app/services/contract_formal.py). Approved for every agency
+    # 2026-12-30 after Royride's preview; a Pro and Enterprise feature (PLAN_CONTRACT).
+    PREMIUM: Template(PREMIUM, "Premium", "contract_formal.html", ready=True),
 }
 
 # Best first: the free tenant gets the first one that is ready.
@@ -56,14 +60,19 @@ PLAN_CONTRACT = {
     "enterprise": PREMIUM,
 }
 
+# The launch promotion: every agency gets every template free, whatever its plan.
+# The plans above stay as they are, so turning this off puts them back in charge.
+PROMOTION = True
+
 FREE = "free"
+PROMO = "promotion"
 PLAN = "plan"
 
 
 @dataclass(frozen=True)
 class Choice:
     key: str
-    source: str  # FREE or PLAN (later also "purchase")
+    source: str  # FREE, PROMO or PLAN (later also "purchase")
 
 
 def _ready(key: Optional[str], *, free: bool = False) -> bool:
@@ -76,6 +85,9 @@ def contract_choice(tenant_id: Optional[int], plan: Optional[str]) -> Choice:
     if is_free_tenant(tenant_id):
         best = next(key for key in CONTRACT_BEST_FIRST if _ready(key, free=True))
         return Choice(best, FREE)
+    if PROMOTION:
+        best = next(key for key in CONTRACT_BEST_FIRST if _ready(key))
+        return Choice(best, PROMO)
     key = PLAN_CONTRACT.get((plan or "").strip().lower(), CLASSIC)
     return Choice(key if _ready(key) else CLASSIC, PLAN)
 
