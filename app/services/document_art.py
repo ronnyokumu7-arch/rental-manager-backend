@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import math
 import random
+import secrets
 from html import escape
 
 GOLD = "#C8962E"
@@ -51,10 +52,16 @@ def _rng(seed: str) -> random.Random:
     return random.Random(int(hashlib.sha256(seed.encode()).hexdigest()[:16], 16))
 
 
-def pattern_code(seed: str) -> str:
-    """A short name for the pattern, printed small at the foot of the page."""
-    h = hashlib.sha256(("rg-pattern:" + seed).encode()).hexdigest().upper()
-    return f"{h[:4]}-{h[4:8]}"
+# Letters and digits that can't be mistaken for each other (no 0/O, 1/I/L).
+SEAL_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+
+
+def seal_code() -> str:
+    """The document's official seal: new and random for every print, even of the same
+    invoice (12 characters, about 60 bits), printed at the foot as XXXX-XXXX-XXXX.
+    The line-work is drawn from it too, so each copy's pattern is its own."""
+    c = "".join(secrets.choice(SEAL_ALPHABET) for _ in range(12))
+    return f"{c[:4]}-{c[4:8]}-{c[8:]}"
 
 
 def _path(points: list[tuple[float, float]]) -> str:

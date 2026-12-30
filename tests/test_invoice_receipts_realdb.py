@@ -261,3 +261,13 @@ def test_two_looks_own_brand_now_rental_garage_branded_saved(api, monkeypatch):
     page = api.get("/invoices/9701/pdf").text
     assert page.index('alt="Rental Garage"') < page.index("<h1") < page.index('class="qr-card"')
     assert 'class="sign-logo"' not in page and "RECEIPT AGENCY A" in page.split("<h1")[0]
+
+
+def test_every_print_has_its_own_official_seal(api):
+    import re
+
+    seal = re.compile(r"OFFICIAL SEAL ([A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4})")
+    first = seal.search(api.get("/invoices/9701/pdf").text).group(1)
+    again = seal.search(api.get("/invoices/9701/pdf").text).group(1)
+    receipt = seal.search(api.get("/payments/9704/receipt").text).group(1)
+    assert len({first, again, receipt}) == 3  # the same invoice twice: two different seals

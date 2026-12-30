@@ -330,12 +330,16 @@ def _trip(booking, vehicle) -> Optional[dict]:
 
 
 def _art(seed: str, state: str, label: str, sub: str, ring: str, brand: str) -> dict:
+    """The line-work and the official seal: a new seal for every print, and the
+    drawing follows the seal, so no two copies look the same."""
+    code = document_art.seal_code()
+    seed = f"{seed}:{code}"
     return {
         "art_top": document_art.band(seed, brand=brand),
         "art_bottom": document_art.band(seed, height=26.0, bottom=True, brand=brand),
         "art_seal": document_art.seal(seed, state=state, label=label, sub=sub, ring_text=ring, brand=brand),
         "art_mark": document_art.watermark(seed, state, brand),
-        "pattern_code": document_art.pattern_code(seed),
+        "seal_code": code,
     }
 
 
