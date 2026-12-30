@@ -175,7 +175,7 @@ async def generate_contract_pdf(contract: Contract, db: AsyncSession) -> bytes:
         "format": "A4", "printBackground": True, "preferCSSPageSize": True,
         "margin": {"top": "0mm", "right": "0mm", "bottom": "0mm", "left": "0mm"},
     }
-    formal = key == document_templates.PREMIUM
+    formal = key in document_templates.FORMAL
     if formal:
         saved = await contract_originals.stored_code(db, loaded_contract.id, loaded_contract.version or 1)
         service = getattr(booking, "service_type", None) or "selfdrive"

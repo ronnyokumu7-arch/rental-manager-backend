@@ -78,25 +78,65 @@ async def _store(tenant_id: int, pdf: bytes) -> str:
 
 def _read_url(url: str) -> Optional[bytes]:
     try:
-        with urllib.request.urlopen(url, timeout=10) as resp:
+        req = urllib.request.Request(url, headers={"User-Agent": "RentalGarage/1.0"})
+        with urllib.request.urlopen(req, timeout=10) as resp:
             return resp.read()
     except Exception as e:
-        logger.warning("Could not fetch a contract original: %s", e)
+        # The error only: a signed link must never reach the logs.
+        logger.info("A link to a kept original did not open: %s", type(e).__name__ + ": " + str(getattr(e, "code", "")))
         return None
+
+
+def _cloud_links(relative: str) -> list[tuple[str, str]]:
+    """Every way Cloudinary may hand back a kept PDF, as (name, link).
+
+    An upload with resource_type="auto" files a PDF as an image, not as raw, and
+    accounts block delivering PDFs by default. The download API is signed with
+    the account key and is not bound by that block, so it is tried too. The
+    fingerprint check in fetch() decides which answer counts.
+    """
+    import time
+
+    import cloudinary.utils as cu
+
+    from app.services.storage import get_backend
+
+    links: list[tuple[str, str]] = []
+    signed = get_backend().signed_url(relative, ttl_seconds=120)
+    if signed:
+        links.append(("signed-raw", signed))
+    parts = relative.split("/")
+    if get_backend().name != "cloudinary" or len(parts) != 3 or ".." in relative:
+        return links
+    stem = "rental/" + "/".join(parts[:2]) + "/" + parts[2].rsplit(".", 1)[0]
+    expires = int(time.time()) + 120
+    tries = [
+        ("download-image", lambda: cu.private_download_url(stem, "pdf", resource_type="image", type="authenticated", expires_at=expires)),
+        ("download-raw", lambda: cu.private_download_url(f"{stem}.pdf", "", resource_type="raw", type="authenticated", expires_at=expires)),
+        ("signed-image", lambda: cu.cloudinary_url(stem, resource_type="image", type="authenticated", format="pdf", sign_url=True, secure=True)[0]),
+    ]
+    for name, build in tries:
+        try:
+            links.append((name, build()))
+        except Exception:
+            continue
+    return links
 
 
 async def fetch(original: ContractOriginal) -> Optional[bytes]:
     """The original's bytes, only if they still match the saved fingerprint."""
-    from app.services.storage import get_backend
-
     prefix = f"{get_settings().public_url_base.rstrip('/')}/api/v1/files/"
     if not original.file_url.startswith(prefix):
         return None
     relative = original.file_url[len(prefix):].lstrip("/")
     data = None
-    signed = get_backend().signed_url(relative, ttl_seconds=120)
-    if signed:
-        data = await asyncio.get_running_loop().run_in_executor(None, _read_url, signed)
+    loop = asyncio.get_running_loop()
+    for name, link in _cloud_links(relative):
+        got = await loop.run_in_executor(None, _read_url, link)
+        if got is not None and hashlib.sha256(got).hexdigest() == original.sha256:
+            if name != "signed-raw":
+                logger.info("Kept original %s opened by %s", original.id, name)
+            return got
     if data is None:
         root = Path(get_settings().uploads_dir).resolve()
         path = (root / relative).resolve()
@@ -107,7 +147,9 @@ async def fetch(original: ContractOriginal) -> Optional[bytes]:
             data = None
     if data is None or hashlib.sha256(data).hexdigest() != original.sha256:
         if data is not None:
-            logger.error("Contract original %s does not match its fingerprint", original.id)
+            logger.error("Kept original %s does not match its fingerprint", original.id)
+        else:
+            logger.warning("Kept original %s could not be opened by any route", original.id)
         return None
     return data
 

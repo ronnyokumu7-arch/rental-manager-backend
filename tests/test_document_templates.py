@@ -37,7 +37,18 @@ def test_during_the_promotion_every_agency_gets_premium_free(royride):
     assert dt.PROMOTION is True and dt.CONTRACT_TEMPLATES[dt.PREMIUM].ready
     for plan in ("pay_as_you_go", "starter", "pro", "enterprise", "free_trial", None):
         assert dt.contract_choice(2, plan) == dt.Choice(dt.PREMIUM, dt.PROMO)
-    assert dt.contract_choice(1, "starter") == dt.Choice(dt.PREMIUM, dt.FREE)  # Royride: free, not promotion
+    assert dt.contract_choice(1, "starter") == dt.Choice(dt.PREMIUM_2, dt.FREE)  # Royride: free, not promotion
+
+
+def test_premium_2_is_a_preview_and_premium_1_stays_as_it_was(royride):
+    """Premium 2 reaches Royride only until it is approved; contracts signed on
+    Premium 1 keep drawing with Premium 1's own, unchanged file."""
+    v2 = dt.CONTRACT_TEMPLATES[dt.PREMIUM_2]
+    assert (v2.ready, v2.preview) == (False, True)
+    assert dt.contract_file(dt.PREMIUM) == "contract_formal.html"
+    assert dt.contract_file(dt.PREMIUM_2) == "contract_formal_2.html"
+    assert dt.contract_choice(2, "pro").key == dt.PREMIUM  # everyone else: Premium 1 for now
+    assert set(dt.FORMAL) == {dt.PREMIUM, dt.PREMIUM_2}
 
 
 def test_the_promotion_never_hands_out_a_template_still_in_preview(royride, monkeypatch):
@@ -45,12 +56,13 @@ def test_the_promotion_never_hands_out_a_template_still_in_preview(royride, monk
     templates[dt.PREMIUM] = replace(templates[dt.PREMIUM], ready=False, preview=True)
     monkeypatch.setattr(dt, "CONTRACT_TEMPLATES", templates)
     assert dt.contract_choice(2, "pro") == dt.Choice(dt.CLASSIC, dt.PROMO)
-    assert dt.contract_choice(1, "pro") == dt.Choice(dt.PREMIUM, dt.FREE)  # Royride still previews it
+    assert dt.contract_choice(1, "pro") == dt.Choice(dt.PREMIUM_2, dt.FREE)  # Royride still previews it
 
 
 def test_without_a_preview_royride_gets_the_best_ready_one(royride, monkeypatch):
     templates = dict(dt.CONTRACT_TEMPLATES)
-    templates[dt.PREMIUM] = replace(templates[dt.PREMIUM], ready=False, preview=False)
+    for key in (dt.PREMIUM, dt.PREMIUM_2):
+        templates[key] = replace(templates[key], ready=False, preview=False)
     monkeypatch.setattr(dt, "CONTRACT_TEMPLATES", templates)
     assert dt.contract_choice(1, "pro") == dt.Choice(dt.CLASSIC, dt.FREE)
 
@@ -66,7 +78,7 @@ def test_the_plan_table_once_the_promotion_is_off(plans_decide, royride):
 
 def test_royride_gets_the_best_whatever_its_plan(plans_decide, royride):
     for plan in ("pay_as_you_go", "starter", "pro", None):
-        assert dt.contract_choice(1, plan) == dt.Choice(dt.PREMIUM, dt.FREE)
+        assert dt.contract_choice(1, plan) == dt.Choice(dt.PREMIUM_2, dt.FREE)
 
 
 def test_without_the_free_tenant_setting_no_agency_is_free(plans_decide):
@@ -171,7 +183,7 @@ async def test_royride_previews_premium_and_classic_prints_as_before(db, monkeyp
     assert "C1" in PRINTED["footerTemplate"]
     await _sign(db)
     contract, _b = await _load(db)
-    assert (contract.template, contract.template_source) == (dt.PREMIUM, dt.FREE)
+    assert (contract.template, contract.template_source) == (dt.PREMIUM_2, dt.FREE)
 
     monkeypatch.setattr(dt, "is_free_tenant", lambda tenant_id: False)  # any other agency
     monkeypatch.setattr(dt, "PROMOTION", False)  # on a plan that gives Classic
@@ -184,6 +196,21 @@ async def test_royride_previews_premium_and_classic_prints_as_before(db, monkeyp
     assert "Master Legal Terms" in html  # Classic
     assert PRINTED == {"format": "A4", "printBackground": True, "preferCSSPageSize": True,
                        "margin": {"top": "0mm", "right": "0mm", "bottom": "0mm", "left": "0mm"}}
+
+
+@requires_test_db
+@pytest.mark.asyncio
+async def test_a_contract_signed_on_premium_1_still_prints_as_premium_1(db, monkeypatch, royride):
+    await _sign(db)
+    contract, _b = await _load(db)
+    html = await _pdf(db, monkeypatch)  # signed on Premium 2: the new first page, the seal on top
+    assert 'class="schedule"' in html and "mix-blend-mode" not in html
+    assert PRINTED["displayHeaderFooter"] is True
+    contract.template = dt.PREMIUM  # as every contract signed on Premium 1 before it
+    await db.commit()
+    html = await _pdf(db, monkeypatch)
+    assert 'class="schedule"' not in html and "mix-blend-mode: multiply" in html  # Premium 1, untouched
+    assert PRINTED["displayHeaderFooter"] is True and "Signing record" in html
 
 
 # ── The seal of a signed contract ────────────────────────────────────────────────
@@ -238,7 +265,8 @@ async def test_premium_seal_only_once_signed_and_classic_prints_nothing_made_up(
 def _labels(html):
     import re
 
-    return set(re.findall(r'<span class="k">([^<]+)</span>', html))
+    # Rows (<span class="k">) and the vehicle's schedule cells (<div class="k">).
+    return set(re.findall(r'<(?:span|div) class="k">([^<]+)</(?:span|div)>', html))
 
 
 async def _licence(db):
@@ -275,5 +303,6 @@ async def test_premium_follows_the_service(db, monkeypatch, royride):
     html = await _pdf(db, monkeypatch)
     labels = _labels(html)
     assert "Hire Agreement" in html and "Vehicle hire with driver" in html and "The client" in html
-    assert "VIN" in labels and "Licence" not in labels  # the client doesn't drive
+    assert "Licence" not in labels  # the client doesn't drive
+    assert not {"VIN", "Email"} & labels  # Premium 2 leaves out the VIN and the renter's email
     assert "Hire agreement" in PRINTED["footerTemplate"]

@@ -25,6 +25,7 @@ from app.core.free_tenant import is_free_tenant
 
 CLASSIC = "classic@1"
 PREMIUM = "premium@1"
+PREMIUM_2 = "premium@2"
 
 
 @dataclass(frozen=True)
@@ -46,10 +47,18 @@ CONTRACT_TEMPLATES = {
     # The formal contract (app/services/contract_formal.py). Approved for every agency
     # 2026-12-30 after Royride's preview; a Pro and Enterprise feature (PLAN_CONTRACT).
     PREMIUM: Template(PREMIUM, "Premium", "contract_formal.html", ready=True),
+    # Premium 2: the same words and data, a calmer first page (two wide party columns,
+    # the vehicle as its own ruled schedule) and the seal stamped over the lines. In
+    # preview: Royride gets it first; every other agency keeps Premium 1 until it is
+    # approved (then: ready=True, and PLAN_CONTRACT's Premium plans move to it).
+    PREMIUM_2: Template(PREMIUM_2, "Premium", "contract_formal_2.html", ready=False, preview=True),
 }
 
+# The formal look (contract_formal.py: its context, footer and margins), every version.
+FORMAL = (PREMIUM, PREMIUM_2)
+
 # Best first: the free tenant gets the first one that is ready.
-CONTRACT_BEST_FIRST = (PREMIUM, CLASSIC)
+CONTRACT_BEST_FIRST = (PREMIUM_2, PREMIUM, CLASSIC)
 
 # What each plan gets (agreed with the user 2026-12-30). A plan not listed here
 # (free_trial, or a new one) gets Classic until someone decides otherwise.
