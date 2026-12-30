@@ -257,12 +257,13 @@ class Settings(BaseSettings):
     
     @field_validator("debug", mode="before")
     @classmethod
-    def auto_debug_for_dev(cls, v: Optional[bool], info) -> bool:
-        """Auto-enable debug mode in development environment if not explicitly set."""
-        if v is not None:
-            return bool(v)
-        env = info.data.get("environment", "development")
-        return env.lower() in ("development", "dev", "local")
+    def debug_only_when_asked(cls, v: object) -> bool:
+        """Debug shows visitors full error pages, so only a clear yes turns it on.
+
+        Settings arrive as text, and any text counts as true in Python, "false"
+        included. Blank or anything unclear means off.
+        """
+        return str(v).strip().lower() in ("true", "1", "yes", "on")
     
     @field_validator("security_log_level")
     @classmethod
