@@ -27,6 +27,7 @@ from app.schemas.standard_response import (
     ActionButton,
 )
 from app.core.config import get_settings
+from app.core.errors import RateLimitedError
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -151,6 +152,11 @@ async def http_exception_handler(request: Request, exc: HTTPException) -> JSONRe
         content=response_data,
         headers=headers,
     )
+
+
+async def rate_limit_handler(request: Request, exc: Exception) -> JSONResponse:
+    """A rate limit was reached: say so in the same shape as every other error."""
+    return await http_exception_handler(request, RateLimitedError())
 
 
 async def validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:

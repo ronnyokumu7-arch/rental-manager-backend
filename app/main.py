@@ -14,12 +14,12 @@ from redis import asyncio as aioredis
 from pydantic import ValidationError
 
 # 🚨 Rate Limiting Imports
-from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from app.core.limiter import limiter
 
 from app.core.config import get_settings
 from app.core.exceptions import (
+    rate_limit_handler,
     global_exception_handler,
     http_exception_handler,
     validation_exception_handler,
@@ -188,7 +188,7 @@ async def request_diagnostics(request: Request, call_next):
     return response
 
 app.state.limiter = limiter
-app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+app.add_exception_handler(RateLimitExceeded, rate_limit_handler)
 
 app.add_middleware(
     CORSMiddleware,

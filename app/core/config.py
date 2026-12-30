@@ -29,6 +29,8 @@ class Settings(BaseSettings):
     # ─────────────────────────────────────────────────────────────────────────
     login_rate_limit: int = 5
     login_rate_window: int = 60
+    # Staff sign-in, per internet address: a whole office signs in from one.
+    staff_login_rate_limit: int = 15
     
     password_reset_rate_limit: int = 3
     password_reset_rate_window: int = 60
@@ -288,7 +290,7 @@ class Settings(BaseSettings):
         """Ensure file extensions are properly formatted."""
         return [ext.lower() if ext.startswith('.') else f'.{ext.lower()}' for ext in v]
     
-    @field_validator("login_rate_limit", "password_reset_rate_limit", "api_rate_limit", "upload_rate_limit")
+    @field_validator("login_rate_limit", "staff_login_rate_limit", "password_reset_rate_limit", "api_rate_limit", "upload_rate_limit")
     @classmethod
     def validate_rate_limits(cls, v: int, info) -> int:
         """Ensure rate limits are reasonable."""

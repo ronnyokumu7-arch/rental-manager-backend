@@ -1,10 +1,12 @@
 import ipaddress
 
+from fastapi.security import HTTPBearer
 from slowapi import Limiter
 from slowapi.util import get_remote_address
 from starlette.requests import Request
 
 from app.core.config import get_settings
+from app.core.security import decode_access_token
 
 settings = get_settings()
 
@@ -28,10 +30,44 @@ def client_ip(request: Request) -> str:
             pass
     return get_remote_address(request)
 
+
+def _needs_sign_in(request: Request) -> bool:
+    """Whether the route being called asks for a staff, client or partner sign-in."""
+    todo = [getattr(request.scope.get("route"), "dependant", None)]
+    while todo:
+        dependant = todo.pop()
+        if dependant is None:
+            continue
+        if isinstance(dependant.call, HTTPBearer):
+            return True
+        todo.extend(dependant.dependencies)
+    return False
+
+
+def caller_key(request: Request) -> str:
+    """
+    Who a rate limit counts: the person on signed-in routes, the visitor's
+    address everywhere else.
+
+    Colleagues in one office share an internet address, so counting signed-in
+    work per address let them block each other. Public routes (sign-in, codes,
+    shared links, forms) always count per address, even when a token is sent,
+    so a token can't be used to get around their limits. Only a token we
+    signed counts as a person; anything else falls back to the address.
+    """
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
+    if scheme.lower() == "bearer" and token and _needs_sign_in(request):
+        claims = decode_access_token(token.strip())
+        if claims:
+            # Staff, client and partner ids are separate number series.
+            return f"{claims.get('sub_type') or 'staff'}:{claims['sub']}"
+    return client_ip(request)
+
+
 # If Redis is slow or unreachable, fail fast (2s), swallow the error, and fall
 # back to in-memory limiting instead of returning a 500 or hanging the request.
 limiter = Limiter(
-    key_func=client_ip,
+    key_func=caller_key,
     storage_uri=settings.redis_url,
     strategy="fixed-window",
     storage_options={

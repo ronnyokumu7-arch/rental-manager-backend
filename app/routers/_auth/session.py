@@ -220,7 +220,7 @@ async def _load_record(db: AsyncSession, raw: str) -> Optional[RefreshToken]:
 
 
 @router.post("/login", response_model=Union[TokenOut, LoginCodeChallengeOut])
-@limiter.limit(lambda: f"{settings.login_rate_limit}/{settings.login_rate_window}second")
+@limiter.limit(lambda: f"{settings.staff_login_rate_limit}/{settings.login_rate_window}second")
 async def login(
     request: Request,
     response: Response,
@@ -345,7 +345,7 @@ async def login(
 
 
 @router.post("/verify-code", response_model=Union[TokenOut, DeviceLimitOut])
-@limiter.limit(lambda: f"{settings.login_rate_limit}/{settings.login_rate_window}second")
+@limiter.limit(lambda: f"{settings.staff_login_rate_limit}/{settings.login_rate_window}second")
 async def verify_login_code(
     request: Request,
     response: Response,
