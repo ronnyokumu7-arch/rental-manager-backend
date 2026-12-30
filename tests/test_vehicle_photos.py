@@ -1,4 +1,4 @@
-"""Car photos: add up to 8, the first is the cover, pick another cover, remove,
+"""Car photos: add up to 4, the first is the cover, pick another cover, remove,
 and another agency can never see or change them. Needs a THROWAWAY Postgres:
 see tests/_realdb.py.
 """
@@ -93,17 +93,35 @@ async def test_first_photo_is_the_cover_and_cover_can_change(db, storage):
     assert storage.deleted and storage.deleted[0][0] == 1
 
 
-async def test_only_photos_and_at_most_eight(db, storage):
+async def test_only_photos_and_at_most_four(db, storage):
     from app.core.errors import BadRequestError
     from app.routers.vehicle import photos
 
     me = _staff(1)
     with pytest.raises(BadRequestError, match="photo"):
         await photos.add_vehicle_photo(_request(), 10, _photo("application/pdf"), db=db, current_user=me)
-    for _ in range(8):
+    for _ in range(4):
         await photos.add_vehicle_photo(_request(), 10, _photo(), db=db, current_user=me)
-    with pytest.raises(BadRequestError, match="up to 8"):
+    with pytest.raises(BadRequestError, match="up to 4"):
         await photos.add_vehicle_photo(_request(), 10, _photo(), db=db, current_user=me)
+
+
+async def test_a_car_that_had_more_keeps_them_but_takes_no_more(db, storage):
+    # Cars could have 8 before the limit became 4 (2026-12-30): nothing is removed.
+    from app.core.errors import BadRequestError
+    from app.models.vehicle_photo import VehiclePhoto
+    from app.routers.vehicle import photos
+
+    for i in range(6):
+        db.add(VehiclePhoto(tenant_id=1, vehicle_id=10, url=f"https://example.test/old{i}.png", position=i))
+    await db.commit()
+    me = _staff(1)
+    assert len(await photos.list_vehicle_photos(10, db=db, current_user=me)) == 6
+    with pytest.raises(BadRequestError, match="up to 4"):
+        await photos.add_vehicle_photo(_request(), 10, _photo(), db=db, current_user=me)
+    out = await photos.remove_vehicle_photo(10, (await photos.list_vehicle_photos(10, db=db, current_user=me))[-1].id,
+                                            db=db, current_user=me)
+    assert len(out) == 5  # removing still works
 
 
 async def test_another_agency_cannot_see_add_or_remove(db, storage):

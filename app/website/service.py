@@ -28,7 +28,7 @@ from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.bookings import Booking, BookingStatus
-from app.models.vehicle_photo import VehiclePhoto
+from app.models.vehicle_photo import MAX_VEHICLE_PHOTOS, VehiclePhoto
 from app.models.vehicles import Vehicle, VehicleStatus
 from app.partners.time_off import booking_days, day_window
 
@@ -139,7 +139,7 @@ def _group_summary(group: Group, photos: dict[int, list[int]]) -> dict:
         "deposit_from": _money(min(c.deposit_amount or 0 for c in cars)),
         "airport_transfer": any(c.supports_airport_transfer for c in cars),
         "features": features,
-        "photo_ids": photo_ids[:8],
+        "photo_ids": photo_ids[:MAX_VEHICLE_PHOTOS],  # the cover first
     }
 
 

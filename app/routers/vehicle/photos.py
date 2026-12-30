@@ -1,4 +1,4 @@
-"""Photos of an agency's car: list, add (up to 8), remove, and pick the cover.
+"""Photos of an agency's car: list, add (up to MAX_VEHICLE_PHOTOS, 4), remove, and pick the cover.
 
 The first photo (position 0) is the cover. Same access as the car's documents:
 the car must belong to the caller's agency.

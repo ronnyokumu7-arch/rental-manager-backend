@@ -70,6 +70,8 @@ def test_group_summary_shows_ranges_and_cheapest_and_no_private_fields():
     assert out["monthly_rate_from"] == 300000
     assert out["features"] == ["4x4", "Bluetooth"]
     assert out["photo_ids"] == [11, 12]  # the newest car's photos
+    # At most 4 photos a car (MAX_VEHICLE_PHOTOS), the cover first, even for a car that had more.
+    assert service._group_summary(group, {2: [21, 22, 23, 24, 25, 26]})["photo_ids"] == [21, 22, 23, 24]
     for private in ("plate_number", "vin", "partner_id", "tenant_id", "id", "notes"):
         assert private not in out
 

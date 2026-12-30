@@ -8,7 +8,9 @@ from sqlalchemy import Column, DateTime, ForeignKey, Index, Integer, String, fun
 
 from app.db.database import Base
 
-MAX_VEHICLE_PHOTOS = 8
+# The user's rule (2026-12-30): 4 per car. Cars that had more keep them until
+# the agency removes some; no more can be added until then.
+MAX_VEHICLE_PHOTOS = 4
 
 
 class VehiclePhoto(Base):
