@@ -5,7 +5,9 @@ Format: {PREFIX}{YYYY}{MM}{###}
 - PREFIX: 'C' for contracts, 'B' for bookings, 'I' for invoices
 - YYYY: 4-digit year
 - MM: 2-digit month (01-12)
-- ###: 3-digit counter (001-999) that resets to 001 on the 1st of each month
+- ###: counter that resets to 001 on the 1st of each month: 3 digits (001-999), and
+  only an agency that passes 999 in a month gets more (1000 ... 99999). At most 5
+  digits: the whole number then stays within M-Pesa's 12-character account limit.
 
 Examples:
 - C202607001 = Contract #1 in July 2026
@@ -13,8 +15,11 @@ Examples:
 - I202608003 = Invoice #3 in August 2026
 """
 from datetime import datetime, timezone
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+
+
+MAX_COUNTER = 99_999
 
 
 async def generate_document_number(
@@ -38,7 +43,7 @@ async def generate_document_number(
         Formatted document number (e.g., "C202607001")
     
     Raises:
-        ValueError: If prefix is invalid or counter exceeds 999
+        ValueError: If prefix is invalid or counter exceeds MAX_COUNTER
     """
     if len(prefix) != 1 or not prefix.isalpha():
         raise ValueError(f"Prefix must be a single letter, got: {prefix}")
@@ -51,14 +56,15 @@ async def generate_document_number(
     # Get the column object dynamically
     number_column = getattr(model_class, number_column_name)
     
-    # Find the highest number for this tenant in the current month
+    # Find the highest number for this tenant in the current month. Longest first:
+    # as text "C202607999" sorts after "C2026071000", so the length decides first.
     stmt = (
         select(number_column)
         .where(
             model_class.tenant_id == tenant_id,
             number_column.like(f"{month_prefix}%")
         )
-        .order_by(number_column.desc())
+        .order_by(func.length(number_column).desc(), number_column.desc())
         .limit(1)
     )
     
@@ -66,20 +72,20 @@ async def generate_document_number(
     last_number = result.scalar_one_or_none()
     
     if last_number:
-        # Extract the 3-digit counter from the end (e.g., "C202607042" -> 42)
+        # The counter is everything after the month ("C202607042" -> 42, "C2026071000" -> 1000)
         try:
-            last_counter = int(last_number[-3:])
+            last_counter = int(last_number[len(month_prefix):])
             new_counter = last_counter + 1
         except (ValueError, IndexError):
             new_counter = 1
     else:
         new_counter = 1
     
-    # Safety check: prevent overflow beyond 999
-    if new_counter > 999:
+    # Safety check: no more than 5 digits (see the top of this file)
+    if new_counter > MAX_COUNTER:
         raise ValueError(
             f"Monthly capacity exceeded for {prefix} documents in tenant {tenant_id}. "
-            f"Counter reached {new_counter}, max is 999."
+            f"Counter reached {new_counter}, max is {MAX_COUNTER}."
         )
     
     return f"{month_prefix}{new_counter:03d}"
