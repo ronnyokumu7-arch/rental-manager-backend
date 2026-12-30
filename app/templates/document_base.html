@@ -79,16 +79,16 @@
   .micro span { color: #C8962E; }
 
   /* ── Parties ──────────────────────────────────────────── */
-  .parties { display: grid; grid-template-columns: 1fr 1fr 1.15fr; gap: 7mm; margin-bottom: 7mm; }
+  /* From, To and the trip: plain type, no boxes (a formal document). The trip column is
+     as wide as the totals below (.bottom: 76mm, same gap), so the two line up exactly. */
+  .parties { display: grid; grid-template-columns: 1fr 1fr 76mm; gap: 9mm; margin-bottom: 8.5mm; }
   .label { font-size: 6.6pt; font-weight: 700; letter-spacing: 0.16em; text-transform: uppercase; color: var(--c-main); margin-bottom: 1.8mm; }
   .party-name { font-size: 10pt; font-weight: 700; color: #14121F; margin-bottom: 1mm; letter-spacing: -0.005em; }
   .party-line { font-size: 8pt; color: #57534E; }
-  .trip { border-radius: 3mm; background: linear-gradient(160deg, var(--c-tint), #FFFFFF 85%); border: 0.25mm solid var(--c-tint-line); padding: 3.2mm 3.6mm; }
-  .trip .party-name .plate { font-family: "RG Mono", monospace; font-size: 7.4pt; font-weight: 700; color: var(--c-text);
-                             background: #FFFFFF; border: 0.25mm solid var(--c-tint-line); border-radius: 1.2mm; padding: 0.3mm 1.4mm; margin-left: 1.2mm; vertical-align: 1px; }
-  .trip-grid { display: grid; grid-template-columns: auto 1fr; column-gap: 3mm; row-gap: 0.6mm; font-size: 7.8pt; }
+  .party-line.plate { font-family: "RG Mono", monospace; font-size: 7.8pt; font-weight: 600; color: #1C1917; letter-spacing: 0.04em; }
+  .trip-grid { display: grid; grid-template-columns: auto 1fr; column-gap: 3mm; row-gap: 0.2mm; font-size: 8pt; margin-top: 0.4mm; }
   .trip-grid .k { color: #8A847D; }
-  .trip-grid .v { color: #1C1917; font-weight: 600; }
+  .trip-grid .v { color: #57534E; }
 
   /* ── Lines ────────────────────────────────────────────── */
   table.lines { width: 100%; border-collapse: collapse; margin-bottom: 7mm; }
@@ -104,8 +104,9 @@
   .totals, tr, .trip, .pay, .label, .note { break-inside: avoid; }
   .label { break-after: avoid; }
   .block + .block { margin-top: 5.5mm; }
-  .pay-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2.4mm; }
-  .pay { border: 0.25mm solid #E7E3DD; border-radius: 2.4mm; padding: 2.4mm 3mm; }
+  /* Payment details: plain lines, no cards. */
+  .pay-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 3mm 8mm; }
+  .pay { padding: 0; }
   .pay .pl { font-size: 6.8pt; font-weight: 600; color: #8A847D; }
   .pay .pv { font-family: "RG Mono", monospace; font-size: 10pt; font-weight: 700; color: #14121F; letter-spacing: 0.02em; }
   .pay .pd { font-size: 7.2pt; color: #57534E; }
@@ -124,21 +125,16 @@
   table.sum td.r { text-align: right; color: #1C1917; font-weight: 600; }
   table.sum tr.total td { border-top: 0.4mm solid #14121F; padding-top: 2.6mm; font-size: 10.5pt; font-weight: 800; color: #14121F; }
   table.sum .why { display: block; font-size: 7pt; color: #8A847D; }
-  /* The amount that matters, framed like a certificate instead of a filled block:
-     a brand-colour frame with a fine inner line, a faint tint, a gold thread at the foot. */
-  .due { --due-line: var(--c-main); --due-ink: var(--c-deep); --due-tint: var(--c-tint); --due-hair: var(--c-tint-line);
-         margin-top: 3.4mm; border-radius: 3mm; padding: 4mm 4.6mm 4.4mm; color: var(--due-ink);
-         background: linear-gradient(180deg, #FFFFFF 0%, var(--due-tint) 100%);
-         border: 0.35mm solid var(--due-line);
-         box-shadow: inset 0 0 0 0.9mm #FFFFFF, inset 0 0 0 1.15mm var(--due-hair);
-         display: flex; justify-content: space-between; align-items: baseline; position: relative; overflow: hidden; }
-  .due::after { content: ""; position: absolute; left: 4.6mm; right: 4.6mm; bottom: 1.6mm; height: 0.45mm; border-radius: 0.3mm;
-                background: linear-gradient(90deg, rgba(200,150,46,0), #C8962E 18%, #F1D27C 50%, #C8962E 82%, rgba(200,150,46,0)); }
+  /* The amount that matters, as accountants mark a final figure: a thin rule above,
+     a double rule below. No box. */
+  .due { --due-line: var(--c-main); margin-top: 3mm; padding: 3mm 0 2.6mm; color: #14121F;
+         border-top: 0.25mm solid #D6D3D1; border-bottom: 0.9mm double #14121F;
+         display: flex; justify-content: space-between; align-items: baseline; }
   .due .dl { font-size: 7pt; font-weight: 700; letter-spacing: 0.16em; text-transform: uppercase; color: var(--due-line); }
   .due .dv { font-size: 16pt; font-weight: 800; letter-spacing: -0.01em; }
-  .due .dv small { font-size: 8pt; font-weight: 700; color: var(--due-line); margin-right: 1mm; letter-spacing: 0.04em; }
-  .due.overdue { --due-line: #B91C1C; --due-ink: #7F1D1D; --due-tint: #FEF4F4; --due-hair: #F7D4D4; }
-  .due.settled { --due-line: #047857; --due-ink: #064E3B; --due-tint: #EFFAF5; --due-hair: #CDEBDD; }
+  .due .dv small { font-size: 8pt; font-weight: 700; color: #57534E; margin-right: 1mm; letter-spacing: 0.04em; }
+  .due.overdue { --due-line: #B91C1C; }
+  .due.settled { --due-line: #047857; }
 
   .void-mark { position: absolute; left: 0; right: 0; top: 118mm; text-align: center; font-size: 120pt; font-weight: 900;
                letter-spacing: 0.08em; color: #B91C1C; opacity: 0.07; transform: rotate(-24deg); z-index: 2; pointer-events: none; }

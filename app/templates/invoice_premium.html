@@ -41,7 +41,8 @@
   {% if trip %}
   <div class="trip">
     <div class="label">Trip</div>
-    <div class="party-name">{{ trip.car }}{% if trip.plate %}<span class="plate">{{ trip.plate }}</span>{% endif %}</div>
+    <div class="party-name">{{ trip.car }}</div>
+    {% if trip.plate %}<div class="party-line plate">{{ trip.plate }}</div>{% endif %}
     <div class="trip-grid">
       <span class="k">Service</span><span class="v">{{ trip.service }}</span>
       <span class="k">Pickup</span><span class="v num">{{ trip.start }}</span>
