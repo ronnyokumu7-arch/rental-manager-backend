@@ -41,7 +41,7 @@ async def db(monkeypatch):
 
     monkeypatch.setattr(public, "upload_file", saved)
     tables = ["tenants", "users", "clients", "vehicles", "drivers", "bookings", "invoices", "payments", "refunds",
-              "activity_logs", "contracts", "contract_versions", "tenant_profiles", "partner_time_off",
+              "activity_logs", "contracts", "contract_versions", "contract_originals", "tenant_profiles", "partner_time_off",
               "tenant_policies", "notifications"]
     async with fresh_database(tables, autoflush=False) as (session, _engine):
         from sqlalchemy import text
@@ -124,6 +124,10 @@ async def _versions(db):
     return await versions_for(db, contract)
 
 
+# The print settings of the last _pdf (the Premium contract adds a footer on every page).
+PRINTED: dict = {}
+
+
 async def _pdf(db, monkeypatch, version=None):
     """The page the PDF is printed from (contract as it is, or an earlier version)."""
     from app.services import contract_pdf
@@ -135,7 +139,12 @@ async def _pdf(db, monkeypatch, version=None):
         async def setContent(self, html):
             seen["html"] = html
 
-        async def pdf(self, **_kw):
+        async def evaluate(self, *_a):  # the Premium contract waits for its fonts
+            return True
+
+        async def pdf(self, **kw):
+            PRINTED.clear()
+            PRINTED.update(kw)
             return b"%PDF"
 
         async def close(self):

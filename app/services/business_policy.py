@@ -15,7 +15,7 @@ Inactive overrides fall back to the default; inactive custom clauses are
 hidden. The contract template renders each block with CSS
 `white-space: pre-line`, so textarea line breaks survive into the PDF.
 """
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -63,6 +63,26 @@ def default_document() -> Dict[str, List[Dict[str, Any]]]:
     }
 
 
+def _services(clause: Dict[str, Any], row: TenantPolicy) -> Dict[str, Any]:
+    """Add the services the clause applies to, only when the agency chose some
+    (no key = every service, as every clause read before this existed)."""
+    if row.applies_to:
+        clause["applies_to"] = list(row.applies_to)
+    return clause
+
+
+def for_service(document: Optional[Dict[str, List[Dict[str, Any]]]], service: Optional[str]):
+    """The document without the clauses that don't apply to this service. A clause
+    with no choice applies to all; so does every clause when the service is unknown."""
+    if not document or not service:
+        return document
+    return {
+        cat: [c for c in (clauses or [])
+              if not (isinstance(c, dict) and c.get("applies_to") and service not in c["applies_to"])]
+        for cat, clauses in document.items()
+    }
+
+
 async def get_effective_policy_document(
     db: AsyncSession, tenant_id: int
 ) -> Dict[str, List[Dict[str, Any]]]:
@@ -98,7 +118,7 @@ async def get_effective_policy_document(
         for d in sorted(clauses, key=lambda x: x["display_order"]):
             override = overrides.get((cat.value, d["clause_key"]))
             if override:
-                merged.append({
+                merged.append(_services({
                     "category": cat.value,
                     "clause_key": d["clause_key"],
                     "title": override.title,
@@ -106,13 +126,13 @@ async def get_effective_policy_document(
                     "display_order": d["display_order"],
                     "is_custom": True,
                     "policy_id": override.id,
-                })
+                }, override))
             else:
                 merged.append(_clause_view(cat, d))
 
         # 2. ✅ Custom clauses appended within their category
         for r in customs.get(cat.value, []):
-            merged.append({
+            merged.append(_services({
                 "category": cat.value,
                 "clause_key": None,
                 "title": r.title,
@@ -120,7 +140,7 @@ async def get_effective_policy_document(
                 "display_order": r.display_order,
                 "is_custom": True,
                 "policy_id": r.id,
-            })
+            }, r))
 
         document[cat.value] = merged
 

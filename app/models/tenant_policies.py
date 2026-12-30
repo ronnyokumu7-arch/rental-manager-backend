@@ -21,12 +21,34 @@ Tenant Business Policy Document — clause-level overrides on platform defaults.
 
 import enum
 
+from typing import Iterable, Optional
+
 from sqlalchemy import (
-    Boolean, Column, ForeignKey, Integer, String, Text, Index, text,
+    JSON, Boolean, Column, ForeignKey, Integer, String, Text, Index, text,
 )
 from sqlalchemy.orm import relationship
 
 from app.db.database import Base, AuditMixin
+
+
+# The services a clause can apply to (bookings.service_type). A clause with no choice
+# (applies_to NULL) applies to every service: nothing changes until an agency chooses.
+SERVICES = ("selfdrive", "pro_driver", "airport_transfer", "wedding")
+
+
+def normal_services(value: Optional[Iterable[str]]) -> Optional[list]:
+    """The chosen services in a fixed order; None when it's all of them (or no choice).
+    An empty choice is refused: turn the clause off instead."""
+    if value is None:
+        return None
+    chosen = set(value)
+    unknown = chosen - set(SERVICES)
+    if unknown:
+        raise ValueError(f"Unknown service: {', '.join(sorted(unknown))}.")
+    if not chosen:
+        raise ValueError("Choose at least one service, or turn the clause off.")
+    picked = [s for s in SERVICES if s in chosen]
+    return None if len(picked) == len(SERVICES) else picked
 
 
 class PolicyCategory(str, enum.Enum):
@@ -165,6 +187,8 @@ class TenantPolicy(Base, AuditMixin):
     content = Column(Text, nullable=False)
     is_active = Column(Boolean, nullable=False, default=True, server_default="true")
     display_order = Column(Integer, nullable=False, default=0)
+    # Which services the clause applies to (SERVICES); NULL = every service.
+    applies_to = Column(JSON(none_as_null=True), nullable=True)
 
     # Relationships
     tenant = relationship("Tenant", back_populates="policies", foreign_keys=[tenant_id])

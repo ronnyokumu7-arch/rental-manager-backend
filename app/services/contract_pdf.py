@@ -19,7 +19,7 @@ from app.models.tenants import Tenant
 from app.models.tenant_profile import TenantProfile
 from app.services.browser_pool import browser_pool
 from app.services.storage import get_backend
-from app.services import contract_clauses, contract_price, contract_terms
+from app.services import business_policy, contract_clauses, contract_formal, contract_originals, contract_price, contract_terms, document_templates
 from app.services.markdown_lite import markdown_to_html
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -143,8 +143,11 @@ async def generate_contract_pdf(contract: Contract, db: AsyncSession) -> bytes:
     # ✅ POLICY DOCUMENT: 3-category merged doc (defaults + overrides + custom clauses)
     # The clause wording as signed (contract_clauses), else the agency's wording now.
     policy_doc = await contract_clauses.for_contract(db, loaded_contract)
+    # Only the clauses for this booking's service (a clause's "applies to").
+    policy_doc = business_policy.for_service(policy_doc, getattr(booking, "service_type", None))
     # The deposit and the car's insurance/excess filled in (frozen once signed).
-    policy_doc = contract_terms.apply_terms(policy_doc, contract_terms.terms_for(loaded_contract, booking, vehicle))
+    terms = contract_terms.terms_for(loaded_contract, booking, vehicle)
+    policy_doc = contract_terms.apply_terms(policy_doc, terms)
 
     # The price, dates, client, car and driver: as signed, else as they are now.
     shown = contract_price.view(await contract_price.shown(db, loaded_contract, booking))
@@ -159,10 +162,39 @@ async def generate_contract_pdf(contract: Contract, db: AsyncSession) -> bytes:
         "handover_signature_data_uri": handover_signature_data_uri,
         "company_signature_data_uri": company_signature_data_uri,
         "policy_doc": policy_doc,
+        # The master terms and additional notes: as signed, else today's.
+        "contract_notes": contract_clauses.notes_for(loaded_contract, tenant_profile),
     }
 
     # 4. RENDER HTML
-    template = template_env.get_template("contract_premium.html")
+    # The template it was signed on, else the one the agency gets (document_templates).
+    key = await document_templates.contract_template(db, loaded_contract)
+    # Classic prints exactly as it always has. Premium adds its look and a footer on
+    # every page (number, version, seal, Page x of y): app/services/contract_formal.py.
+    pdf_options = {
+        "format": "A4", "printBackground": True, "preferCSSPageSize": True,
+        "margin": {"top": "0mm", "right": "0mm", "bottom": "0mm", "left": "0mm"},
+    }
+    formal = key == document_templates.PREMIUM
+    if formal:
+        saved = await contract_originals.stored_code(db, loaded_contract.id, loaded_contract.version or 1)
+        service = getattr(booking, "service_type", None) or "selfdrive"
+        transfer = None
+        if service == "airport_transfer":
+            from app.models.airport_transfer import AirportTransfer
+
+            row = (await db.execute(select(AirportTransfer).where(AirportTransfer.booking_id == booking.id))).scalars().first()
+            transfer = contract_formal.transfer_view(row, shown.get("booking"))
+        context.update(contract_formal.context(loaded_contract, tenant, tenant_profile, shown, terms, saved,
+                                               service, transfer))
+        pdf_options.update(
+            displayHeaderFooter=True,
+            headerTemplate="<span></span>",
+            footerTemplate=contract_formal.footer(context, loaded_contract.contract_number),
+            margin={"top": contract_formal.MARGIN_TOP, "right": "0mm",
+                    "bottom": contract_formal.MARGIN_BOTTOM, "left": "0mm"},
+        )
+    template = template_env.get_template(document_templates.contract_file(key))
     html_content = template.render(**context)
 
     # 5. ✅ OPTIMIZED PDF GENERATION WITH BROWSER POOL & AUTO-RETRY
@@ -178,12 +210,9 @@ async def generate_contract_pdf(contract: Contract, db: AsyncSession) -> bytes:
             await page.setContent(html_content)
             await asyncio.sleep(0.3)
 
-            pdf_bytes = await page.pdf(
-                format='A4',
-                printBackground=True,
-                preferCSSPageSize=True, # ✅ Faster rendering
-                margin={'top': '0mm', 'right': '0mm', 'bottom': '0mm', 'left': '0mm'}
-            )
+            if formal:  # its built-in fonts load before printing
+                await page.evaluate("() => document.fonts.ready.then(() => true)")
+            pdf_bytes = await page.pdf(**pdf_options)
 
             return pdf_bytes
 
@@ -199,12 +228,9 @@ async def generate_contract_pdf(contract: Contract, db: AsyncSession) -> bytes:
                     await retry_page.setContent(html_content)
                     await asyncio.sleep(0.3)
 
-                    pdf_bytes = await retry_page.pdf(
-                        format='A4',
-                        printBackground=True,
-                        preferCSSPageSize=True,
-                        margin={'top': '0mm', 'right': '0mm', 'bottom': '0mm', 'left': '0mm'}
-                    )
+                    if formal:
+                        await retry_page.evaluate("() => document.fonts.ready.then(() => true)")
+                    pdf_bytes = await retry_page.pdf(**pdf_options)
                     return pdf_bytes
                 except Exception as retry_err:
                     print(f"❌ PDF retry failed: {retry_err}")

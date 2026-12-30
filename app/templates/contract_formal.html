@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Rental Agreement {{ contract.contract_number }}</title>
+{#- The Premium contract (premium@1): app/services/contract_formal.py. The words are
+    Classic's (contract_premium.html) and the agency's own; only the look is new. The
+    footer on every page (number, version, seal or DRAFT, Page x of y) is drawn by Chrome:
+    contract_formal.footer. -#}
+<style>
+  {% for f in fonts %}@font-face { font-family: "{{ f.family }}"; src: url("{{ f.src }}") format("woff2"); font-weight: {{ f.weight }}; }
+  {% endfor %}
+  @page { size: A4; margin: 14mm 0 20mm; }
+  @page :first { margin-top: 0; }
+  :root { --c-main: {{ theme.main }}; --c-soft: {{ theme.soft }}; --c-deep: {{ theme.deep }}; --c-text: {{ theme.text }};
+          --c-tint: {{ theme.tint }}; --c-micro: {{ theme.micro }}; --c-rule: {{ theme.rule }}; }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { background: #FFFFFF; }
+  body { font-family: "RG Sans", "Liberation Sans", Arial, sans-serif; font-size: 8.8pt; line-height: 1.5; color: #1C1917;
+         font-feature-settings: "tnum" 1, "cv11" 1; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .mono { font-family: "RG Mono", "Liberation Mono", monospace; }
+  .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .doc { position: relative; padding: 0 16mm; }
+  .band { position: absolute; left: 0; top: 0; width: 210mm; pointer-events: none; z-index: 0; }
+  .band svg { display: block; }
+  .content { position: relative; z-index: 1; }
+
+  /* ── Page 1: head, title ──────────────────────────────── */
+  .head { display: flex; justify-content: space-between; align-items: flex-start; height: 26mm; padding-top: 15mm; box-sizing: content-box; }
+  .brand { padding-top: 3mm; }
+  .wordmark { display: inline-flex; align-items: baseline; font-family: "RG Wordmark", "RG Sans", sans-serif; font-weight: 700;
+              letter-spacing: -0.03em; line-height: 1; font-size: 30pt; text-transform: lowercase; }
+  .wordmark .wa { color: #8E8E93; } .wordmark .wb { color: #005B7F; } .wordmark .wi { position: relative; }
+  .wordmark .wi svg { position: absolute; left: 50%; top: 0.13em; width: 0.25em; height: 0.25em; transform: translateX(-10%); }
+  .brand img { display: block; max-height: 13mm; max-width: 56mm; object-fit: contain; }
+  .brand .brand-name { margin-top: 2.4mm; font-size: 7.4pt; font-weight: 700; letter-spacing: 0.14em; color: #57534E; }
+  .qr-card { display: flex; gap: 0.6mm; align-items: center; margin-left: -3mm; }
+  .qr-card .qr { flex: none; width: 25mm; height: 25mm; padding: 3mm; background: #FFFFFF; }
+  .qr-card .qr svg { display: block; width: 100%; height: 100%; }
+  .qr-card .qt { font-size: 8.4pt; font-weight: 700; color: #14121F; }
+  .qr-card .qn { font-size: 7.4pt; color: #57534E; margin-top: 0.6mm; max-width: 52mm; }
+  .qr-card .qs { font-family: "RG Mono", monospace; font-size: 6.8pt; color: var(--c-text); margin-top: 1mm; letter-spacing: 0.02em; }
+  /* The seal, signed contracts only: stamped over the owner's signature line, beside the
+     signature itself. "multiply" lets the ink underneath show through, like a real stamp. */
+  .owner-sign { position: relative; }
+  .stamp { position: absolute; width: 36mm; height: 36mm; right: -2mm; top: -9mm; transform: rotate(-11deg);
+           mix-blend-mode: multiply; opacity: 0.92; z-index: 2; }
+  .stamp svg { width: 100%; height: 100%; display: block; }
+  /* The watermark: the contract's own rosette, faint, behind the text on every page
+     (fixed elements repeat on each printed page). */
+  .wm { position: fixed; left: 30mm; top: 70mm; width: 150mm; height: 150mm; opacity: 0.11; z-index: 0; pointer-events: none; }
+  .wm svg { width: 100%; height: 100%; display: block; }
+
+  .title-row { display: flex; justify-content: space-between; align-items: flex-end; margin-top: 2mm; }
+  .kicker { font-size: 6.8pt; font-weight: 700; letter-spacing: 0.22em; text-transform: uppercase; color: var(--c-main); }
+  .kicker::before { content: ""; display: inline-block; width: 7mm; height: 0.5mm; margin: 0 2.2mm 0.6mm 0;
+                    vertical-align: middle; background: linear-gradient(90deg, #C8962E, #E9C46A); border-radius: 1mm; }
+  h1 { font-size: 30pt; line-height: 1.02; font-weight: 800; letter-spacing: -0.035em; color: #14121F; margin-top: 1.6mm; }
+  .docno { margin-top: 1.6mm; font-size: 9pt; font-weight: 600; color: var(--c-text); letter-spacing: 0.02em; }
+  .meta { display: grid; grid-template-columns: repeat(2, auto); column-gap: 9mm; row-gap: 2.6mm; }
+  .meta dt, .label, th { font-size: 6.6pt; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: #8A847D; }
+  .meta dd { font-size: 9pt; font-weight: 600; color: #1C1917; margin-top: 0.4mm; }
+  .meta dd.state-signed { color: #047857; } .meta dd.state-to_sign { color: var(--c-main); } .meta dd.state-void { color: #78716C; }
+  .micro { margin: 6mm 0 6.5mm; height: 3.2mm; border-top: 0.25mm solid var(--c-rule); border-bottom: 0.25mm solid var(--c-rule);
+           overflow: hidden; white-space: nowrap; font-family: "RG Mono", monospace; font-size: 3.6pt;
+           line-height: 2.75mm; letter-spacing: 0.12em; color: var(--c-micro); }
+  .void-mark { position: absolute; left: 0; right: 0; top: 118mm; text-align: center; font-size: 120pt; font-weight: 900;
+               letter-spacing: 0.08em; color: #B91C1C; opacity: 0.07; transform: rotate(-24deg); z-index: 2; }
+
+  /* ── The parties and the key terms: plain type, no boxes ─ */
+  .label { color: var(--c-main); letter-spacing: 0.16em; margin-bottom: 1.8mm; break-after: avoid; }
+  .parties { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 9mm; margin-bottom: 8mm; }
+  .party-name { font-size: 10pt; font-weight: 700; color: #14121F; margin-bottom: 1mm; }
+  .kv { display: grid; grid-template-columns: auto 1fr; column-gap: 3mm; row-gap: 0.3mm; font-size: 8pt; }
+  .kv .k { color: #8A847D; white-space: nowrap; } .kv .v { color: #44403C; }
+  .kv .v.plate { font-family: "RG Mono", monospace; font-weight: 600; color: #1C1917; letter-spacing: 0.04em; }
+  .terms { display: grid; grid-template-columns: 1fr 76mm; gap: 9mm; align-items: start; margin-bottom: 8mm; }
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; padding: 0 0 2mm; border-bottom: 0.4mm solid #14121F; }
+  table.lines td { padding: 2.2mm 0; border-bottom: 0.25mm solid #ECE9E4; vertical-align: top; font-size: 8.6pt; }
+  .r { text-align: right; }
+  table.lines .item { font-weight: 600; color: #14121F; } table.lines .detail { color: #57534E; }
+  table.lines tr.total td { border-bottom: 0; border-top: 0.2mm solid #14121F; padding-top: 2.6mm; font-size: 10.5pt; font-weight: 800; color: #14121F; }
+  table.lines tr.after td { border-bottom: 0; padding: 1.2mm 0; font-size: 8pt; color: #57534E; }
+  .period .kv { row-gap: 1.6mm; font-size: 8.4pt; }
+  .people { display: grid; grid-template-columns: 1fr 1fr; gap: 9mm; }
+  tr, .kv, .clause, .sign-block, .record, .handover { break-inside: avoid; }
+
+  /* ── The clauses: numbered like a deed ─────────────────── */
+  .clauses { break-before: page; }
+  h2 { display: flex; gap: 4mm; align-items: baseline; font-size: 11pt; font-weight: 800; letter-spacing: -0.005em; color: #14121F;
+       padding-bottom: 2mm; border-bottom: 0.4mm solid #14121F; margin: 8mm 0 4mm; break-after: avoid; }
+  h2 .n { font-family: "RG Mono", monospace; font-size: 9pt; color: var(--c-main); min-width: 6mm; }
+  .clauses > h2:first-child, .clauses > section:first-child h2 { margin-top: 0; }
+  .clause { display: grid; grid-template-columns: 10mm 1fr; margin-bottom: 3.6mm; }
+  .clause .cn { font-family: "RG Mono", monospace; font-size: 8pt; font-weight: 700; color: var(--c-text); padding-top: 0.2mm; }
+  .clause .ct { font-size: 8.4pt; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: #14121F; margin-bottom: 0.8mm; }
+  .clause .cb, .prose { color: #44403C; font-size: 8.6pt; }
+  .cb p + p, .prose p + p { margin-top: 1.6mm; }
+  .cb ul, .cb ol, .decl ul, .decl ol, .prose ul { padding-left: 5mm; margin: 1mm 0; }
+  .cb li, .decl li, .prose li { margin-bottom: 1mm; }
+  .decl { color: #44403C; font-size: 8.6pt; margin-left: 10mm; }
+  .decl p { margin-bottom: 1.6mm; }
+  .ack { display: grid; grid-template-columns: 1fr 52mm; gap: 8mm; align-items: end; margin: 5mm 0 0 10mm;
+         padding-top: 3mm; border-top: 0.25mm solid var(--c-rule); break-inside: avoid; }
+  .quote { font-size: 8.2pt; color: #57534E; font-style: italic; }
+
+  /* ── Handover and signatures ───────────────────────────── */
+  .checks { column-count: 3; column-gap: 6mm; margin: 2mm 0 3mm 10mm; }
+  .check { display: flex; gap: 2mm; align-items: center; font-size: 8.2pt; color: #44403C; margin-bottom: 1.4mm; break-inside: avoid; }
+  .box { flex: none; width: 3.2mm; height: 3.2mm; border: 0.3mm solid #A8A29E; border-radius: 0.6mm; display: inline-flex;
+         align-items: center; justify-content: center; color: #FFFFFF; }
+  .box.on { background: #047857; border-color: #047857; }
+  .signs { display: grid; grid-template-columns: 1fr 1fr; gap: 12mm; margin-top: 4mm; }
+  .sig { height: 16mm; display: flex; align-items: flex-end; border-bottom: 0.3mm solid #14121F; margin-bottom: 1.6mm; }
+  .sig img { max-height: 15mm; max-width: 60mm; display: block; }
+  .sig .pending { font-size: 7pt; letter-spacing: 0.14em; text-transform: uppercase; color: #A8A29E; padding-bottom: 1mm; }
+  .sig-name { font-size: 9pt; font-weight: 700; color: #14121F; }
+  .sig-line { font-size: 7.8pt; color: #57534E; }
+  .record { display: grid; grid-template-columns: 1fr auto; gap: 8mm; align-items: start; margin-top: 8mm; padding-top: 3mm; border-top: 0.25mm solid var(--c-rule); }
+  .record .kv { grid-template-columns: 34mm 1fr; row-gap: 1mm; font-size: 7.8pt; }
+  .muted { color: #8A847D; }
+  .powered { display: flex; align-items: center; gap: 1.6mm; margin-top: 6mm; font-size: 6.8pt; color: #8A847D; }
+  .powered img { height: 3mm; display: block; }
+</style>
+</head>
+<body>
+{% from "document_parts.html" import logo, qr_card with context %}
+{#- A live contract: a line shows only when it has a value, a section only when it has
+    content, and sections number themselves. What the service needs decides the rest
+    (contract_formal.SERVICES): who drives, the trip's shape, the handover. -#}
+{% set c = client %}
+{% set d = fmt.day_time %}
+{% macro row(label, value, cls='') -%}
+  {% if value %}<span class="k">{{ label }}</span><span class="v {{ cls }}">{{ value }}</span>{% endif %}
+{%- endmacro %}
+{% set ns = namespace(n=0) %}
+{% set agency_clauses = policy_doc.agency_policies if policy_doc and policy_doc.agency_policies else [] %}
+{% set declarations = policy_doc.statutory_declaration if policy_doc and policy_doc.statutory_declaration else [] %}
+{% set conditions = policy_doc.general_conditions if policy_doc and policy_doc.general_conditions else [] %}
+{% set has_handover = contract.handover_items or contract.handover_signed_at %}
+{% set emergency = c and (c.next_of_kin_name or c.next_of_kin_phone) %}
+<div class="doc">
+  <div class="wm">{{ art_mark | safe }}</div>
+  <div class="band">{{ art_top | safe }}</div>
+  {% if state == 'void' %}<div class="void-mark">VOID</div>{% endif %}
+  <div class="content">
+
+    <header class="head">
+      <div class="brand">{{ logo(name=False) }}</div>
+    </header>
+
+    <div class="title-row">
+      <div>
+        <div class="kicker">{{ service.kicker }}</div>
+        <h1>{{ service.title }}</h1>
+        <div class="docno mono">No. {{ contract.contract_number }}{% if version > 1 %} · Version {{ version }}{% endif %}</div>
+      </div>
+      <dl class="meta">
+        <div><dt>Date</dt><dd class="num">{{ fmt.day(contract.created_at) }}</dd></div>
+        <div><dt>Status</dt><dd class="state-{{ state }}">{{ status_text }}</dd></div>
+        {% if booking and booking.booking_number %}<div><dt>Booking</dt><dd class="mono">{{ booking.booking_number }}</dd></div>{% endif %}
+        <div><dt>Version</dt><dd class="num">{{ version }}</dd></div>
+      </dl>
+    </div>
+
+    <div class="micro">{% for _ in range(9) %}{{ microtext }}{% endfor %}</div>
+
+    <section class="parties">
+      <div>
+        <div class="label">The owner</div>
+        <div class="party-name">{{ agency.name }}</div>
+        <div class="kv">
+          {{ row('PIN', agency.pin) }}{{ row('Address', agency.address) }}{{ row('Phone', agency.phone) }}{{ row('Email', agency.email) }}
+        </div>
+      </div>
+      <div>
+        <div class="label">{{ service.party }}</div>
+        <div class="party-name">{{ c.full_name if c and c.full_name else '—' }}</div>
+        <div class="kv">
+          {% if c %}
+          {{ row('ID / Passport', c.id_number) }}
+          {% if service.renter_drives %}
+          {{ row('Licence', c.dl_number) }}{{ row('Licence expiry', c.dl_expiry.strftime('%d/%m/%Y') if c.dl_expiry else None, 'num') }}
+          {% endif %}
+          {{ row('Phone', c.phone) }}{{ row('Email', c.email | lower if c.email else None) }}{{ row('Address', c.residential_address) }}
+          {% endif %}
+        </div>
+      </div>
+      <div>
+        <div class="label">The vehicle</div>
+        <div class="party-name">{{ vehicle.make }} {{ vehicle.model }}{% if vehicle.year %} ({{ vehicle.year }}){% endif %}</div>
+        <div class="kv">
+          {{ row('Plate', vehicle.plate_number, 'plate') }}{{ row('VIN', vehicle.vin, 'mono') }}
+          {{ row('Insurer', insurer) }}{{ row('Cover', cover) }}{{ row('Policy', vehicle.insurance_number) }}{{ row('Excess', excess) }}
+          {% if service.renter_drives %}{{ row('Mileage', ('{:,}'.format(vehicle.current_mileage) ~ ' km') if vehicle.current_mileage else None, 'num') }}{% endif %}
+        </div>
+      </div>
+    </section>
+
+    <section class="terms">
+      <div class="period">
+        <div class="label">{{ service.period }}</div>
+        <div class="kv">
+          {% if transfer %}
+            {{ row('Transfer', transfer.direction) }}{{ row('Flight', transfer.flight) }}{{ row('Terminal', transfer.terminal) }}
+            {{ row('Pick-up', d(booking.start_date) if booking and booking.start_date else None, 'num') }}
+            {{ row('From', transfer.pickup) }}{{ row('To', transfer.drop_off) }}
+          {% else %}
+            {{ row('Pick-up', d(booking.start_date) if booking and booking.start_date else None, 'num') }}
+            {{ row('From', booking.pickup_location if booking else None) }}
+            {{ row('Return', d(booking.end_date) if booking and booking.end_date else None, 'num') }}
+            {{ row('To', booking.return_location if booking else None) }}
+            {{ row('Destination', booking.destination if booking else None) }}
+          {% endif %}
+        </div>
+      </div>
+      <div>
+        <table class="lines">
+          <thead><tr><th>Charges</th><th class="r">Amount ({{ price.currency }})</th></tr></thead>
+          <tbody>
+            {% for line in price.lines %}
+            <tr><td><span class="item">{{ line.label }}</span>{% if line.detail %}<br><span class="detail">{{ line.detail }}</span>{% endif %}</td>
+                <td class="r num">{{ fmt.money(line.amount) }}</td></tr>
+            {% endfor %}
+            {% if price.discount|float > 0 %}
+            <tr><td><span class="item">Discount</span>{% if price.discount_reason %}<br><span class="detail">{{ price.discount_reason }}</span>{% endif %}</td>
+                <td class="r num">-{{ fmt.money(price.discount) }}</td></tr>
+            {% endif %}
+            <tr class="total"><td>Total contract value</td><td class="r num">{{ price.currency }} {{ fmt.money(price.total) }}</td></tr>
+            {% if deposit %}
+            <tr class="after"><td>Refundable security deposit (separate from the total)</td><td class="r num">{{ deposit }}</td></tr>
+            {% endif %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    {% if emergency or driver %}
+    <section class="people">
+      {% if emergency %}
+      <div>
+        <div class="label">Emergency contact</div>
+        <div class="kv">{{ row('Name', c.next_of_kin_name) }}{{ row('Phone', c.next_of_kin_phone) }}</div>
+      </div>
+      {% endif %}
+      {% if driver %}
+      <div>
+        <div class="label">{{ service.driver_label }}</div>
+        <div class="kv">
+          {{ row('Name', driver.full_name) }}{{ row('Phone', driver.phone) }}{{ row('ID number', driver.id_number) }}
+          {{ row('Licence', (driver.dl_number ~ (' · expires ' ~ driver.dl_expiry.strftime('%d/%m/%Y') if driver.dl_expiry else '')) if driver.dl_number else None) }}
+        </div>
+      </div>
+      {% endif %}
+    </section>
+    {% endif %}
+
+    <div class="clauses">
+      {% if agency_clauses %}
+      {% set ns.n = ns.n + 1 %}{% set policies_no = ns.n %}
+      <section>
+        <h2><span class="n">{{ ns.n }}</span>Agency policies</h2>
+        {% for clause in agency_clauses %}
+        <div class="clause"><div class="cn">{{ policies_no }}.{{ loop.index }}</div>
+          <div><div class="ct">{{ clause.title }}</div><div class="cb">{{ clause.content | markdown_to_html | safe }}</div></div></div>
+        {% endfor %}
+        <div class="ack">
+          <p class="quote">"I acknowledge and agree to the specific fuel, mileage, and late return liabilities detailed in Section {{ policies_no }} above."</p>
+          <div>
+            <div class="sig">{% if contract.signed_by_client and signature_data_uri %}<img src="{{ signature_data_uri }}" alt="Signature">{% else %}<span class="pending">Signature pending</span>{% endif %}</div>
+            <div class="sig-line">{{ c.full_name if c else 'Client' }}{% if contract.client_signed_at %} · {{ fmt.day(contract.client_signed_at) }}{% endif %}</div>
+          </div>
+        </div>
+      </section>
+      {% endif %}
+
+      {% set ns.n = ns.n + 1 %}
+      <section>
+        <h2><span class="n">{{ ns.n }}</span>Statutory declaration</h2>
+        <div class="decl">
+          <p>By signing this agreement, I, <strong>{{ c.full_name if c else '' }}</strong>, confirm the following:</p>
+          {% for clause in declarations %}{{ clause.content | markdown_to_html | safe }}{% endfor %}
+          <p style="margin-top: 2mm;"><strong>Further Declarations:</strong> I will not use this vehicle for paid passenger transport, will not exceed authorized passenger limits, and understand that only drivers listed in this agreement are permitted to operate the vehicle. I acknowledge that exceeding the agreed rental period or approved destination without written consent constitutes unauthorized use.</p>
+        </div>
+      </section>
+
+      {% if conditions %}
+      {% set ns.n = ns.n + 1 %}{% set conditions_no = ns.n %}
+      <section>
+        <h2><span class="n">{{ ns.n }}</span>General conditions</h2>
+        {% for clause in conditions %}
+        <div class="clause"><div class="cn">{{ conditions_no }}.{{ loop.index }}</div>
+          <div><div class="ct">{{ clause.title }}</div><div class="cb">{{ clause.content | markdown_to_html | safe }}</div></div></div>
+        {% endfor %}
+      </section>
+      {% endif %}
+
+      {% set ns.n = ns.n + 1 %}
+      <section>
+        <h2><span class="n">{{ ns.n }}</span>Master legal terms</h2>
+        <div class="prose" style="margin-left: 10mm;">
+          {% if contract_notes and contract_notes.terms %}
+            {{ contract_notes.terms | markdown_to_html | safe }}
+          {% else %}
+            <p>This agreement constitutes the complete and legally binding vehicle rental contract between Lessor ({{ tenant.name if tenant else 'Lessor' }}) and Lessee ({{ c.full_name if c else 'Lessee' }}). By affixing digital signatures below, both parties certify acceptance of all terms, schedule rates, and conditions across this document.</p>
+          {% endif %}
+          {% if contract_notes and contract_notes.footer %}
+            <p style="margin-top: 3mm;"><strong>Additional Notes:</strong></p>
+            {{ contract_notes.footer | markdown_to_html | safe }}
+          {% endif %}
+        </div>
+      </section>
+
+      {% if has_handover %}
+      {% set ns.n = ns.n + 1 %}
+      <section class="handover">
+        <h2><span class="n">{{ ns.n }}</span>Vehicle handover</h2>
+        <div class="decl" style="margin-bottom: 1mm;">
+          <p>{{ vehicle.make }} {{ vehicle.model }}{% if vehicle.plate_number %} · <span class="mono">{{ vehicle.plate_number }}</span>{% endif %}{% if vehicle.current_mileage %} · Mileage {{ '{:,}'.format(vehicle.current_mileage) }} km{% endif %} · Fuel level as seen on photo evidence</p>
+        </div>
+        {% if contract.handover_items %}
+        <div class="checks">
+          {% for item in contract.handover_items %}
+          {% set on = contract.handover_checklist and contract.handover_checklist.get(item, false) %}
+          <div class="check"><span class="box {{ 'on' if on else '' }}">{% if on %}<svg width="7" height="7" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>{% endif %}</span><span>{{ item }}</span></div>
+          {% endfor %}
+        </div>
+        {% endif %}
+        <div class="ack">
+          <p class="quote">"I confirm that I have inspected the vehicle identified above, verified the equipment listed, and accept its handover condition and initial mileage reading as accurate."</p>
+          <div>
+            <div class="sig">{% if contract.handover_signed_at and handover_signature_data_uri %}<img src="{{ handover_signature_data_uri }}" alt="Handover signature">{% else %}<span class="pending">Signature pending</span>{% endif %}</div>
+            <div class="sig-line">{{ c.full_name if c else 'Client' }}{% if contract.handover_signed_at %} · {{ fmt.day(contract.handover_signed_at) }}{% endif %}</div>
+          </div>
+        </div>
+      </section>
+      {% endif %}
+
+      {% set ns.n = ns.n + 1 %}
+      <section class="sign-block">
+        <h2><span class="n">{{ ns.n }}</span>Signatures</h2>
+        <div class="signs">
+          <div class="owner-sign">
+            {% if art_seal %}<div class="stamp">{{ art_seal | safe }}</div>{% endif %}
+            <div class="label">For the owner</div>
+            <div class="sig">{% if company_signature_data_uri %}<img src="{{ company_signature_data_uri }}" alt="Company signature">{% else %}<span class="pending">Signature pending</span>{% endif %}</div>
+            <div class="sig-name">{{ agency.name }}</div>
+            <div class="sig-line">Company representative · {{ fmt.day(contract.created_at) }}</div>
+          </div>
+          <div>
+            <div class="label">{{ service.party }}</div>
+            <div class="sig">{% if contract.signed_by_client and signature_data_uri %}<img src="{{ signature_data_uri }}" alt="Client signature">{% else %}<span class="pending">Signature pending</span>{% endif %}</div>
+            <div class="sig-name">{{ c.full_name if c and c.full_name else '—' }}</div>
+            <div class="sig-line">{{ service.party_role }}{% if contract.client_signed_at %} · {{ fmt.day(contract.client_signed_at) }}{% endif %}</div>
+          </div>
+        </div>
+
+        <div class="record">
+          <div>
+          <div class="label">Signing record</div>
+          <div class="kv">
+            {{ row('Agreement', contract.contract_number ~ ' · Version ' ~ version, 'mono') }}
+            {{ row('Status', status_text) }}
+            {% if has_handover %}{{ row('Handover signed', d(contract.handover_signed_at) if contract.handover_signed_at else None, 'num') }}{% endif %}
+            {{ row('Agreement signed', d(contract.client_signed_at) if contract.client_signed_at else None, 'num') }}
+            {% if contract.client_signed_at %}{{ row('Signed by', (c.full_name if c else '—') ~ ', electronically') }}{{ row('Times', 'East Africa Time (EAT)') }}{% endif %}
+            {{ row('Official seal', seal_code, 'mono') }}
+          </div>
+          </div>
+          {% if qr %}{{ qr_card() }}{% endif %}
+        </div>
+        <div class="powered">Powered by <img src="{{ platform_wordmark }}" alt="Rental Garage"></div>
+      </section>
+    </div>
+  </div>
+</div>
+</body>
+</html>

@@ -21,6 +21,7 @@ from app.models.vehicles import Vehicle
 from app.models.vehicle_photo import VehiclePhoto
 from app.models.refunds import Refund, RefundKind, RefundStatus
 from app.models.contract_versions import ContractVersion
+from app.models.contract_originals import ContractOriginal
 from app.models.booking_charges import BookingCharge, ChargeKind, ChargeStatus
 from app.models.activity_log import ActivityLog
 from app.models.role_template import RoleTemplate
@@ -92,6 +93,7 @@ __all__ = [
     "VehiclePhoto",
     "Refund",
     "ContractVersion",
+    "ContractOriginal",
     "RefundStatus",
     "RefundKind",
     "BookingCharge",

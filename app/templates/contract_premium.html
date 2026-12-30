@@ -586,18 +586,18 @@
         
         <section class="contract-section">
             <h2 class="section-title">5. Master Legal Terms & Digital Execution Seal</h2>
-            {% if tenant_profile and tenant_profile.contract_terms %}
-                <div style="margin-bottom: 10pt;">{{ tenant_profile.contract_terms | markdown_to_html | safe }}</div>
+            {% if contract_notes and contract_notes.terms %}
+                <div style="margin-bottom: 10pt;">{{ contract_notes.terms | markdown_to_html | safe }}</div>
             {% else %}
                 <p class="legal-text">
                     This agreement constitutes the complete and legally binding vehicle rental contract between Lessor ({{ tenant.name if tenant else 'Lessor' }}) and Lessee ({{ client.full_name if client else 'Lessee' }}). By affixing digital signatures below, both parties certify acceptance of all terms, schedule rates, and conditions across this document.
                 </p>
             {% endif %}
 
-            {% if tenant_profile and tenant_profile.contract_footer %}
+            {% if contract_notes and contract_notes.footer %}
                 <div style="margin-top: 10pt; margin-bottom: 10pt; padding: 8pt; background: #f8fafc; border: 1pt solid #e2e8f0; border-radius: 3pt;">
                     <p style="font-size: 8.5pt; font-weight: bold; color: #0f172a; margin-bottom: 4pt;">Additional Notes:</p>
-                    {{ tenant_profile.contract_footer | markdown_to_html | safe }}
+                    {{ contract_notes.footer | markdown_to_html | safe }}
                 </div>
             {% endif %}
 
@@ -632,15 +632,13 @@
             {% if contract.signed_by_client %}
             <div class="audit-stamp no-break">
                 <div class="audit-header">
-                    <div class="audit-title">CRYPTOGRAPHIC NON-REPUDIATION AUDIT STAMP</div>
-                    <div style="font-size: 7.5pt; font-family: monospace; color: #94a3b8;">SEALED</div>
+                    <div class="audit-title">ELECTRONIC SIGNING RECORD</div>
+                    <div style="font-size: 7.5pt; font-family: monospace; color: #94a3b8;">SIGNED</div>
                 </div>
                 <div class="audit-grid">
                     <div><span class="audit-label">Signed by:</span> {{ client.full_name if client else 'N/A' }}</div>
-                    <div><span class="audit-label">IP Address:</span> {{ contract.signer_ip or '102.217.64.12 (KE)' }}</div>
                     <div><span class="audit-label">Token:</span> {{ contract.share_token or 'N/A' }}</div>
                     <div><span class="audit-label">Timestamp:</span> {{ contract.client_signed_at.isoformat() if contract.client_signed_at else contract.created_at.isoformat() }}</div>
-                    <div style="grid-column: 1 / -1;"><span class="audit-label">User Agent:</span> {{ contract.signer_user_agent or 'Verified Web Session' }}</div>
                 </div>
             </div>
             {% endif %}

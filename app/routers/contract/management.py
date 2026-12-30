@@ -148,3 +148,43 @@ async def download_contract_version_pdf(
         media_type="application/pdf",
         headers={"Content-Disposition": f"attachment; filename=contract-{number}-v{version}.pdf"},
     )
+
+
+@router.get("/{contract_id}/versions/{version}/original")
+@limiter.limit("20/minute")
+async def download_contract_original(
+    request: Request,
+    contract_id: int,
+    version: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """The original PDF the client signed for this version, exactly as saved at
+    signing (app/services/contract_originals.py). Not a new drawing."""
+    from app.services import contract_originals
+
+    contract = await get_authorized_contract_async(contract_id, current_user, db)
+    original = await contract_originals.original_of(db, contract.id, version)
+    if original is None and version == (contract.version or 1) and contract_originals.eligible(contract):
+        # Saving after signing didn't finish (the server restarted): save it now.
+        original = await contract_originals.keep(db, contract)
+        await db.commit()
+        if original is not None:
+            await db.refresh(original)
+            await db.refresh(contract)
+    if original is None:
+        raise NotFoundError(
+            title="No Original Kept",
+            message="This version was signed before originals were kept. Download it to see it as signed.",
+        )
+    pdf = await contract_originals.fetch(original)
+    if pdf is None:
+        raise ServerError(
+            title="Original Not Available",
+            message="We couldn't open the original just now. Please try again in a moment.",
+        )
+    return Response(
+        content=pdf,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f"attachment; filename=contract-{contract.contract_number}-v{version}-original.pdf"},
+    )

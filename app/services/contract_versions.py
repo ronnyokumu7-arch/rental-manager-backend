@@ -31,7 +31,7 @@ from app.models.bookings import Booking, BookingStatus
 from app.models.contract_versions import ContractVersion
 from app.models.contracts import Contract, ContractStatus
 from app.models.vehicles import Vehicle
-from app.services import contract_clauses, contract_price, contract_terms
+from app.services import contract_clauses, contract_price, contract_terms, document_templates
 
 
 # Where a kept version stores its car checklist (in signed_terms).
@@ -109,6 +109,9 @@ async def retire_signed_version(
         },
         # The clause wording that version was signed with.
         signed_clauses=await contract_clauses.for_version(db, contract),
+        # And the template it was drawn on (empty: Classic 1, signed before templates).
+        template=contract.template or (document_templates.CLASSIC if contract.signed_by_client else None),
+        template_source=contract.template_source,
         reason=reason[:300],
         replaced_by=user_id,
         created_by=user_id,
@@ -122,6 +125,8 @@ async def retire_signed_version(
     contract.signed_at = None
     contract.signed_terms = None        # the new version shows the live figures until signed
     contract.signed_clauses = None      # and the live clause wording until signed
+    contract.template = None            # and the agency's template until signed
+    contract.template_source = None
     contract.status = ContractStatus.sent
     contract.pdf_path = None            # the next download shows the new dates
     now = datetime.now(timezone.utc)
@@ -230,6 +235,7 @@ async def render_version_pdf(db: AsyncSession, contract_id: int, tenant_id: int,
             contract.client_signed_at = kept.client_signed_at
             contract.signed_terms = terms
             contract.signed_clauses = kept.signed_clauses  # its own wording (None: the live one)
+            contract.template = kept.template or document_templates.CLASSIC  # its own look
             if handover:
                 contract.handover_items = handover["items"]
                 contract.handover_checklist = handover["checklist"]

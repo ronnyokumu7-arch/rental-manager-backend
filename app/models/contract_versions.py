@@ -33,6 +33,9 @@ class ContractVersion(Base, AuditMixin):
     signed_terms = Column(JSON, nullable=True)
     # The clause wording that version was signed with (app.services.contract_clauses).
     signed_clauses = Column(JSON(none_as_null=True), nullable=True)  # None is stored as NULL
+    # The template that version was signed on, and how (empty = Classic 1).
+    template = Column(String(40), nullable=True)
+    template_source = Column(String(20), nullable=True)
 
     # Why it was replaced, in plain words ("Return moved from 15 Jul to 13 Jul").
     reason = Column(String(300), nullable=True)

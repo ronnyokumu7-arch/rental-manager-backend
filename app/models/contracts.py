@@ -1,4 +1,5 @@
 import enum
+import secrets
 from sqlalchemy import Boolean, CheckConstraint, Column, DateTime, Enum, ForeignKey, Integer, String, Index, UniqueConstraint, JSON
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
@@ -62,6 +63,13 @@ class Contract(Base, AuditMixin):
     # The clause wording as the client signed it (app.services.contract_clauses).
     # Unsigned contracts show the agency's live wording.
     signed_clauses = Column(JSON(none_as_null=True), nullable=True)  # None is stored as NULL
+    # The template it was signed on ("classic@1") and how the agency got it ("plan",
+    # "free", later "purchase"): app.services.document_templates. Empty = Classic 1.
+    template = Column(String(40), nullable=True)
+    template_source = Column(String(20), nullable=True)
+    # The public check page's link (/check/<token>), printed as the QR on signed
+    # Premium contracts. Never changes and never expires, unlike the signing link.
+    check_token = Column(String(64), nullable=False, unique=True, default=lambda: secrets.token_urlsafe(32))
     
     # Relationships
     booking = relationship("Booking", back_populates="contract", foreign_keys=[booking_id])

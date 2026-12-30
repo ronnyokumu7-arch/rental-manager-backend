@@ -50,6 +50,9 @@ class OverviewContractVersion(BaseModel):
     client_signed_at: Optional[datetime] = None
     replaced_at: datetime
     reason: Optional[str] = None
+    # "expired" (a newer version replaced it) or "cancelled"; its original kept?
+    status: str = "expired"
+    has_original: bool = False
 
 
 class OverviewContract(BaseModel):
@@ -66,6 +69,12 @@ class OverviewContract(BaseModel):
     version: int = 1
     # Earlier versions the client signed before the dates changed, newest first.
     versions: list[OverviewContractVersion] = []
+    # The version as it stands: "valid", "awaiting_signature" or "cancelled", and
+    # whether its signed original is kept (app/services/contract_originals.py).
+    version_status: str = "awaiting_signature"
+    has_original: bool = False
+    # Signed before originals were kept: there is none to show.
+    signed_before_originals: bool = False
 
 
 class OverviewInvoice(BaseModel):
@@ -219,6 +228,8 @@ async def booking_overview(
         )
     ).scalars().first()
     contract_old_versions = await versions_for(db, contract) if contract else []
+    from app.services import contract_originals
+    contract_states = {v["version"]: v for v in await contract_originals.versions(db, contract)} if contract else {}
 
     invoices = (
         await db.execute(
@@ -339,6 +350,9 @@ async def booking_overview(
             share_link_active=_link_active(contract.share_token, contract.share_token_expires_at, now),
             has_pdf=bool(contract.pdf_path),
             version=contract.version or 1,
+            version_status=contract_states[contract.version or 1]["status"],
+            has_original=contract_states[contract.version or 1]["has_original"],
+            signed_before_originals=bool(contract.signed_by_client) and not contract.template,
             versions=[
                 OverviewContractVersion(
                     version=v.version,
@@ -349,6 +363,8 @@ async def booking_overview(
                     client_signed_at=v.client_signed_at,
                     replaced_at=v.created_at,
                     reason=v.reason,
+                    status=contract_states.get(v.version, {}).get("status", "expired"),
+                    has_original=contract_states.get(v.version, {}).get("has_original", False),
                 )
                 for v in contract_old_versions
             ],

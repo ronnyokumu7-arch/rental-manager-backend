@@ -2,9 +2,9 @@
 from datetime import datetime
 from typing import Dict, List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
-from app.models.tenant_policies import PolicyCategory
+from app.models.tenant_policies import PolicyCategory, normal_services
 
 
 class TenantPolicyCreate(BaseModel):
@@ -18,6 +18,13 @@ class TenantPolicyCreate(BaseModel):
     content: str = Field(..., min_length=1, max_length=5000, description="Clause body text")
     is_active: bool = True
     display_order: int = 0
+    # The services it applies to; None (or all of them) = every service.
+    applies_to: Optional[List[str]] = None
+
+    @field_validator("applies_to")
+    @classmethod
+    def _services(cls, value):
+        return normal_services(value)
 
 
 class TenantPolicyUpdate(BaseModel):
@@ -25,6 +32,13 @@ class TenantPolicyUpdate(BaseModel):
     content: Optional[str] = Field(None, min_length=1, max_length=5000)
     is_active: Optional[bool] = None
     display_order: Optional[int] = None
+    # Sent as null = every service again; left out = unchanged.
+    applies_to: Optional[List[str]] = None
+
+    @field_validator("applies_to")
+    @classmethod
+    def _services(cls, value):
+        return normal_services(value)
 
 
 class TenantPolicyOut(BaseModel):
@@ -36,6 +50,7 @@ class TenantPolicyOut(BaseModel):
     content: str
     is_active: bool
     display_order: int
+    applies_to: Optional[List[str]] = None
     created_at: datetime
     updated_at: datetime
 
@@ -51,6 +66,7 @@ class PolicyClauseOut(BaseModel):
     display_order: int
     is_custom: bool
     policy_id: Optional[int] = None
+    applies_to: Optional[List[str]] = None
 
 
 class CategoryLabelOut(BaseModel):

@@ -21,6 +21,7 @@ from app.models.tenants import Tenant
 from app.schemas.tenant_profile import TenantProfileCreate, TenantProfileOut, TenantProfileUpdate
 from app.services.cache import invalidate_tenant_cache
 from app.services.activity_log import ActivityLogService
+from app.services import contract_clauses
 
 router = APIRouter(prefix="/tenant-profile", tags=["tenant-profile"])
 
@@ -92,6 +93,9 @@ async def create_profile(
             message="Profile already exists for this tenant. Use PATCH to update.",
         )
         
+    # Signed contracts keep the (empty) master terms and notes they were signed with.
+    await contract_clauses.protect_notes(db, target_id)
+
     # Generate consistent contract prefix
     contract_prefix = f"T{target_id:04d}"
     
@@ -159,6 +163,14 @@ async def update_profile(
         
     # Update only provided fields
     update_data = payload.model_dump(exclude_unset=True)
+
+    # Changing the master terms or additional notes: signed contracts first save
+    # the ones they were signed with (contract_clauses.protect_notes).
+    if any(
+        field in update_data and _clean_string(update_data[field]) != getattr(profile, field)
+        for field in ("contract_terms", "contract_footer")
+    ):
+        await contract_clauses.protect_notes(db, target_id)
     
     for field, value in update_data.items():
         # Handle specific mappings for wizard-friendly names

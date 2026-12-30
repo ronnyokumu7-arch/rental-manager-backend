@@ -16,7 +16,7 @@ import logging
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, Request, Response, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, Request, Response, UploadFile
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -48,7 +48,7 @@ from app.services.contract_pdf import generate_contract_pdf
 from app.services.activity_logs.contract import ContractActivityLogger
 from app.services.storage import upload_file
 # ✅ NEW: Import to fetch the merged policy document (defaults + tenant overrides)
-from app.services import contract_clauses, contract_price, contract_terms
+from app.services import business_policy, contract_clauses, contract_originals, contract_price, contract_terms, document_templates
 
 router = APIRouter()
 
@@ -220,6 +220,8 @@ async def view_contract_public(request: Request, token: str, db=Depends(get_db))
     if booking.tenant_id:
         try:
             policy_doc = await contract_clauses.for_contract(db, contract)  # as signed, else live
+            # Only the clauses for this booking's service, as on the PDF.
+            policy_doc = business_policy.for_service(policy_doc, getattr(booking, "service_type", None))
             policy_doc = contract_terms.apply_terms(
                 policy_doc, contract_terms.terms_for(contract, booking, booking.vehicle)
             )
@@ -269,8 +271,9 @@ async def view_contract_public(request: Request, token: str, db=Depends(get_db))
         driver_phone=driver_facts.get("phone"),
         driver_dl_number=driver_facts.get("dl_number"),
         # ✅ NEW: Pass dynamic terms and policies to the frontend
-        contract_terms=tenant_profile.contract_terms if tenant_profile else None,
-        contract_footer=tenant_profile.contract_footer if tenant_profile else None,
+        # As signed, else today's (contract_clauses.notes_for).
+        contract_terms=contract_clauses.notes_for(contract, tenant_profile)["terms"],
+        contract_footer=contract_clauses.notes_for(contract, tenant_profile)["footer"],
         effective_policies=effective_policies,
         # ✅ NEW: Handover checklist data for the public signing page
         handover_items=contract.handover_items or DEFAULT_HANDOVER_ITEMS,
@@ -307,6 +310,7 @@ async def download_contract_pdf_public(request: Request, token: str, db=Depends(
 @limiter.limit("10/minute")
 async def sign_contract_public(
     request: Request, token: str, payload: ContractSignPayload, db=Depends(get_db),
+    background: BackgroundTasks = None,
 ):
     contract = await _load_contract_by_token(db, token)
 
@@ -356,6 +360,8 @@ async def sign_contract_public(
     contract_price.freeze(contract, await contract_price.live_snapshot(db, booking))
     # And the clause wording: later edits to Business Policies never change it.
     await contract_clauses.freeze(db, contract)
+    # And the template it is drawn on: a later plan change never changes it.
+    await document_templates.freeze(db, contract)
     contract.signed_by_client = True
     contract.client_signed_at = now
     contract.status = ContractStatus.signed
@@ -399,6 +405,11 @@ async def sign_contract_public(
     await invalidate_booking_cache(booking.tenant_id)
     await invalidate_vehicle_cache(booking.tenant_id)
     await invalidate_contract_cache(booking.tenant_id)
+
+    # The original: drawn and saved after this reply, so signing never waits for it.
+    if background is not None:
+        background.add_task(contract_originals.keep_in_background, contract.id, contract.tenant_id,
+                            request.headers.get("origin"))
 
     return success_with_data(
         title="Contract Signed",
