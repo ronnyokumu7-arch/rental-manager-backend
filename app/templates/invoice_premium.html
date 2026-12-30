@@ -129,12 +129,6 @@
     {% elif state != 'quotation' %}
     <div class="due {{ 'overdue' if state == 'overdue' else '' }}"><span class="dl">{{ 'Overdue' if state == 'overdue' else 'Balance due' }}</span><span class="dv num"><small>{{ currency }}</small>{{ balance }}</span></div>
     {% endif %}
-    {% if note %}
-    <div class="block" style="margin-top: 5.5mm">
-      <div class="label">Note</div>
-      <div class="note">{{ note }}</div>
-    </div>
-    {% endif %}
   </div>
 </section>
 {% endblock %}

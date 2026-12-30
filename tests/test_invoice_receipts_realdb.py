@@ -274,3 +274,27 @@ def test_every_print_has_its_own_official_seal(api):
     again = seal.search(api.get("/invoices/9701/pdf").text).group(1)
     receipt = seal.search(api.get("/payments/9704/receipt").text).group(1)
     assert len({first, again, receipt}) == 3  # the same invoice twice: two different seals
+
+
+def test_the_invoices_internal_note_is_never_printed(api):
+    import asyncio
+
+    asyncio.run(_system("UPDATE invoices SET notes = 'Auto-generated for Booking #RB1' WHERE id IN (9701, 9703)"))
+    for page in (api.get("/invoices/9701/pdf").text, api.get("/invoices/9703/pdf").text,
+                 api.get("/payments/9704/receipt").text):
+        assert "Auto-generated" not in page and ">Note<" not in page
+
+
+def test_payment_dates_have_no_time_yet(api):
+    # Only the date until M-Pesa (Daraja) or the bank confirm payments themselves;
+    # the trip keeps its pickup and return times.
+    import re
+
+    stamp = re.compile(r"\d{2}/\d{2}/\d{4} · \d{2}:\d{2}")
+    paid = api.get("/invoices/9703/pdf").text
+    rows = paid.split("Payments received")[1].split("</table>")[0]
+    assert "TLUCCC3333" in rows and not stamp.search(rows)
+    one = api.get("/payments/9704/receipt").text
+    top = one.split("Received by")[0]  # title, dates and the amount received
+    assert "FTDDD4444" in top and not stamp.search(top)
+    assert stamp.search(one.split("Trip")[1])  # pickup / return still have times

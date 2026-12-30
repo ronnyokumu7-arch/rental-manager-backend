@@ -424,7 +424,9 @@ async def _context(invoice: Invoice, db: AsyncSession) -> dict:
         "balance": money(max(ZERO, total - paid)),
         "payments": [
             {
-                "date": day_time(p.paid_at or p.created_at),
+                # Payment dates without the time: the time is only when someone recorded it,
+                # until payments are confirmed by M-Pesa (Daraja) or the bank themselves.
+                "date": day(p.paid_at or p.created_at),
                 "method": METHOD_LABEL.get(getattr(p.method, "value", p.method), "Payment"),
                 "reference": p.reference,
                 "amount": money(p.amount),
@@ -434,7 +436,8 @@ async def _context(invoice: Invoice, db: AsyncSession) -> dict:
         "pay_options": (
             _pay_options(profile, mpesa, invoice, agency) if state in ("unpaid", "overdue", "part_paid") else []
         ),
-        "note": invoice.notes,
+        # The invoice's notes are for the agency (e.g. "Auto-generated for Booking #...");
+        # they are never printed on the client's documents.
         "brand": brand,
         "style": style,
         "theme": theme,
@@ -525,7 +528,7 @@ async def payment_receipt_context(payment: Payment, invoice: Invoice, db: AsyncS
                 "currency": currency,
                 "method": METHOD_LABEL.get(getattr(payment.method, "value", payment.method), "Payment"),
                 "reference": payment.reference,
-                "date": day_time(payment.paid_at or payment.created_at),
+                "date": day(payment.paid_at or payment.created_at),  # no time: see the payments list above
             },
             "paid_before": money(before),
             "paid_after": money(after),
