@@ -6,7 +6,8 @@ same steps as remove_test_records.py, which removes whole clients).
 SAFE BY DEFAULT: without --confirm everything happens inside ONE transaction, is
 printed, then ROLLED BACK. If anything fails, nothing at all is removed.
 It refuses (and removes nothing) when a number isn't found in that agency, or when a
-booking is still active, confirmed or pending. Two agencies can use the same booking
+booking is still active, confirmed or pending. Add --not-started to also allow confirmed
+and pending ones (a trip that is running is always refused). Two agencies can use the same booking
 number, so the agency must be given.
 
 Take a backup first (see README.md). From the backend folder:
@@ -24,11 +25,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from remove_test_records import Remover, id_list  # noqa: E402
 
 FINISHED = ("completed", "cancelled")
+NOT_STARTED = ("confirmed", "pending")
 INCOME = "select coalesce(sum(amount), 0) from payments where tenant_id = $1 and status::text = 'completed'"
 
 
 async def main():
     confirm = "--confirm" in sys.argv
+    allowed = FINISHED + (NOT_STARTED if "--not-started" in sys.argv else ())
     agency = id_list("agency")
     numbers = next((a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("--bookings=")), "")
     numbers = sorted({n.strip().upper() for n in numbers.split(",") if n.strip()})
@@ -50,7 +53,7 @@ async def main():
         found = [r["booking_number"] for r in rows]
         refused = [f"{n}: not found in this agency" for n in numbers if n not in found]
         refused += [f"{n}: more than one booking has this number" for n in sorted(set(found)) if found.count(n) > 1]
-        refused += [f"{r['booking_number']}: still {r['status']}" for r in rows if r["status"] not in FINISHED]
+        refused += [f"{r['booking_number']}: still {r['status']}" for r in rows if r["status"] not in allowed]
         if refused:
             sys.exit("Refused, nothing done:\n  " + "\n  ".join(refused))
 
