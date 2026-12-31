@@ -15,6 +15,7 @@ from typing import Optional
 from pydantic import BaseModel, Field, field_validator
 
 from app.models.drivers import DriverEmploymentType, DriverPayMode, DriverStatus, DriverVerificationStatus
+from app.core.money import WholeMoney
 from app.core.phone import check_phone, require_phone
 
 
@@ -76,10 +77,10 @@ class DriverCreate(DriverBase):
     # ✅ NEW: Link to client for client drivers
     client_id: Optional[int] = None
 
-    daily_fee: Optional[Decimal] = Field(default=None, ge=0, decimal_places=2)
-    overtime_hourly_fee: Optional[Decimal] = Field(default=None, ge=0, decimal_places=2)
-    night_accommodation_fee: Optional[Decimal] = Field(default=None, ge=0, decimal_places=2)
-    delivery_commission: Optional[Decimal] = Field(default=None, ge=0, decimal_places=2)
+    daily_fee: Optional[WholeMoney] = Field(default=None, ge=0, decimal_places=2)
+    overtime_hourly_fee: Optional[WholeMoney] = Field(default=None, ge=0, decimal_places=2)
+    night_accommodation_fee: Optional[WholeMoney] = Field(default=None, ge=0, decimal_places=2)
+    delivery_commission: Optional[WholeMoney] = Field(default=None, ge=0, decimal_places=2)
 
     profile_photo_key: Optional[str] = Field(default=None, max_length=255)
     id_front_key: Optional[str] = Field(default=None, max_length=255)
@@ -103,10 +104,10 @@ class DriverUpdate(BaseModel):
     
     status: Optional[DriverStatus] = None
     pay_mode: Optional[DriverPayMode] = None
-    daily_fee: Optional[Decimal] = Field(default=None, ge=0, decimal_places=2)
-    overtime_hourly_fee: Optional[Decimal] = Field(default=None, ge=0, decimal_places=2)
-    night_accommodation_fee: Optional[Decimal] = Field(default=None, ge=0, decimal_places=2)
-    delivery_commission: Optional[Decimal] = Field(default=None, ge=0, decimal_places=2)
+    daily_fee: Optional[WholeMoney] = Field(default=None, ge=0, decimal_places=2)
+    overtime_hourly_fee: Optional[WholeMoney] = Field(default=None, ge=0, decimal_places=2)
+    night_accommodation_fee: Optional[WholeMoney] = Field(default=None, ge=0, decimal_places=2)
+    delivery_commission: Optional[WholeMoney] = Field(default=None, ge=0, decimal_places=2)
     profile_photo_key: Optional[str] = Field(default=None, max_length=255)
     id_front_key: Optional[str] = Field(default=None, max_length=255)
     id_back_key: Optional[str] = Field(default=None, max_length=255)

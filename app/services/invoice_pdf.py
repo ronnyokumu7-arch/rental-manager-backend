@@ -328,6 +328,15 @@ def _lines(invoice: Invoice, booking, vehicle, driver, gross: Decimal) -> list[d
     ]
 
 
+def public_price_lines(invoice: Invoice, booking, vehicle, driver) -> list[dict]:
+    """The PDF's price lines, for the client's payment page. Only for a booking's own
+    invoice: deposits, extra charges and fees are one amount."""
+    if booking is None or invoice.invoice_kind != "booking":
+        return []
+    discount = _dec(invoice.discount_amount) if _dec(invoice.discount_percent) > 0 else ZERO
+    return _lines(invoice, booking, vehicle, driver, _dec(invoice.amount_due) + discount)
+
+
 def _trip(booking, vehicle) -> Optional[dict]:
     if booking is None:
         return None

@@ -17,6 +17,7 @@ from app.core.brand import app_url
 from app.core.config import get_settings
 from app.core.errors import BadRequestError
 from app.core.limiter import limiter
+from app.core.money import WholeMoney
 from app.db.database import get_db
 from app.dependencies.auth import get_current_user
 from app.models.users import User
@@ -33,7 +34,7 @@ settings = get_settings()
 
 # ✅ Optional payload for customizing the generated invoice
 class GenerateInvoicePayload(BaseModel):
-    adjusted_total: Optional[Decimal] = Field(
+    adjusted_total: Optional[WholeMoney] = Field(
         default=None,
         ge=0,
         decimal_places=2,

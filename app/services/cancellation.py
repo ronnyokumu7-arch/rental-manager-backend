@@ -26,6 +26,7 @@ from typing import Optional
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.money import whole
 from app.models.bookings import Booking, CancellationReason
 from app.models.contracts import Contract, ContractStatus
 from app.models.invoices import Invoice, InvoiceStatus
@@ -97,7 +98,7 @@ def suggest_fee(
     if reason == CancellationReason.expired_unpaid:
         return FeeSuggestion(reason.value, ZERO, "Cancelled for not paying in time: nothing to charge.")
     if reason == CancellationReason.no_show:
-        fee = (charged * Decimal(rules.no_show_percent) / 100).quantize(CENT, rounding=ROUND_HALF_UP)
+        fee = whole(charged * Decimal(rules.no_show_percent) / 100)
         rule = (
             "A no-show pays the whole booking."
             if rules.no_show_percent >= 100
@@ -112,7 +113,7 @@ def suggest_fee(
             ZERO,
             f"Cancelled {_hours_text(hours)} before pickup. Free until {rules.free_hours} hours before.",
         )
-    fee = (daily_rate(booking) * rules.late_fee_days).quantize(CENT, rounding=ROUND_HALF_UP)
+    fee = whole(daily_rate(booking) * rules.late_fee_days)
     fee = min(fee, charged)
     days = rules.late_fee_days
     days_text = "1 day's" if days == 1 else f"{days.normalize():f} days'"

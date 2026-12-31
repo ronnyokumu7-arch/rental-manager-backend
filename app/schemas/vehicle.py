@@ -2,7 +2,14 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Literal, Optional, List
 from pydantic import BaseModel, Field, field_validator, ConfigDict
+from app.core.money import without_cents
 from app.models.vehicles import MAX_SEATS, VehicleStatus
+
+# Every price on a car. Checked when it's typed, never when an older car is read.
+PRICE_FIELDS = (
+    "daily_rate", "deposit_amount", "excess_amount", "airport_transfer_base_rate", "wedding_base_rate",
+    "monthly_rate", "chauffeur_daily_rate",
+)
 
 # Must match app.services.contract_terms.COVERS.
 InsuranceCover = Literal["comprehensive", "third_party_fire_theft", "third_party_only"]
@@ -96,6 +103,11 @@ class VehicleCreate(VehicleBase):
     body_type: BodyType
     seats: int = Field(..., ge=1, le=MAX_SEATS)
 
+    @field_validator(*PRICE_FIELDS)
+    @classmethod
+    def whole_shillings(cls, v):
+        return without_cents(v)
+
 
 class VehicleUpdate(BaseModel):
     """
@@ -139,6 +151,11 @@ class VehicleUpdate(BaseModel):
     monthly_rate: Optional[Decimal] = Field(default=None, gt=0, le=100_000_000, decimal_places=2)
     chauffeur_daily_rate: Optional[Decimal] = Field(default=None, gt=0, le=100_000_000, decimal_places=2)
     show_on_website: Optional[bool] = None
+
+    @field_validator(*PRICE_FIELDS)
+    @classmethod
+    def whole_shillings(cls, v):
+        return without_cents(v)
 
     @field_validator("body_type", "seats", "show_on_website", mode="before")
     @classmethod

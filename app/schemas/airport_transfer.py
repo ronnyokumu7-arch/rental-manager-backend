@@ -13,6 +13,7 @@ from typing import Optional
 from pydantic import BaseModel, Field, model_validator
 
 # ✅ Import the application-level enum from the model
+from app.core.money import WholeMoney
 from app.models.airport_transfer import TransferDirection
 
 
@@ -44,8 +45,8 @@ class AirportTransferBase(BaseModel):
     )
 
     # ✅ v1 Pricing Variables
-    toll_fees: Decimal = Field(default=0.00, ge=0, decimal_places=2)
-    airport_parking_fees: Decimal = Field(default=0.00, ge=0, decimal_places=2)
+    toll_fees: WholeMoney = Field(default=0.00, ge=0, decimal_places=2)
+    airport_parking_fees: WholeMoney = Field(default=0.00, ge=0, decimal_places=2)
 
     # ✅ Notes
     notes: Optional[str] = Field(default=None, max_length=1000)
@@ -83,8 +84,8 @@ class AirportTransferUpdate(BaseModel):
 
     direction: Optional[TransferDirection] = None
 
-    toll_fees: Optional[Decimal] = Field(default=None, ge=0, decimal_places=2)
-    airport_parking_fees: Optional[Decimal] = Field(default=None, ge=0, decimal_places=2)
+    toll_fees: Optional[WholeMoney] = Field(default=None, ge=0, decimal_places=2)
+    airport_parking_fees: Optional[WholeMoney] = Field(default=None, ge=0, decimal_places=2)
 
     notes: Optional[str] = Field(default=None, max_length=1000)
 

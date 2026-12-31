@@ -10,16 +10,10 @@ Airport Transfer Pricing Engine — Pure, deterministic, no DB.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal
 from typing import List, Optional
 
-
-CENT = Decimal("0.01")
-
-
-def _q(value: Decimal) -> Decimal:
-    """Quantize to 2 decimal places with banker's rounding."""
-    return value.quantize(CENT, rounding=ROUND_HALF_UP)
+from app.core.money import whole
 
 
 @dataclass
@@ -61,15 +55,15 @@ def quote_airport_transfer(
     Raises:
         ValueError: If base_rate is negative, or add-ons are negative.
     """
-    base_rate = _q(Decimal(base_rate))
+    base_rate = whole(Decimal(base_rate))
     if base_rate < 0:
         raise ValueError("base_rate cannot be negative")
 
-    toll_fees = _q(Decimal(toll_fees)) if toll_fees else Decimal("0.00")
+    toll_fees = whole(Decimal(toll_fees)) if toll_fees else Decimal("0.00")
     if toll_fees < 0:
         raise ValueError("toll_fees cannot be negative")
 
-    parking_fees = _q(Decimal(parking_fees)) if parking_fees else Decimal("0.00")
+    parking_fees = whole(Decimal(parking_fees)) if parking_fees else Decimal("0.00")
     if parking_fees < 0:
         raise ValueError("parking_fees cannot be negative")
 
@@ -104,8 +98,8 @@ def quote_airport_transfer(
         )
         add_ons_subtotal += parking_fees
 
-    add_ons_subtotal = _q(add_ons_subtotal)
-    total = _q(base_rate + add_ons_subtotal)
+    add_ons_subtotal = whole(add_ons_subtotal)
+    total = whole(base_rate + add_ons_subtotal)
 
     return AirportTransferQuote(
         base_rate=base_rate,

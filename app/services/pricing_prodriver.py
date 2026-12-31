@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 from decimal import Decimal, ROUND_HALF_UP
 from typing import List, Optional
 
+from app.core.money import whole
+
 
 CENT = Decimal("0.01")
 
@@ -67,7 +69,7 @@ def quote_prodriver(
     Raises:
         ValueError: If any rate or fee is negative.
     """
-    base_rate = _q(Decimal(base_rate))
+    base_rate = whole(Decimal(base_rate))
     if base_rate < 0:
         raise ValueError("base_rate cannot be negative")
 
@@ -80,7 +82,7 @@ def quote_prodriver(
         raise ValueError("extra_hours cannot be negative")
 
     # Calculate extra hours cost
-    extra_hours_subtotal = _q(Decimal(extra_hours) * overtime_hourly_rate)
+    extra_hours_subtotal = whole(Decimal(extra_hours) * overtime_hourly_rate)
 
     # Build line items
     lines = [
@@ -109,7 +111,7 @@ def quote_prodriver(
     }
 
     for description, fee in add_on_map.items():
-        fee_dec = _q(Decimal(fee)) if fee else Decimal("0.00")
+        fee_dec = whole(Decimal(fee)) if fee else Decimal("0.00")
         if fee_dec < 0:
             raise ValueError(f"{description} cannot be negative")
         
@@ -123,8 +125,8 @@ def quote_prodriver(
             )
             add_ons_subtotal += fee_dec
 
-    add_ons_subtotal = _q(add_ons_subtotal)
-    total = _q(base_rate + extra_hours_subtotal + add_ons_subtotal)
+    add_ons_subtotal = whole(add_ons_subtotal)
+    total = whole(base_rate + extra_hours_subtotal + add_ons_subtotal)
 
     return ProDriverQuote(
         base_rate=base_rate,

@@ -40,8 +40,9 @@ from app.services.cache import (
 )
 from app.services import contract_versions
 from app.services.invoice_pdf import generate_invoice_pdf, invoice_file_name, keep_share_link
-from app.services.invoices import calculate_invoice_discount, create_invoice_for_booking, restatus_after_price_change
-from app.services.invoice_sync import sync_invoice_to_booking
+from app.services.invoices import (
+    create_invoice_for_booking, original_total, requested_total, restatus_after_price_change, set_invoice_total,
+)
 
 # ✅ NEW: Import Activity Loggers
 from app.services.activity_logs.invoice import InvoiceActivityLogger
@@ -186,8 +187,9 @@ async def create_invoice(
         db,
         custom_amount=payload.amount_due,
         custom_currency=payload.currency_code,
-        discount_amount=payload.discount_amount,
-        discount_percent=payload.discount_percent,
+        # Only when sent: their defaults (0) must not undo a discount already given.
+        discount_amount=payload.discount_amount if "discount_amount" in payload.model_fields_set else None,
+        discount_percent=payload.discount_percent if "discount_percent" in payload.model_fields_set else None,
         discount_reason=payload.discount_reason,
         due_date_override=payload.due_date,
         notes=payload.notes,
@@ -242,50 +244,21 @@ async def update_invoice(
     price_before = await contract_versions.price_before(db, booking) if booking else None
 
     update_data = updates.model_dump(exclude_unset=True)
-    amount_due_was_supplied = "amount_due" in update_data
-    discount_percent_was_supplied = "discount_percent" in update_data
-
-    if discount_percent_was_supplied:
-        discount_percent = update_data.pop("discount_percent") or Decimal("0")
-        gross_total = update_data.pop("amount_due", None)
-        update_data.pop("discount_amount", None)
-
-        if gross_total is None and invoice.booking_id:
-            gross_total = (
-                await db.execute(
-                    select(Booking.total_amount).where(Booking.id == invoice.booking_id)
-                )
-            ).scalar_one_or_none()
-
-        if gross_total is None:
-            gross_total = (
-                invoice.amount_due + invoice.discount_amount
-                if invoice.discount_percent > 0
-                else invoice.amount_due
-            )
-
-        amount_due, discount_amount = calculate_invoice_discount(
-            Decimal(gross_total), discount_percent
-        )
-        if amount_due < Decimal(invoice.amount_paid or 0):
-            raise BadRequestError(
-                title="Discount Exceeds Balance",
-                message="The discount cannot reduce the invoice below the amount already paid.",
-            )
-
-        invoice.amount_due = amount_due
-        invoice.discount_amount = discount_amount
-        invoice.discount_percent = discount_percent
+    new_total = requested_total(
+        original_total(invoice, booking),
+        new_total=update_data.pop("amount_due", None),
+        discount_percent=update_data.pop("discount_percent", None),
+        discount_amount=update_data.pop("discount_amount", None),
+    )
+    reason = update_data.pop("discount_reason", invoice.discount_reason)
+    if new_total is not None:
+        set_invoice_total(invoice, booking, new_total, reason)
+        restatus_after_price_change(invoice)
+    elif Decimal(invoice.discount_amount or 0) > 0:
+        invoice.discount_reason = reason or None
 
     for field, value in update_data.items():
         setattr(invoice, field, value)
-    if has_price_update:
-        restatus_after_price_change(invoice)
-
-    # Keep booking totals gross when an explicit invoice total is supplied.
-    booking_synced = False
-    if amount_due_was_supplied:
-        booking_synced = (await sync_invoice_to_booking(db, invoice)) is not None
 
     # A signed contract keeps the price it was signed with; the new price goes in a new version.
     if booking:
@@ -300,7 +273,7 @@ async def update_invoice(
     await invalidate_invoice_cache(current_user.tenant_id)
     if has_price_update:
         await invalidate_contract_cache(current_user.tenant_id)
-    if booking_synced:
+    if booking:
         await invalidate_booking_cache(current_user.tenant_id)
     
     # ✅ NEW: Return serialized with denormalized UI fields

@@ -5,6 +5,7 @@ from typing import Any, Optional
 
 from pydantic import BaseModel, computed_field, Field, field_validator
 
+from app.core.money import WholeMoney
 from app.models.invoices import InvoiceStatus
 from app.models.payments import PaymentMethod
 
@@ -13,9 +14,9 @@ class InvoiceCreate(BaseModel):
     booking_id: int
     due_date: datetime
     notes: Optional[str] = Field(default=None, max_length=500)
-    amount_due: Optional[Decimal] = Field(default=None, ge=0, decimal_places=2)
+    amount_due: Optional[WholeMoney] = Field(default=None, ge=0, decimal_places=2)
     currency_code: Optional[str] = Field(default="KES", min_length=3, max_length=3)
-    discount_amount: Optional[Decimal] = Field(default=Decimal("0"), ge=0, decimal_places=2)
+    discount_amount: Optional[WholeMoney] = Field(default=Decimal("0"), ge=0, decimal_places=2)
     discount_percent: Optional[Decimal] = Field(default=Decimal("0"), ge=0, le=100, decimal_places=6)
     discount_reason: Optional[str] = Field(default=None, max_length=500)
 
@@ -29,10 +30,10 @@ class InvoiceCreate(BaseModel):
 
 class InvoiceUpdate(BaseModel):
     notes: Optional[str] = Field(default=None, max_length=500)
-    amount_due: Optional[Decimal] = Field(default=None, ge=0, decimal_places=2)
+    amount_due: Optional[WholeMoney] = Field(default=None, ge=0, decimal_places=2)
     due_date: Optional[datetime] = None
     currency_code: Optional[str] = Field(default=None, min_length=3, max_length=3)
-    discount_amount: Optional[Decimal] = Field(default=None, ge=0, decimal_places=2)
+    discount_amount: Optional[WholeMoney] = Field(default=None, ge=0, decimal_places=2)
     discount_percent: Optional[Decimal] = Field(default=None, ge=0, le=100, decimal_places=6)
     discount_reason: Optional[str] = Field(default=None, max_length=500)
 
@@ -149,6 +150,13 @@ class PublicDepositLine(BaseModel):
     token: Optional[str] = None
 
 
+class PublicPriceLine(BaseModel):
+    """One line of the price before any discount, as on the PDF."""
+    label: str
+    detail: Optional[str] = None
+    amount: Decimal
+
+
 class PublicInvoiceView(BaseModel):
     """
     ✅ CLEAN CONTRACT: Declares EVERY field the public router returns.
@@ -177,6 +185,8 @@ class PublicInvoiceView(BaseModel):
     discount_amount: Decimal
     discount_percent: Decimal
     discount_reason: Optional[str] = None
+    # The original price at the daily rate on file, fees, and any price adjustment.
+    price_lines: list[PublicPriceLine] = Field(default_factory=list)
     notes: Optional[str] = None
     client_name: Optional[str] = None
     client_phone: Optional[str] = None

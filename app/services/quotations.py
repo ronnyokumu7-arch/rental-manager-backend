@@ -1,6 +1,7 @@
 """Convert accepted, verified quotations into their operational documents."""
 import uuid
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,6 +16,7 @@ from app.models.quotations import Quotation, QuotationStatus
 from app.services import booking_factory
 from app.services.cache import invalidate_booking_cache, invalidate_contract_cache, invalidate_invoice_cache
 from app.services.contracts import ensure_contract_for_booking
+from app.services.invoices import calculate_invoice_adjustment
 from app.services.number_generator import generate_booking_number, generate_contract_number, generate_invoice_number
 
 
@@ -83,8 +85,9 @@ async def materialize_verified_quotation(
             service_type=quotation.service_type,
             service_details=quotation.service_details,
             daily_rate=quotation.daily_rate,
-            computed_total=quotation.amount_due,
-            total_amount=quotation.amount_due,
+            # The price before the quotation's discount: the invoice below carries the discount.
+            computed_total=quotation.amount_due + Decimal(quotation.discount_amount or 0),
+            total_amount=quotation.amount_due + Decimal(quotation.discount_amount or 0),
             manually_adjusted=bool(quotation.discount_amount),
             price_note=f"Accepted quotation {quotation.quotation_number}",
             toll_fees=quotation.toll_fees,
@@ -106,6 +109,9 @@ async def materialize_verified_quotation(
         Invoice.invoice_kind.notin_(("deposit", "extras")),
     ))).scalars().first()
     if not invoice:
+        _due, discount, percent = calculate_invoice_adjustment(
+            quotation.amount_due + Decimal(quotation.discount_amount or 0), quotation.amount_due
+        )
         invoice = Invoice(
             tenant_id=quotation.tenant_id,
             booking_id=booking.id,
@@ -114,7 +120,8 @@ async def materialize_verified_quotation(
             doc_type="invoice",
             amount_due=quotation.amount_due,
             amount_paid=0,
-            discount_amount=quotation.discount_amount,
+            discount_amount=discount,
+            discount_percent=percent,
             currency_code=quotation.currency_code,
             due_date=quotation.pickup_at,
             notes=quotation.notes,

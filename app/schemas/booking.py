@@ -4,6 +4,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Optional, Dict, Any, List
 from pydantic import BaseModel, Field, model_validator
+from app.core.money import WholeMoney
 from app.models.bookings import BookingStatus, CancellationReason, EarlyEndReason
 
 # 💡 Import nested schemas so Pydantic serializes joined relations
@@ -44,9 +45,9 @@ class BookingBase(BaseModel):
     driver_id: Optional[int] = None
 
     # ✅ MILESTONE 2: Airport Transfer add-ons
-    toll_fees: Decimal = Field(default=0.00, ge=0, decimal_places=2)
-    parking_fees: Decimal = Field(default=0.00, ge=0, decimal_places=2)
-    delivery_fee: Decimal = Field(default=0.00, ge=0, decimal_places=2)  # NEW
+    toll_fees: WholeMoney = Field(default=0.00, ge=0, decimal_places=2)
+    parking_fees: WholeMoney = Field(default=0.00, ge=0, decimal_places=2)
+    delivery_fee: WholeMoney = Field(default=0.00, ge=0, decimal_places=2)  # NEW
 
     # ✅ MILESTONE 3: Service-specific details (JSON)
     service_details: Optional[Dict[str, Any]] = Field(default=None)
@@ -93,7 +94,7 @@ class CancelBookingPayload(BaseModel):
     )
     note: Optional[str] = Field(default=None, max_length=500)
     # What the client pays for cancelling. Left out: the agency's rule decides.
-    fee: Optional[Decimal] = Field(default=None, ge=0, decimal_places=2)
+    fee: Optional[WholeMoney] = Field(default=None, ge=0, decimal_places=2)
     # How much of any overpayment goes back to the client (0 = no refund).
     # Required when the client paid more than the fee.
     refund: Optional[Decimal] = Field(default=None, ge=0, decimal_places=2)
@@ -216,9 +217,9 @@ class BookingQuote(BaseModel):
     is_historical: bool = False
     service_type: str = "selfdrive"
     driver_id: Optional[int] = None
-    toll_fees: Decimal = Field(default=0.00, ge=0, decimal_places=2)
-    parking_fees: Decimal = Field(default=0.00, ge=0, decimal_places=2)
-    delivery_fee: Decimal = Field(default=0.00, ge=0, decimal_places=2)  # NEW
+    toll_fees: WholeMoney = Field(default=0.00, ge=0, decimal_places=2)
+    parking_fees: WholeMoney = Field(default=0.00, ge=0, decimal_places=2)
+    delivery_fee: WholeMoney = Field(default=0.00, ge=0, decimal_places=2)  # NEW
     service_details: Optional[Dict[str, Any]] = None
     # ✅ daily_rate_override REMOVED — rates come only from vehicle/driver config.
 

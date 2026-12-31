@@ -82,6 +82,11 @@ class BookingMoney:
     deposit_received: Decimal = ZERO
     # Discounts given on the booking's live invoices (not the deposit), for showing.
     discount: Decimal = ZERO
+    # The booking's own price, and what an agreed total added to it (above 0) or took
+    # off without a recorded discount (below 0, older invoices). For showing:
+    # original_price + price_change - discount = rent. No price change once cancelled.
+    original_price: Decimal = ZERO
+    price_change: Decimal = ZERO
 
     def after(self, *, booking_charged: Optional[Decimal] = None, deposit_due: Optional[Decimal] = None) -> tuple[Decimal, Decimal]:
         """(refund_owed, client_owes) if the pots were charged this instead. For previews."""
@@ -134,7 +139,7 @@ async def booking_money(db: AsyncSession, booking: Booking) -> BookingMoney:
         await db.execute(
             select(
                 Invoice.id, Invoice.amount_due, Invoice.amount_paid, Invoice.status, Invoice.doc_type,
-                Invoice.invoice_kind,
+                Invoice.invoice_kind, Invoice.discount_amount,
             ).where(Invoice.booking_id == booking.id, Invoice.tenant_id == tenant_id)
         )
     ).all()
@@ -240,6 +245,13 @@ def _money(booking, invoices: list, by_kind: dict) -> BookingMoney:
     out.discount = sum(
         (Decimal(getattr(inv, "discount_amount", None) or 0) for inv in live if inv.invoice_kind != DEPOSIT), ZERO
     )
+    out.original_price = Decimal(booking.total_amount or 0)
+    if real and booking.status != BookingStatus.cancelled:
+        rent_discount = sum(
+            (Decimal(getattr(inv, "discount_amount", None) or 0) for inv in live if inv.invoice_kind not in (DEPOSIT, EXTRAS)),
+            ZERO,
+        )
+        out.price_change = out.rent + rent_discount - out.original_price
     out.refund_owed, out.client_owes = out.after()
     out.balance = out.client_owes - out.refund_owed
     return out

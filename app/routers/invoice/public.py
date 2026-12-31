@@ -59,7 +59,7 @@ from app.services.cache import (
     invalidate_invoice_cache, invalidate_payment_cache,
     invalidate_booking_cache, invalidate_contract_cache,
 )
-from app.services.invoice_pdf import generate_invoice_pdf, invoice_file_name
+from app.services.invoice_pdf import generate_invoice_pdf, invoice_file_name, public_price_lines
 from app.services.pricing_selfdrive import quote_selfdrive
 from app.services.notification_triggers import NotificationTriggers
 
@@ -292,6 +292,7 @@ async def _build_public_view(
         discount_amount=invoice.discount_amount or 0,
         discount_percent=invoice.discount_percent or 0,
         discount_reason=invoice.discount_reason,
+        price_lines=public_price_lines(invoice, booking, vehicle, driver),
         client_name=client.full_name if client else "Valued Client",
         client_phone=client.phone if client else None,
         tenant_name=tenant.name if tenant else "Unknown Agency",
@@ -559,7 +560,12 @@ async def reschedule_booking_public(
     booking.price_note = None
 
     invoice.doc_type = "quotation"
+    # The client's own new dates are priced at the rate on file: a total agreed for
+    # the old dates, and its discount, ended with them.
     invoice.amount_due = booking.total_amount
+    invoice.discount_amount = Decimal("0")
+    invoice.discount_percent = Decimal("0")
+    invoice.discount_reason = None
     invoice.due_date = payload.pickup_at
     if booking.status == BookingStatus.confirmed:
         booking.status = BookingStatus.pending

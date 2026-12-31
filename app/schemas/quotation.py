@@ -2,6 +2,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, Optional
 from pydantic import BaseModel, EmailStr, Field, field_validator
+from app.core.money import WholeMoney
 from app.core.phone import require_phone
 from app.models.quotations import QuotationStatus
 
@@ -18,10 +19,10 @@ class QuotationCreate(BaseModel):
     return_location: Optional[str] = Field(default=None, max_length=255)
     destination: Optional[str] = Field(default=None, max_length=255)
     service_details: Optional[dict[str, Any]] = None
-    toll_fees: Decimal = Field(default=Decimal("0"), ge=0, decimal_places=2)
-    parking_fees: Decimal = Field(default=Decimal("0"), ge=0, decimal_places=2)
-    delivery_fee: Decimal = Field(default=Decimal("0"), ge=0, decimal_places=2)
-    discount_amount: Decimal = Field(default=Decimal("0"), ge=0, decimal_places=2)
+    toll_fees: WholeMoney = Field(default=Decimal("0"), ge=0, decimal_places=2)
+    parking_fees: WholeMoney = Field(default=Decimal("0"), ge=0, decimal_places=2)
+    delivery_fee: WholeMoney = Field(default=Decimal("0"), ge=0, decimal_places=2)
+    discount_amount: WholeMoney = Field(default=Decimal("0"), ge=0, decimal_places=2)
     notes: Optional[str] = Field(default=None, max_length=2000)
 
     @field_validator("client_name", "client_phone")

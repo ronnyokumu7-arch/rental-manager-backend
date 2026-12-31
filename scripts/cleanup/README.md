@@ -3,7 +3,7 @@
 Run by hand against a database to find and remove test data. They are not part of
 the app and never run on deploy. First used on live on 2026-12-27.
 
-All three are **safe by default**:
+All of them are **safe by default**:
 - With no options they only **list** what they find.
 - The removal options do a **practice run**: everything happens inside one
   transaction and is then rolled back.
@@ -33,6 +33,7 @@ database's row security hides every row.
 | `find_test_records.py` | Lists agencies, staff, partners and clients that look like test data, plus every record that is **left behind**. Read-only. |
 | `remove_test_records.py` | Removes the IDs you give it with everything linked to them. `--left-behind` also sweeps every left-behind record. |
 | `cars_cleanup.py` | Merges duplicate cars inside one agency, and removes retired cars with their bookings. |
+| `fix_rounded_bookings.py` | One-off: corrects the two bookings (B202609003, B202610001) whose agreed total was a cent off. How to run it is at the top of the file. |
 
 ### What counts as test data
 

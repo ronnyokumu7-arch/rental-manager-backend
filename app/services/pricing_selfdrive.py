@@ -16,6 +16,8 @@ from datetime import datetime
 from decimal import Decimal, ROUND_HALF_UP
 from typing import List, Optional
 
+from app.core.money import whole
+
 
 CENT = Decimal("0.01")
 
@@ -99,7 +101,7 @@ def quote_selfdrive(
     billable_days = compute_billable_days(pickup_at, return_at)
     
     # Vehicle subtotal
-    vehicle_subtotal = _q(daily_rate * billable_days)
+    vehicle_subtotal = whole(daily_rate * billable_days)
     lines = [
         PricingLine(
             description="Vehicle rental",
@@ -114,7 +116,7 @@ def quote_selfdrive(
         driver_daily_fee = Decimal(driver_daily_fee)
         if driver_daily_fee < 0:
             raise ValueError("driver_daily_fee cannot be negative")
-        driver_subtotal = _q(driver_daily_fee * billable_days)
+        driver_subtotal = whole(driver_daily_fee * billable_days)
         lines.append(
             PricingLine(
                 description="Driver fee",
@@ -123,7 +125,7 @@ def quote_selfdrive(
             )
         )
     
-    total = _q(vehicle_subtotal + driver_subtotal)
+    total = whole(vehicle_subtotal + driver_subtotal)
     
     return SelfDriveQuote(
         pickup_at=pickup_at,

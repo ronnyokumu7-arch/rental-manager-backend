@@ -283,6 +283,8 @@ class PortalBookingOut(BaseModel):
     # discount: from its invoices (booking_money). None: the figures couldn't be read.
     amount_charged: Optional[Decimal] = None
     discount_amount: Decimal = Decimal("0")
+    # What an agreed total added to (or took off) the booking's own price.
+    price_change: Decimal = Decimal("0")
     toll_fees: Decimal = Decimal("0")
     parking_fees: Decimal = Decimal("0")
     delivery_fee: Decimal = Decimal("0")
@@ -356,6 +358,7 @@ def _to_portal_booking(b: Booking, money=None) -> PortalBookingOut:
         total_amount=b.total_amount,
         amount_charged=money.booking_charged if money else None,
         discount_amount=money.discount if money else Decimal("0"),
+        price_change=money.price_change if money else Decimal("0"),
         toll_fees=b.toll_fees or Decimal("0"),
         parking_fees=b.parking_fees or Decimal("0"),
         delivery_fee=b.delivery_fee or Decimal("0"),

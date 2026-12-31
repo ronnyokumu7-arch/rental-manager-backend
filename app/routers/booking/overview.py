@@ -181,6 +181,10 @@ class OverviewMoney(BaseModel):
     booking_charged: float = 0
     booking_received: float = 0
     deposit_received: float = 0
+    # Original price + price change - discount = what the booking costs now.
+    original_price: float = 0
+    price_change: float = 0
+    discount: float = 0
 
 
 class OverviewCharge(BaseModel):
@@ -458,6 +462,9 @@ async def booking_overview(
             booking_charged=_money(money.booking_charged),
             booking_received=_money(money.booking_received),
             deposit_received=_money(money.deposit_received),
+            original_price=_money(money.original_price),
+            price_change=_money(money.price_change),
+            discount=_money(money.discount),
         ),
         readiness=readiness,
         history=history,

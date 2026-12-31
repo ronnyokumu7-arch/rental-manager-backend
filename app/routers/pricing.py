@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import BadRequestError, NotFoundError, ValidationFailedError
 from app.core.limiter import limiter
+from app.core.money import WholeMoney
 from app.db.database import get_db
 from app.dependencies.commission_lock import require_not_commission_locked
 from app.models.drivers import Driver
@@ -35,7 +36,7 @@ class SelfDriveQuoteRequest(BaseModel):
     vehicle_id: int
     pickup_at: datetime
     return_at: datetime
-    daily_rate_override: Optional[Decimal] = Field(None, ge=0)
+    daily_rate_override: Optional[WholeMoney] = Field(None, ge=0)
     driver_id: Optional[int] = None
 
 

@@ -82,7 +82,7 @@ def test_generate_invoice_payload_accepts_an_adjusted_total():
         ("16500.00", "10", "14850.00", "1650.00"),
         ("100.00", "0", "100.00", "0.00"),
         ("100.00", "100", "0.00", "100.00"),
-        ("10.05", "50", "5.02", "5.03"),
+        ("10.05", "50", "5.00", "5.05"),  # to the shilling
     ],
 )
 def test_invoice_discount_calculation(gross_total, discount_percent, expected_due, expected_discount):

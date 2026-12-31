@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AuthorizationError, BadRequestError, NotFoundError, ValidationFailedError
 from app.core.limiter import limiter
+from app.core.money import WholeMoney
 from app.db.database import get_db
 from app.dependencies.subscription import require_active_subscription
 from app.models.booking_charges import CHARGE_LABELS, BookingCharge, ChargeKind, ChargeStatus
@@ -35,7 +36,7 @@ router = APIRouter()
 
 class ChargeBody(BaseModel):
     kind: ChargeKind
-    amount: Decimal = Field(..., gt=0, le=100_000_000)
+    amount: WholeMoney = Field(..., gt=0, le=100_000_000)
     note: Optional[str] = Field(default=None, max_length=300)
 
 
@@ -70,7 +71,7 @@ class CheckInQuoteOut(BaseModel):
 
 
 class DepositBody(BaseModel):
-    amount: Decimal = Field(..., ge=0, le=100_000_000)
+    amount: WholeMoney = Field(..., ge=0, le=100_000_000)
 
 
 class VoidChargeBody(BaseModel):

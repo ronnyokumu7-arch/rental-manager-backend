@@ -1,56 +1,22 @@
 """
-Invoice → Booking synchronization.
+Invoice → booking: what a changed invoice total means for its booking.
 
-When an operator edits an invoice total, propagate the gross booking total,
-before any percentage discount, to the linked booking.
+The new total is what the client pays. The booking keeps the price it was made
+with (total_amount, computed_total) and its daily rate, so every breakdown can
+show the original price next to the new one (user decision 2026-12-31). Only the
+note that the price was changed by hand lands on the booking.
 
-Rules:
-  - booking.total_amount    ← invoice gross total (amount_due + discount_amount)
-  - booking.manually_adjusted = True
-  - booking.price_note      ← audit trail referencing the invoice
-  - booking.computed_total is NEVER touched (engine truth stays immutable)
-
-The caller commits atomically — this service only mutates in-memory state.
+The caller commits: this only changes in-memory state.
 """
 from __future__ import annotations
 
 from decimal import Decimal
+from typing import Any
 
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
-
-from app.models.bookings import Booking
 from app.models.invoices import Invoice
 
 
-async def sync_invoice_to_booking(
-    db: AsyncSession, invoice: Invoice,
-) -> Booking | None:
-    """
-    Propagate the invoice gross total to the linked booking.total_amount.
-
-    Args:
-        db: Active async session (caller commits).
-        invoice: Invoice instance whose amount_due was just updated.
-
-    Returns:
-        The mutated Booking, or None if the invoice has no linked booking.
-    """
-    if not invoice.booking_id:
-        return None  # standalone invoice — nothing to sync
-
-    stmt = select(Booking).where(Booking.id == invoice.booking_id)
-    booking = (await db.execute(stmt)).scalars().first()
-    if not booking:
-        return None  # booking deleted — invoice survives for audit
-
-    # ✅ Human override lands on the booking; engine snapshot stays immutable
-    booking.total_amount = (
-        invoice.amount_due + Decimal(invoice.discount_amount or 0)
-        if Decimal(invoice.discount_percent or 0) > 0
-        else invoice.amount_due
-    )
-    booking.manually_adjusted = True
-    booking.price_note = f"Price adjusted via invoice {invoice.invoice_number}"
-
-    return booking
+def note_price_change(booking: Any, invoice: Invoice, original: Decimal) -> None:
+    changed = Decimal(invoice.amount_due or 0) != Decimal(original)
+    booking.manually_adjusted = changed
+    booking.price_note = f"Price adjusted via invoice {invoice.invoice_number}" if changed else None

@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import BadRequestError, ConflictError, NotFoundError
 from app.core.limiter import limiter
+from app.core.money import WholeMoney
 from app.db.database import get_db
 from app.dependencies.commission_lock import require_not_commission_locked
 from app.models.users import User
@@ -47,7 +48,7 @@ class ApproveCarIn(BaseModel):
     partner_daily_rate: Decimal = Field(..., gt=0, le=MAX_AMOUNT, max_digits=10, decimal_places=2)
     # Monthly cars: what a personal-use day costs the partner (empty = 5% of the monthly pay).
     personal_rate: Optional[Decimal] = Field(default=None, gt=0, le=MAX_AMOUNT, max_digits=10, decimal_places=2)
-    client_daily_rate: Decimal = Field(..., gt=0, le=MAX_AMOUNT, max_digits=10, decimal_places=2)
+    client_daily_rate: WholeMoney = Field(..., gt=0, le=MAX_AMOUNT, max_digits=10, decimal_places=2)
     current_mileage: Optional[int] = Field(default=None, ge=0, le=2_000_000)
     note: Optional[str] = Field(default=None, max_length=500)
 
