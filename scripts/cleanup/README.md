@@ -32,6 +32,9 @@ database's row security hides every row.
 |---|---|
 | `find_test_records.py` | Lists agencies, staff, partners and clients that look like test data, plus every record that is **left behind**. Read-only. |
 | `remove_test_records.py` | Removes the IDs you give it with everything linked to them. `--left-behind` also sweeps every left-behind record. |
+| `remove_test_bookings.py` | Removes single test bookings of one agency with their invoices, payments and contracts. Clients and cars stay. |
+| `remove_auto_tasks.py` | Removes every task the old system made by itself, in all agencies. Tasks written by a person stay. |
+| `remove_archived_agency.py` | Removes one archived agency with everything inside it. Refuses if it isn't archived or has bookings, invoices, payments or partners. |
 | `cars_cleanup.py` | Merges duplicate cars inside one agency, and removes retired cars with their bookings. |
 | `fix_rounded_bookings.py` | One-off: corrects the two bookings (B202609003, B202610001) whose agreed total was a cent off. How to run it is at the top of the file. |
 
