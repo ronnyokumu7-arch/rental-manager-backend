@@ -32,6 +32,23 @@ OPEN_INVOICE_STATUSES = {
 }
 
 
+def restatus_after_price_change(invoice: Invoice) -> None:
+    """An open invoice whose total just changed reads what its money says now: a
+    discount that brings the total down to what was already paid makes it paid, and
+    a total raised above what was paid makes it part paid again. Only open invoices:
+    paid and void ones can't change price. A draft nobody has paid stays a draft;
+    an overdue one still short of its total stays overdue."""
+    if invoice.status not in OPEN_INVOICE_STATUSES:
+        return
+    paid = Decimal(invoice.amount_paid or 0)
+    due = Decimal(invoice.amount_due or 0)
+    if due > 0 and paid >= due:
+        invoice.status = InvoiceStatus.paid
+        invoice.paid_at = invoice.paid_at or datetime.now(timezone.utc)
+    elif paid > 0 and invoice.status != InvoiceStatus.overdue:
+        invoice.status = InvoiceStatus.partially_paid
+
+
 def calculate_invoice_discount(
     gross_total: Decimal,
     discount_percent: Decimal,
@@ -392,6 +409,7 @@ async def create_invoice_for_booking(
             existing_invoice.due_date = due_date_override
         if notes is not None:
             existing_invoice.notes = notes
+        restatus_after_price_change(existing_invoice)
 
         await contract_versions.retire_if_price_changed(db, booking, before, user_id=user_id)
         await db.commit()

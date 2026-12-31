@@ -40,7 +40,7 @@ from app.services.cache import (
 )
 from app.services import contract_versions
 from app.services.invoice_pdf import generate_invoice_pdf, invoice_file_name, keep_share_link
-from app.services.invoices import calculate_invoice_discount, create_invoice_for_booking
+from app.services.invoices import calculate_invoice_discount, create_invoice_for_booking, restatus_after_price_change
 from app.services.invoice_sync import sync_invoice_to_booking
 
 # ✅ NEW: Import Activity Loggers
@@ -279,6 +279,8 @@ async def update_invoice(
 
     for field, value in update_data.items():
         setattr(invoice, field, value)
+    if has_price_update:
+        restatus_after_price_change(invoice)
 
     # Keep booking totals gross when an explicit invoice total is supplied.
     booking_synced = False

@@ -279,6 +279,10 @@ class PortalBookingOut(BaseModel):
     daily_rate: Optional[Decimal] = None
     billable_days: Optional[int] = None
     total_amount: Decimal
+    # What the client is charged for it after any discount (no deposit), and that
+    # discount: from its invoices (booking_money). None: the figures couldn't be read.
+    amount_charged: Optional[Decimal] = None
+    discount_amount: Decimal = Decimal("0")
     toll_fees: Decimal = Decimal("0")
     parking_fees: Decimal = Decimal("0")
     delivery_fee: Decimal = Decimal("0")
@@ -305,7 +309,20 @@ def _client_bookings_query(client: Client):
     )
 
 
-def _to_portal_booking(b: Booking) -> PortalBookingOut:
+async def _money(db: AsyncSession, bookings) -> dict:
+    """The client's charge for each booking, as the agency sees it. A failure leaves
+    the old total showing rather than failing the page."""
+    from app.services.booking_money import money_for_bookings
+
+    try:
+        async with db.begin_nested():
+            return await money_for_bookings(db, list(bookings))
+    except Exception:
+        logger.exception("Working out the money for the client's bookings failed")
+        return {}
+
+
+def _to_portal_booking(b: Booking, money=None) -> PortalBookingOut:
     vehicle = b.vehicle
     driver = b.driver
 
@@ -337,6 +354,8 @@ def _to_portal_booking(b: Booking) -> PortalBookingOut:
         daily_rate=b.daily_rate,
         billable_days=b.billable_days,
         total_amount=b.total_amount,
+        amount_charged=money.booking_charged if money else None,
+        discount_amount=money.discount if money else Decimal("0"),
         toll_fees=b.toll_fees or Decimal("0"),
         parking_fees=b.parking_fees or Decimal("0"),
         delivery_fee=b.delivery_fee or Decimal("0"),
@@ -785,7 +804,8 @@ async def list_my_bookings(
     """The logged-in client's own bookings, newest trip first."""
     stmt = _client_bookings_query(current_client).order_by(Booking.start_date.desc())
     bookings = (await db.execute(stmt)).scalars().unique().all()
-    items = [_to_portal_booking(b) for b in bookings]
+    money = await _money(db, bookings)
+    items = [_to_portal_booking(b, money.get(b.id)) for b in bookings]
     return paginate_items(items, total=len(items), page=page, page_size=page_size)
 
 
@@ -805,4 +825,4 @@ async def get_my_booking(
             title="Booking Not Found",
             message="We couldn't find this booking.",
         )
-    return _to_portal_booking(booking)
+    return _to_portal_booking(booking, (await _money(db, [booking])).get(booking.id))

@@ -124,6 +124,16 @@ class ActivateBookingPayload(BaseModel):
     pickup_mileage: Optional[int] = Field(default=None, ge=0, le=5_000_000)
 
 
+class BookingListMoney(BaseModel):
+    """What the lists show (app/services/booking_money.py, the same sums as the booking
+    page): the price after any invoice discount, without the refundable deposit."""
+    charged: Decimal
+    deposit: Decimal
+    client_owes: Decimal
+    refund_owed: Decimal
+    state: str  # refund_owed, unpaid, partly_paid, paid or nothing_due
+
+
 class BookingOut(BaseModel):
     id: int
     tenant_id: int
@@ -190,6 +200,9 @@ class BookingOut(BaseModel):
     client_phone: Optional[str] = None
     vehicle_plate: Optional[str] = None
     vehicle_name: Optional[str] = None
+
+    # Lists only, worked out fresh for each page (never cached): booking_money.
+    money: Optional[BookingListMoney] = None
 
     model_config = {"from_attributes": True}
 

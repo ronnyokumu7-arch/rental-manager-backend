@@ -80,6 +80,8 @@ class BookingMoney:
     booking_charged: Decimal = ZERO
     booking_received: Decimal = ZERO
     deposit_received: Decimal = ZERO
+    # Discounts given on the booking's live invoices (not the deposit), for showing.
+    discount: Decimal = ZERO
 
     def after(self, *, booking_charged: Optional[Decimal] = None, deposit_due: Optional[Decimal] = None) -> tuple[Decimal, Decimal]:
         """(refund_owed, client_owes) if the pots were charged this instead. For previews."""
@@ -136,6 +138,66 @@ async def booking_money(db: AsyncSession, booking: Booking) -> BookingMoney:
             ).where(Invoice.booking_id == booking.id, Invoice.tenant_id == tenant_id)
         )
     ).all()
+    rows = (
+        await db.execute(
+            select(Refund.kind, func.coalesce(func.sum(Refund.amount), 0))
+            .where(
+                Refund.booking_id == booking.id,
+                Refund.tenant_id == tenant_id,
+                Refund.status == RefundStatus.completed,
+            )
+            .group_by(Refund.kind)
+        )
+    ).all()
+    return _money(booking, invoices, {getattr(k, "value", k): Decimal(v) for k, v in rows})
+
+
+async def money_for_bookings(db: AsyncSession, bookings: list) -> dict[int, BookingMoney]:
+    """booking_money() for a whole list in two queries: what the lists show, so a
+    discount, a deposit or a refund reads the same there as on the booking page.
+    Each booking needs id, tenant_id, status, total_amount, deposit_amount, currency_code."""
+    if not bookings:
+        return {}
+    ids = [b.id for b in bookings]
+    tenants = {b.id: b.tenant_id for b in bookings}
+    invoices = (
+        await db.execute(
+            select(
+                Invoice.booking_id, Invoice.tenant_id, Invoice.id, Invoice.amount_due, Invoice.amount_paid,
+                Invoice.status, Invoice.doc_type, Invoice.invoice_kind, Invoice.discount_amount,
+            ).where(Invoice.booking_id.in_(ids))
+        )
+    ).all()
+    refunds = (
+        await db.execute(
+            select(Refund.booking_id, Refund.tenant_id, Refund.kind, func.coalesce(func.sum(Refund.amount), 0))
+            .where(Refund.booking_id.in_(ids), Refund.status == RefundStatus.completed)
+            .group_by(Refund.booking_id, Refund.tenant_id, Refund.kind)
+        )
+    ).all()
+    by_booking: dict[int, list] = {i: [] for i in ids}
+    for inv in invoices:
+        if inv.tenant_id == tenants.get(inv.booking_id):  # the booking's own agency only
+            by_booking[inv.booking_id].append(inv)
+    kinds: dict[int, dict] = {i: {} for i in ids}
+    for booking_id, tenant_id, kind, amount in refunds:
+        if tenant_id == tenants.get(booking_id):
+            kinds[booking_id][getattr(kind, "value", kind)] = Decimal(amount)
+    return {b.id: _money(b, by_booking[b.id], kinds[b.id]) for b in bookings}
+
+
+def payment_state(m: BookingMoney) -> str:
+    """One word for a list: refund_owed, unpaid, partly_paid, paid or nothing_due."""
+    if m.refund_owed > 0:
+        return "refund_owed"
+    if m.client_owes > 0:
+        return "partly_paid" if m.kept > 0 else "unpaid"
+    return "paid" if m.kept > 0 or m.kept_no_refund > 0 else "nothing_due"
+
+
+def _money(booking, invoices: list, by_kind: dict) -> BookingMoney:
+    """The sums at the top of this file, from the booking's invoice rows and its
+    completed refunds by kind."""
     real = [inv for inv in invoices if inv.doc_type == "invoice"]
     live = [inv for inv in real if inv.status != InvoiceStatus.void]
 
@@ -159,18 +221,6 @@ async def booking_money(db: AsyncSession, booking: Booking) -> BookingMoney:
         charged = rent + deposit_asked
 
     received = sum((inv.amount_paid or ZERO for inv in invoices), ZERO)
-    rows = (
-        await db.execute(
-            select(Refund.kind, func.coalesce(func.sum(Refund.amount), 0))
-            .where(
-                Refund.booking_id == booking.id,
-                Refund.tenant_id == tenant_id,
-                Refund.status == RefundStatus.completed,
-            )
-            .group_by(Refund.kind)
-        )
-    ).all()
-    by_kind = {getattr(k, "value", k): Decimal(v) for k, v in rows}
     out = _settle(
         booking.currency_code or "KES",
         Decimal(charged),
@@ -187,6 +237,9 @@ async def booking_money(db: AsyncSession, booking: Booking) -> BookingMoney:
     )
     out.booking_charged = Decimal(charged) - out.deposit_asked
     out.booking_received = Decimal(received) - out.deposit_received
+    out.discount = sum(
+        (Decimal(getattr(inv, "discount_amount", None) or 0) for inv in live if inv.invoice_kind != DEPOSIT), ZERO
+    )
     out.refund_owed, out.client_owes = out.after()
     out.balance = out.client_owes - out.refund_owed
     return out
