@@ -92,7 +92,7 @@ ROYRIDE = Brand(
     app_url="https://app.royride.com",
     # Served by the frontend (public/brand/royride/wordmark-email.png, 716×242): the logo with
     # its white margins trimmed, then 8px of white around it.
-    logo_url="https://app.royride.com/brand/royride/wordmark-email.png",
+    logo_url="https://app.royride.com/brand/royride/wordmark-email.png?v=2",
     logo_height=44,
     logo_width=130,
     logo_radius=8,
