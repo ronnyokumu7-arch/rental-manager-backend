@@ -137,3 +137,31 @@ async def test_a_rejected_report_frees_its_reference(db):
                          current_user=_user())
     await _agency_records(db, 3, "2500", "TYPO77")
     assert await _paid(db, 3) == Decimal("6500")
+
+
+async def test_a_client_reports_whole_shillings(db):
+    """"Ksh5,000.00" in the M-Pesa message is 5,000; a part payment with cents is refused."""
+    from app.core.errors import ValidationFailedError
+    from app.core.money import NO_CENTS
+
+    with pytest.raises(ValidationFailedError) as refused:
+        await _client_reports(db, "tok-3", "5000.50", "TLV4AB12CD")
+    assert refused.value.response.message == NO_CENTS
+    assert await _pending_id(db, 3) is None
+
+    await _client_reports(db, "tok-3", "5000.00", "TLV4AB12CD")
+    assert await _pending_id(db, 3) is not None
+
+
+async def test_an_old_balance_with_cents_can_still_be_cleared(db):
+    """12,000.99 asked, 4,000 paid: exactly 8,000.99 is accepted, any other cents are not."""
+    from app.core.errors import ValidationFailedError
+
+    await db.execute(text("UPDATE invoices SET amount_due = 12000.99 WHERE id = 3"))
+    await db.commit()
+
+    with pytest.raises(ValidationFailedError):
+        await _client_reports(db, "tok-3", "8000.50", "TLV4AB12CD")
+    await _client_reports(db, "tok-3", "8000.99", "TLV4AB12CD")
+    await _confirm(db, await _pending_id(db, 3))
+    assert await _paid(db, 3) == Decimal("12000.99")

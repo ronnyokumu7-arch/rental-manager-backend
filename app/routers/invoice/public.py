@@ -32,6 +32,7 @@ from app.core.errors import (
     navigate_action,
 )
 from app.core.limiter import limiter
+from app.core.money import NO_CENTS, has_cents
 from app.db.database import (
     get_db,
     set_public_rls_context,
@@ -643,6 +644,15 @@ async def record_payment_public(
             title="Amount Exceeds Balance",
             message=f"The remaining balance is {remaining} {invoice.currency_code}. Enter that amount or less.",
             field_errors={"amount": f"Maximum {remaining} {invoice.currency_code}"},
+        )
+
+    # Whole shillings only, so a part payment can't leave cents behind. An old invoice
+    # that still has cents can be cleared by paying exactly what is left.
+    if has_cents(payload.amount) and payload.amount != remaining:
+        raise ValidationFailedError(
+            title="Whole Shillings Only",
+            message=NO_CENTS,
+            field_errors={"amount": NO_CENTS},
         )
 
     # One reference, one payment: the agency may already have recorded this money.
