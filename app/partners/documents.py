@@ -56,12 +56,12 @@ def check_next_service(next_km: Optional[int], current_km: Optional[int]) -> Non
     if next_km <= current:
         raise BadRequestError(
             title="Check the next service",
-            message=f"The next service must be above the mileage now ({current:,} km).",
+            message=f"The next service must be above the mileage now ({current} km).",
             field_errors={"next_service_km": "Must be above the mileage now"},
         )
     if next_km - current > MAX_SERVICE_INTERVAL_KM:
         raise BadRequestError(
             title="Check the next service",
-            message=f"That's more than {MAX_SERVICE_INTERVAL_KM:,} km from now. Check the number on the service record.",
+            message=f"That's more than {MAX_SERVICE_INTERVAL_KM} km from now. Check the number on the service record.",
             field_errors={"next_service_km": "Too far ahead"},
         )

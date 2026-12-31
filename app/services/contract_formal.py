@@ -99,9 +99,10 @@ def _qr(contract: Any, theme: dict, state: str) -> Optional[dict]:
 
 def context(contract: Any, tenant: Any, profile: Any, shown: dict, terms: dict,
             saved_seal: Optional[str] = None, service: Optional[str] = None,
-            transfer: Optional[dict] = None) -> dict:
+            transfer: Optional[dict] = None, *, show_version: bool = True) -> dict:
     """What contract_formal.html adds to the contract context. saved_seal: the code
-    saved with this version's original (contract_originals), which always wins."""
+    saved with this version's original (contract_originals), which always wins.
+    show_version=False (Premium 2): no version in the seal's ring or the micro-text."""
     agency = (getattr(tenant, "name", None) or getattr(profile, "company_name", None) or "Rental agency").upper()
     brand = invoice_pdf._document_brand(agency, contract.tenant_id)
     theme = invoice_pdf.THEMES[brand]
@@ -120,7 +121,8 @@ def context(contract: Any, tenant: Any, profile: Any, shown: dict, terms: dict,
         "art_top": document_art.band(seed, brand=brand),
         "art_mark": document_art.watermark(seed, tone, brand),
         "art_seal": document_art.seal(seed, state=tone, label=label, sub=day(contract.client_signed_at),
-                                      ring_text=f"{agency} · {number} · VERSION {version} · {seal}", brand=brand)
+                                      ring_text=f"{agency} · {number} · " + (f"VERSION {version} · " if show_version else "") + f"{seal}",
+                                      brand=brand)
         if seal else None,
         "seal_code": seal,
     }
@@ -145,7 +147,8 @@ def context(contract: Any, tenant: Any, profile: Any, shown: dict, terms: dict,
             "logo": getattr(profile, "logo_url", None),
         },
         "qr": _qr(contract, theme, state),
-        "microtext": f"{agency} • RENTAL AGREEMENT {number} • VERSION {version} • RENTAL GARAGE • ",
+        "microtext": f"{agency} • RENTAL AGREEMENT {number} • "
+                     + (f"VERSION {version} • " if show_version else "") + "RENTAL GARAGE • ",
         "fmt": {"day": day, "day_time": day_time, "money": money},
         "currency": currency,
         "deposit": money(deposit) if deposit > 0 else None,
@@ -156,9 +159,10 @@ def context(contract: Any, tenant: Any, profile: Any, shown: dict, terms: dict,
     }
 
 
-def footer(ctx: dict, number: str) -> str:
+def footer(ctx: dict, number: str, *, show_version: bool = True) -> str:
     """The line at the foot of every page. Chrome draws it on its own, outside the
-    page's styles: everything inline, with the system's fonts."""
+    page's styles: everything inline, with the system's fonts. Premium 2 prints no
+    version (show_version=False: the check page tells which version a copy is)."""
     agency = escape(ctx["agency"]["name"])
     return (
         '<div style="width:100%;padding:0 16mm;font-family:Arial,\'Liberation Sans\',sans-serif;'
@@ -166,7 +170,7 @@ def footer(ctx: dict, number: str) -> str:
         f'<div style="border-top:0.25mm solid {ctx["theme"]["rule"]};padding-top:2.2mm;'
         'display:flex;justify-content:space-between;align-items:center;">'
         f'<span>{agency} · {escape(ctx["service"]["title"].capitalize())} <b style="color:#44403C">{escape(number)}</b>'
-        f' · Version {ctx["version"]}</span>'
+        + (f' · Version {ctx["version"]}' if show_version else "") + "</span>"
         f'<span style="font-family:\'Liberation Mono\',monospace;letter-spacing:0.08em;">'
         + (f'OFFICIAL SEAL {escape(ctx["seal_code"])}' if ctx["seal_code"] else "DRAFT · NOT SIGNED")
         + "</span>"

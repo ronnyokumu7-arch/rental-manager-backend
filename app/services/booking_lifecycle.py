@@ -283,8 +283,8 @@ class BookingLifecycleService:
         if pickup_mileage is not None and pickup_mileage < last:
             raise ValidationFailedError(
                 title="Check the Mileage",
-                message=f"This car's last reading is {last:,} km, so it can't go out with less.",
-                field_errors={"pickup_mileage": f"At least {last:,} km"},
+                message=f"This car's last reading is {last} km, so it can't go out with less.",
+                field_errors={"pickup_mileage": f"At least {last} km"},
             )
         booking.pickup_mileage = pickup_mileage if pickup_mileage is not None else last
         vehicle.current_mileage = booking.pickup_mileage

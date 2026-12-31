@@ -106,8 +106,8 @@ def check_reading(booking: Booking, return_mileage: Optional[int]) -> int:
     if booking.pickup_mileage is not None and reading < booking.pickup_mileage:
         raise ValidationFailedError(
             title="Check the Mileage",
-            message=f"The car went out at {booking.pickup_mileage:,} km, so it can't come back with less.",
-            field_errors={"return_mileage": f"At least {booking.pickup_mileage:,} km"},
+            message=f"The car went out at {booking.pickup_mileage} km, so it can't come back with less.",
+            field_errors={"return_mileage": f"At least {booking.pickup_mileage} km"},
         )
     return reading
 
@@ -206,8 +206,8 @@ async def settle_charges(db: AsyncSession, booking: Booking) -> dict:
 def _headline(booking: Booking, done: dict, charges: list[ChargeIn], reading: int) -> str:
     cur = booking.currency_code or "KES"
     m = lambda n: money_text(cur, n)  # noqa: E731
-    parts = [f"Back at {reading:,} km" + (
-        f" ({reading - booking.pickup_mileage:,} km driven)." if booking.pickup_mileage is not None else "."
+    parts = [f"Back at {reading} km" + (
+        f" ({reading - booking.pickup_mileage} km driven)." if booking.pickup_mileage is not None else "."
     )]
     if charges:
         listed = ", ".join(f"{c.label} {m(c.amount)}" for c in charges)

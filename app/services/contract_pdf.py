@@ -186,11 +186,12 @@ async def generate_contract_pdf(contract: Contract, db: AsyncSession) -> bytes:
             row = (await db.execute(select(AirportTransfer).where(AirportTransfer.booking_id == booking.id))).scalars().first()
             transfer = contract_formal.transfer_view(row, shown.get("booking"))
         context.update(contract_formal.context(loaded_contract, tenant, tenant_profile, shown, terms, saved,
-                                               service, transfer))
+                                               service, transfer, show_version=key == document_templates.PREMIUM))
         pdf_options.update(
             displayHeaderFooter=True,
             headerTemplate="<span></span>",
-            footerTemplate=contract_formal.footer(context, loaded_contract.contract_number),
+            footerTemplate=contract_formal.footer(context, loaded_contract.contract_number,
+                                                  show_version=key == document_templates.PREMIUM),
             margin={"top": contract_formal.MARGIN_TOP, "right": "0mm",
                     "bottom": contract_formal.MARGIN_BOTTOM, "left": "0mm"},
         )

@@ -259,7 +259,7 @@ async def test_check_in_gives_back_what_the_charges_dont_use(db):
     assert (car.current_mileage, car.mileage_due) == (10500, False)
     log = (await db.execute(select(ActivityLog).where(ActivityLog.action == "booking_checked_in"))).scalars().one()
     h = log.summary["headline"]
-    assert "Back at 10,500 km (500 km driven)." in h and "Fuel KES 1,500" in h and "KES 3,500 to give back" in h
+    assert "Back at 10500 km (500 km driven)." in h and "Fuel KES 1,500" in h and "KES 3,500 to give back" in h
     assert log.summary["note"] == "Scratch on bumper, no charge"
     db.expire_all()
     ov = await booking_overview(_request(), 3, db=db, current_user=_user())
@@ -293,7 +293,7 @@ async def test_readings_are_checked(db):
 
     with pytest.raises(ValidationFailedError) as e:
         await check_in_booking(_request(), 3, CheckInBody(return_mileage=9999), db=db, current_user=_user())
-    assert "at least 10,000 km" in e.value.detail["field_errors"]["return_mileage"].lower()
+    assert "at least 10000 km" in e.value.detail["field_errors"]["return_mileage"].lower()
     await db.rollback()
     with pytest.raises(ValidationFailedError):
         await check_in_booking(_request(), 3, CheckInBody(), db=db, current_user=_user())
@@ -379,7 +379,7 @@ async def test_pickup_reading_at_start(db, monkeypatch):
 
     with pytest.raises(ValidationFailedError) as e:
         await bl.BookingLifecycleService.start_trip(db, 2, _user(), pickup_mileage=19999)
-    assert e.value.detail["field_errors"]["pickup_mileage"] == "At least 20,000 km"
+    assert e.value.detail["field_errors"]["pickup_mileage"] == "At least 20000 km"
     await db.rollback()
     await bl.BookingLifecycleService.start_trip(db, 2, _user(), pickup_mileage=20150)
     b = await _get(db, Booking, 2)

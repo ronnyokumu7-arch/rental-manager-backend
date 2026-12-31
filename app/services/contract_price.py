@@ -37,11 +37,14 @@ PRICE_KINDS = ("booking", "extension")
 
 CLIENT_FIELDS = ("full_name", "id_number", "phone", "dl_number", "email", "dl_expiry",
                  "residential_address", "next_of_kin_name", "next_of_kin_phone")
-VEHICLE_FIELDS = ("id", "make", "model", "year", "plate_number", "vin", "insurance_number", "current_mileage")
+VEHICLE_FIELDS = ("id", "make", "model", "year", "plate_number", "vin", "insurance_number", "current_mileage",
+                  "insurance_expiry")
 DRIVER_FIELDS = ("full_name", "phone", "id_number", "dl_number", "dl_expiry", "status")
 BOOKING_FIELDS = ("booking_number", "pickup_location", "return_location", "destination")
-# Moves by itself, so it is no reason for a new version.
-VOLATILE = {"vehicle": ("current_mileage",), "driver": ("status",)}
+# Moves by itself, so it is no reason for a new version. The insurance expiry is shown
+# as signed, but a renewal mid-trip doesn't ask the client to sign again (and contracts
+# signed before it was kept have none, which must not read as a change either).
+VOLATILE = {"vehicle": ("current_mileage", "insurance_expiry"), "driver": ("status",)}
 
 
 def _dec(value: Any) -> Decimal:
@@ -256,7 +259,7 @@ def view(snapshot: dict) -> dict:
     return {
         "booking": _dates(snapshot["booking"], ("start_date", "end_date"), datetime.fromisoformat),
         "client": _dates(snapshot["client"], ("dl_expiry",), date.fromisoformat),
-        "vehicle": _dates(snapshot["vehicle"], (), None),
+        "vehicle": _dates(snapshot["vehicle"], ("insurance_expiry",), datetime.fromisoformat),
         "driver": _dates(snapshot["driver"], ("dl_expiry",), date.fromisoformat),
         "price": snapshot["price"],
     }

@@ -282,8 +282,10 @@ async def test_premium_shows_only_what_the_booking_has(db, monkeypatch, royride)
     await _licence(db)
     html = await _pdf(db, monkeypatch)  # self-drive; the car has no VIN, policy or insurer, no destination
     labels = _labels(html)
-    assert {"Plate", "Licence", "Pick-up", "Return"} <= labels
-    assert not {"VIN", "Policy", "Insurer", "Destination", "Email", "Mileage"} & labels
+    assert {"Plate", "Pickup Date", "Return Date"} <= labels  # no locations on this booking
+    # Premium 2 leaves out the licence, the KRA PIN and the insurer; empty rows never show.
+    assert not {"VIN", "Insurance", "Insurer", "Area of Use", "Email", "Licence", "KRA PIN",
+                "Mileage at pick-up"} & labels
     assert "HQ Yard" not in html and "Standard Region" not in html and "—</span>" not in html
     assert "Self-drive rental agreement" in html and "Emergency contact" not in html
     assert "Vehicle handover" in html  # it has a checklist
