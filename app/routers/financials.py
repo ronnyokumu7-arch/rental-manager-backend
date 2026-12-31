@@ -10,7 +10,7 @@ from decimal import Decimal
 from typing import List
 
 from fastapi import APIRouter, Depends, Request
-from sqlalchemy import func, extract, or_, select
+from sqlalchemy import func, extract, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.database import get_db  # ✅ Updated to async DB path
@@ -24,7 +24,16 @@ from app.models.invoices import Invoice, InvoiceStatus
 from app.models.contracts import Contract, ContractStatus
 from app.models.payments import Payment, PaymentStatus
 from app.models.bookings import Booking
+from app.services.earnings import (
+    DEPOSIT_USED,
+    dashboard_windows,
+    deposit_used_filters,
+    earned_between,
+    not_deposit_payment,
+    waiting_to_be_paid,
+)
 from app.schemas.financials import (
+    DashboardEarningsOut,
     FinancialOverviewOut, 
     RevenueOverview, 
     InvoiceStatusSummary, 
@@ -49,21 +58,11 @@ async def get_financial_overview(
     # 1. REVENUE OVERVIEW
     # =====================================================
     
-    # Deposits are held for the client, not income (user decision 2026-12-23):
-    # payments on deposit invoices don't count; only the part of a deposit used
-    # for extra charges at check-in does (the deposit invoice then asks for just that).
-    deposit_invoice_ids = select(Invoice.id).where(
-        Invoice.tenant_id == tenant_id, Invoice.invoice_kind == "deposit"
-    )
-    not_deposit = or_(Payment.invoice_id.is_(None), Payment.invoice_id.notin_(deposit_invoice_ids))
-    deposit_used = func.least(Invoice.amount_due, Invoice.amount_paid)
-    used_filters = (
-        Invoice.tenant_id == tenant_id,
-        Invoice.invoice_kind == "deposit",
-        Invoice.status != InvoiceStatus.void,
-        Booking.tenant_id == tenant_id,
-        Booking.checked_in_at.is_not(None),
-    )
+    # Deposits are held for the client, not income: the shared rule in
+    # app/services/earnings.py (the Dashboard uses it too, so both agree).
+    not_deposit = not_deposit_payment(tenant_id)
+    deposit_used = DEPOSIT_USED
+    used_filters = deposit_used_filters(tenant_id)
 
     # Total Revenue (sum of completed payments)
     total_revenue_stmt = select(func.sum(Payment.amount)).where(
@@ -137,7 +136,8 @@ async def get_financial_overview(
         for row in monthly_revenue_query if row.month is not None
     ]
 
-    avg_monthly_revenue = total_revenue_result / 6 if monthly_trend else Decimal("0.00")
+    # Whole shillings: no cents on screen.
+    avg_monthly_revenue = (total_revenue_result / 6).quantize(Decimal("1")) if monthly_trend else Decimal("0")
 
     revenue_overview = RevenueOverview(
         avg_monthly_revenue=avg_monthly_revenue,
@@ -316,4 +316,21 @@ async def get_financial_overview(
         invoice_status=invoice_status,
         contract_health=contract_health,
         recent_activity=recent_activity
+    )
+
+
+@router.get("/dashboard-earnings", response_model=DashboardEarningsOut)
+@limiter.limit("30/minute")
+async def get_dashboard_earnings(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_active_subscription),
+):
+    """The Dashboard's money cards, counted on the server with the same rule as
+    Financials (deposits held, not earned), over every payment, not one page of them."""
+    tenant_id = current_user.tenant_id
+    windows = dashboard_windows(datetime.now(timezone.utc))
+    return DashboardEarningsOut(
+        **{name: await earned_between(db, tenant_id, start, end) for name, (start, end) in windows.items()},
+        waiting_to_be_paid=await waiting_to_be_paid(db, tenant_id),
     )

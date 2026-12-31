@@ -415,6 +415,50 @@ async def test_money_report_leaves_out_held_deposits(db):
     assert out.revenue_overview.total_revenue == Decimal("13000")      # 1,000 of it paid the cleaning
 
 
+async def test_dashboard_earnings_follow_the_money_report(db):
+    """The Dashboard counts like Financials: deposits held, not earned; every payment, not one page."""
+    from app.models.payments import Payment, PaymentMethod, PaymentStatus
+    from app.routers.booking.closeout import CheckInBody, check_in_booking
+    from app.routers.financials import get_dashboard_earnings, get_financial_overview
+    from app.services.earnings import dashboard_windows
+
+    def pay(pid, invoice_id, amount, when=NOW):
+        return Payment(id=pid, invoice_id=invoice_id, tenant_id=1, amount=Decimal(amount), method=PaymentMethod.manual,
+                       status=PaymentStatus.completed, paid_at=when, recorded_by=100)
+
+    db.add_all([pay(1, 5, 12000), pay(2, 6, 5000)])            # booking 3: rent + deposit, today
+    # 60 small rent payments earlier this year: more than one 50-row page of payments
+    year_start = dashboard_windows(NOW)["this_year"][0]
+    db.add_all([pay(100 + n, 7, 100, when=year_start + timedelta(minutes=n)) for n in range(60)])
+    await db.commit()
+
+    out = await get_dashboard_earnings(_request(), db=db, current_user=_user())
+    assert out.this_week >= Decimal("12000") and out.this_month >= Decimal("12000")
+    assert out.this_year == Decimal("18000")                    # 12,000 rent + 60 x 100, no deposit
+    assert out.waiting_to_be_paid == Decimal("13000")           # booking 2: 8,000 rent + 5,000 deposit
+
+    await check_in_booking(_request(), 3, CheckInBody(return_mileage=10100, charges=[_charge("cleaning", 1000)]),
+                           db=db, current_user=_user())
+    out = await get_dashboard_earnings(_request(), db=db, current_user=_user())
+    assert out.this_year == Decimal("19000")                    # 1,000 of the deposit paid the cleaning
+    report = await get_financial_overview(_request(), db=db, current_user=_user())
+    assert report.revenue_overview.total_revenue == out.this_year   # both screens agree
+    assert report.revenue_overview.avg_monthly_revenue == report.revenue_overview.avg_monthly_revenue.quantize(Decimal("1"))
+
+
+async def test_dashboard_periods_compare_like_with_like():
+    from app.core.timeutils import PLATFORM_TZ
+    from app.services.earnings import dashboard_windows
+
+    w = dashboard_windows(datetime(2026, 12, 31, 14, 0, tzinfo=PLATFORM_TZ))   # a Thursday
+    assert w["this_week"] == (datetime(2026, 12, 28, tzinfo=PLATFORM_TZ), datetime(2027, 1, 1, tzinfo=PLATFORM_TZ))
+    assert w["last_week_so_far"] == (datetime(2026, 12, 21, tzinfo=PLATFORM_TZ), datetime(2026, 12, 25, tzinfo=PLATFORM_TZ))
+    assert w["last_month_so_far"] == (datetime(2026, 11, 1, tzinfo=PLATFORM_TZ), datetime(2026, 12, 1, tzinfo=PLATFORM_TZ))
+    assert w["last_year_so_far"] == (datetime(2025, 1, 1, tzinfo=PLATFORM_TZ), datetime(2026, 1, 1, tzinfo=PLATFORM_TZ))
+    m = dashboard_windows(datetime(2027, 3, 10, 9, 0, tzinfo=PLATFORM_TZ))
+    assert m["last_month_so_far"] == (datetime(2027, 2, 1, tzinfo=PLATFORM_TZ), datetime(2027, 2, 11, tzinfo=PLATFORM_TZ))
+
+
 # ── the client's payment link: never more than is left ───────────────────────
 
 async def test_client_can_never_report_more_than_is_left(db):

@@ -40,6 +40,17 @@ class ActivityItem(BaseModel):
     timestamp: datetime
     link: str
 
+class DashboardEarningsOut(BaseModel):
+    """Money earned per period (Kenya time). Each "so far" period runs only as
+    far as the current one has, for a fair comparison."""
+    this_week: Decimal
+    last_week_so_far: Decimal
+    this_month: Decimal
+    last_month_so_far: Decimal
+    this_year: Decimal
+    last_year_so_far: Decimal
+    waiting_to_be_paid: Decimal  # still owed on open invoices, all of them
+
 class FinancialOverviewOut(BaseModel):
     revenue_overview: RevenueOverview
     invoice_status: InvoiceStatusSummary
