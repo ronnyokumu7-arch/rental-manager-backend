@@ -324,6 +324,12 @@ def _price(
         
     lines = _lines_payload(quote)
     computed_total = quote.total
+    # Tolls and parking paid on the way (the Nairobi Expressway, JKIA parking on a
+    # delivery run) are the client's to pay (user decision 2027-01-01).
+    for label, amount in (("Toll Fees", Decimal(toll_fees or 0)), ("Parking Fees", Decimal(parking_fees or 0))):
+        if amount > 0:
+            lines.append({"description": label, "quantity": "1", "amount": amount})
+            computed_total += amount
     lines, computed_total = _append_delivery(lines, computed_total)
     
     return {"daily_rate": vehicle.daily_rate, "billable_days": quote.billable_days,

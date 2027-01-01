@@ -221,6 +221,7 @@ async def match_invoices_to_change(
     delta: Decimal,
     *,
     credit: Decimal = Decimal("0"),
+    note: Optional[str] = None,
 ) -> dict:
     """Make the booking's invoices follow a price change (booking.total_amount is
     already the new price). Flush-only.
@@ -308,7 +309,7 @@ async def match_invoices_to_change(
                 open_invoice.due_date = booking.end_date
                 out["raised"].append(open_invoice.id)
             else:
-                out["extension_invoice"] = (await create_extension_invoice(booking, db, remaining)).id
+                out["extension_invoice"] = (await create_extension_invoice(booking, db, remaining, note=note)).id
     return out
 
 
@@ -316,8 +317,11 @@ async def create_extension_invoice(
     booking: Booking,
     db: AsyncSession,
     amount: Decimal,
+    *,
+    note: Optional[str] = None,
 ) -> Invoice:
-    """Create a separate invoice for a positive extension after prior invoices were paid."""
+    """Create a separate invoice for a positive extension after prior invoices were paid.
+    `note` says what it is for when it isn't more days (an edit: "Delivery fee added")."""
     amount = Decimal(amount).quantize(CENT, rounding=ROUND_HALF_UP)
     if amount <= 0:
         raise ValueError("An extension invoice requires a positive amount")
@@ -333,7 +337,7 @@ async def create_extension_invoice(
         amount_paid=Decimal("0"),
         currency_code=booking.currency_code or "KES",
         due_date=booking.end_date,
-        notes="Additional rental charge for booking extension",
+        notes=note or "Additional rental charge for booking extension",
     )
     db.add(invoice)
     await db.flush()

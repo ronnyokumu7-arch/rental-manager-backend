@@ -83,6 +83,8 @@ class Booking(Base, AuditMixin):
     computed_total = Column(Numeric(10, 2), nullable=True)
     manually_adjusted = Column(Boolean, default=False, nullable=False)
     price_note = Column(Text, nullable=True)
+    # Staff notes ("client calls on landing", "child seat"). Never shown to the client or a partner.
+    notes = Column(Text, nullable=True)
 
     toll_fees = Column(Numeric(10, 2), nullable=False, default=0, server_default="0")
     parking_fees = Column(Numeric(10, 2), nullable=False, default=0, server_default="0")

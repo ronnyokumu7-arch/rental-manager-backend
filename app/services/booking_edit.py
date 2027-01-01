@@ -13,6 +13,13 @@ Works like Change dates (booking_factory.quote_change / apply_change):
     says how much goes back (services/refund_decisions.py).
   - A contract the client signed is kept as signed and a new version goes out,
     unless only the places changed (staff can still make a new version).
+  - The delivery fee (and, on self-drive and airport transfers, tolls and parking)
+    can change: the price moves by the difference. Chauffeur and wedding keep
+    theirs in service_details.
+  - Notes and a mistyped mileage reading can be fixed any time; they never touch
+    the price or the contract.
+  - Once the trip is over only the places, notes and mileage can change: what the
+    client pays then changes on the invoice (user decision 2027-01-01).
 """
 from __future__ import annotations
 
@@ -53,6 +60,11 @@ from app.services.refund_decisions import check_choice, keep_overpaid
 ZERO = Decimal(0)
 # What the contract is about. Places alone don't send it back for signing.
 SIGNED_FACTS = {"client_id", "vehicle_id", "driver_id", "service_type", "service_details", "dates"}
+# What can still change once the trip is over: nothing the price or a partner's earnings hang on.
+AFTER_TRIP = {"pickup_location", "return_location", "destination", "notes", "pickup_mileage", "return_mileage"}
+# Never about the price or the contract.
+PAPERWORK = {"notes", "pickup_mileage", "return_mileage"}
+FEES = {"delivery_fee": "Delivery fee", "toll_fees": "Tolls", "parking_fees": "Parking"}
 SERVICE_NAMES = {SELFDRIVE: "self-drive", PRO_DRIVER: "with a driver",
                  AIRPORT_TRANSFER: "airport transfer", WEDDING: "wedding service"}
 
@@ -67,6 +79,8 @@ class _Hire:
     driver: Optional[Driver]
     details: dict
     booking: Booking
+    tolls: Decimal = ZERO
+    parking: Decimal = ZERO
 
 
 def _staff_fee(driver: Optional[Driver], field: str) -> Decimal:
@@ -104,8 +118,7 @@ def _hire_price(h: _Hire) -> tuple[Decimal, int]:
     d, num = h.details, lambda key: Decimal(str(h.details.get(key) or 0))
     try:
         if h.service == AIRPORT_TRANSFER:
-            q = quote_airport_transfer(base_rate=h.base_rate, toll_fees=Decimal(h.booking.toll_fees or 0),
-                                       parking_fees=Decimal(h.booking.parking_fees or 0))
+            q = quote_airport_transfer(base_rate=h.base_rate, toll_fees=h.tolls, parking_fees=h.parking)
         elif h.service == WEDDING:
             q = quote_wedding(base_rate=h.base_rate, overtime_hourly_rate=_staff_fee(h.driver, "overtime_hourly_fee"),
                               extra_hours=int(d.get("extra_hours") or 0), toll_fees=num("toll_fees"),
@@ -119,7 +132,8 @@ def _hire_price(h: _Hire) -> tuple[Decimal, int]:
         else:
             q = quote_selfdrive(pickup_at=h.pickup, return_at=h.ret, daily_rate=h.base_rate,
                                 driver_daily_fee=_staff_fee(h.driver, "daily_fee") or None)
-            return q.total, q.billable_days
+            # Tolls and parking on the way are charged on self-drive too (user decision 2027-01-01).
+            return q.total + h.tolls + h.parking, q.billable_days
     except ValueError as e:
         raise ValidationFailedError(title="Pricing Failed", message=str(e))
     return q.total, 1
@@ -131,11 +145,37 @@ async def _one(db: AsyncSession, model: Any, pk: Optional[int]) -> Any:
     return (await db.execute(select(model).where(model.id == pk))).scalars().first()
 
 
+def _check_mileage(booking: Booking, changed: dict) -> None:
+    """A reading can be fixed only once it was typed, and the car can't come back with less."""
+    if "pickup_mileage" in changed and booking.status not in (BookingStatus.active, BookingStatus.completed):
+        raise BadRequestError(title="No Mileage Yet",
+                              message="The trip hasn't started, so there's no mileage to fix yet.",
+                              field_errors={"pickup_mileage": "Not started"})
+    if "return_mileage" in changed and booking.return_mileage is None:
+        raise BadRequestError(title="No Mileage Yet",
+                              message="The car hasn't been checked in, so there's no return mileage to fix yet.",
+                              field_errors={"return_mileage": "Not checked in"})
+    out = changed.get("pickup_mileage", booking.pickup_mileage)
+    back = changed.get("return_mileage", booking.return_mileage)
+    if out is not None and back is not None and back < out:
+        raise ValidationFailedError(
+            title="Mileage Doesn't Add Up",
+            message=f"The car went out at {out} km, so it can't come back with less.",
+            field_errors={"return_mileage" if "return_mileage" in changed else "pickup_mileage":
+                          f"At least {out} km" if "return_mileage" in changed else f"At most {back} km"},
+        )
+
+
 async def _plan(db: AsyncSession, booking: Booking, data: dict, use_new_rate: Optional[bool]) -> dict:
     """Checks the edit and works out what it changes. Changes nothing."""
     if booking.status == BookingStatus.cancelled:
         raise BadRequestError(title="Booking Cancelled", message="This booking was cancelled and can't be edited.")
+    if booking.is_archived:
+        raise BadRequestError(title="Booking Archived",
+                              message="This booking is archived. Restore it first, then edit it.")
     data = dict(data)
+    if "notes" in data:
+        data["notes"] = (data["notes"] or "").strip() or None
     old_p = timeutils.normalize(booking.pickup_at or booking.start_date)
     old_r = timeutils.normalize(booking.scheduled_return_at or booking.end_date)
     new_p = timeutils.normalize(data.pop("pickup_at", None) or old_p)
@@ -145,12 +185,21 @@ async def _plan(db: AsyncSession, booking: Booking, data: dict, use_new_rate: Op
     new_p = old_p if minute(new_p) == minute(old_p) else new_p
     new_r = old_r if minute(new_r) == minute(old_r) else new_r
 
-    for required in ("client_id", "vehicle_id", "service_type"):
+    # None means "not sent" for these: they can't be emptied.
+    for required in ("client_id", "vehicle_id", "service_type", *FEES, "pickup_mileage", "return_mileage"):
         if data.get(required) is None:
             data.pop(required, None)
     changed = {k: v for k, v in data.items() if v != getattr(booking, k)}
     if new_p != old_p or new_r != old_r:
         changed["dates"] = (new_p, new_r)
+
+    if booking.status == BookingStatus.completed and changed.keys() - AFTER_TRIP:
+        raise ConflictError(
+            title="Trip Finished",
+            message="This trip is over, so only its places, notes and mileage can change. "
+                    "To change what the client pays, change the invoice.",
+        )
+    _check_mileage(booking, changed)
 
     if booking.status == BookingStatus.active:
         # A running trip keeps its car: the client has it, and a partner's earnings are tied to it.
@@ -194,6 +243,9 @@ async def _plan(db: AsyncSession, booking: Booking, data: dict, use_new_rate: Op
     new_driver = await _one(db, Driver, changed["driver_id"]) if "driver_id" in changed else old_driver
     old_service = booking.service_type or SELFDRIVE
     service = changed.get("service_type", old_service)
+    if {"toll_fees", "parking_fees"} & changed.keys() and service not in (SELFDRIVE, AIRPORT_TRANSFER):
+        raise BadRequestError(title="Not for This Booking Type",
+                              message="Tolls and parking can be changed here on self-drive and airport bookings only.")
     if service == PRO_DRIVER and new_driver is None and {"service_type", "driver_id"} & changed.keys():
         raise BadRequestError(title="Driver Required",
                               message="Choose a staff driver for this chauffeur booking before continuing.")
@@ -210,18 +262,25 @@ async def _plan(db: AsyncSession, booking: Booking, data: dict, use_new_rate: Op
 
     # ---- the price: only the difference this edit makes
     delta, days, rate, choice = ZERO, booking.billable_days, booking.daily_rate, None
-    if {"dates", "vehicle_id", "driver_id", "service_type", "service_details"} & changed.keys():
+    if {"dates", "vehicle_id", "driver_id", "service_type", "service_details", *FEES} & changed.keys():
         if booking.daily_rate:
             agreed = Decimal(booking.daily_rate)
         else:
             old_vehicle = await _one(db, Vehicle, booking.vehicle_id) or vehicle
             agreed = _own_rate(old_service, old_vehicle, old_driver)
-        old = _Hire(old_service, old_p, old_r, agreed, old_driver, booking.service_details or {}, booking)
+        fee = lambda key: Decimal(getattr(booking, key) or 0)
+        new_fee = lambda key: Decimal(changed.get(key, getattr(booking, key)) or 0)
+        old = _Hire(old_service, old_p, old_r, agreed, old_driver, booking.service_details or {}, booking,
+                    fee("toll_fees"), fee("parking_fees"))
         before, _ = _hire_price(old)
+        # The delivery fee sits outside the hire, in every service.
+        before += fee("delivery_fee")
         details = changed.get("service_details", booking.service_details) or {}
 
         def after(base: Decimal) -> tuple[Decimal, int]:
-            return _hire_price(_Hire(service, new_p, new_r, base, new_driver, details, booking))
+            price, days = _hire_price(_Hire(service, new_p, new_r, base, new_driver, details, booking,
+                                            new_fee("toll_fees"), new_fee("parking_fees")))
+            return price + new_fee("delivery_fee"), days
 
         new_rate = agreed
         if service != old_service:
@@ -249,10 +308,11 @@ async def _plan(db: AsyncSession, booking: Booking, data: dict, use_new_rate: Op
 
     contract = await contract_versions.booking_contract(db, booking)
     effect = None
-    if contract and contract.status != ContractStatus.void and changed:
+    terms = changed.keys() - PAPERWORK
+    if contract and contract.status != ContractStatus.void and terms:
         if not contract_versions.client_signed(contract):
             effect = "updates"
-        elif booking.status in LIVE_STATUSES and (delta != 0 or SIGNED_FACTS & changed.keys()):
+        elif booking.status in LIVE_STATUSES and (delta != 0 or SIGNED_FACTS & terms):
             effect = "resign"
         else:
             effect = "kept"
@@ -300,9 +360,12 @@ async def apply_edit(
     if quote["contract"] == "resign":
         kept = await contract_versions.retire_signed_version(db, booking, reason=words, user_id=user.id)
 
+    readings = {f: getattr(booking, f) for f in ("pickup_mileage", "return_mileage")}
     for field, value in changed.items():
         if field != "dates":
             setattr(booking, field, value)
+    if readings.keys() & changed.keys():
+        await _fix_car_mileage(db, booking, plan["vehicle"], readings, changed)
     if "dates" in changed:
         new_p, new_r = changed["dates"]
         if booking.original_end_date is None and new_r != plan["old_dates"][1]:
@@ -316,7 +379,7 @@ async def apply_edit(
         await new_car_checklist(db, booking)
 
     if delta != 0:
-        await match_invoices_to_change(booking, db, delta, credit=plan["credit"])
+        await match_invoices_to_change(booking, db, delta, credit=plan["credit"], note=f"{words}.")
     await db.flush()          # sessions here don't flush by themselves
     if "dates" in changed:
         await _move_due_date(db, booking)
@@ -346,6 +409,23 @@ async def apply_edit(
     )
     await db.commit()
     return quote["changed"]
+
+
+async def _fix_car_mileage(db: AsyncSession, booking: Booking, vehicle: Vehicle, old: dict, changed: dict) -> None:
+    """The car's own reading follows a fixed one, if it came from this trip and no later trip has
+    gone out since (a later trip typed its own reading)."""
+    later = (await db.execute(
+        select(func.count(Booking.id)).where(
+            Booking.tenant_id == booking.tenant_id, Booking.vehicle_id == vehicle.id, Booking.id != booking.id,
+            Booking.status.in_((BookingStatus.active, BookingStatus.completed)),
+            Booking.pickup_at > (booking.pickup_at or booking.start_date))
+    )).scalar_one()
+    if later:
+        return
+    for field in ("return_mileage", "pickup_mileage"):
+        if field in changed and vehicle.current_mileage is not None and int(vehicle.current_mileage) == old[field]:
+            vehicle.current_mileage = changed[field]
+            return
 
 
 async def _move_due_date(db: AsyncSession, booking: Booking) -> None:
@@ -379,4 +459,16 @@ async def _words(db: AsyncSession, booking: Booking, plan: dict) -> str:
         bits.append(change_words(*plan["old_dates"], *changed["dates"]))
     if {"pickup_location", "return_location", "destination"} & changed.keys():
         bits.append("Places changed")
+    cur = booking.currency_code or "KES"
+    for key, name in FEES.items():
+        if key in changed:
+            was, now = Decimal(getattr(booking, key) or 0), Decimal(changed[key] or 0)
+            bits.append(f"{name} added: {money_text(cur, now)}" if was == 0 else
+                        f"{name} removed" if now == 0 else
+                        f"{name} changed from {money_text(cur, was)} to {money_text(cur, now)}")
+    if "notes" in changed:
+        bits.append("Notes changed")
+    for key, name in (("pickup_mileage", "Mileage out"), ("return_mileage", "Mileage back")):
+        if key in changed:
+            bits.append(f"{name} fixed from {getattr(booking, key)} km to {changed[key]} km")
     return ". ".join(bits)

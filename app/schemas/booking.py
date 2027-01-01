@@ -82,6 +82,15 @@ class BookingUpdate(BaseModel):
     return_location: Optional[str] = Field(default=None, max_length=255)
     driver_id: Optional[int] = None
     service_details: Optional[Dict[str, Any]] = None
+    # Extras in the price. Tolls and parking change here on self-drive and airport transfers.
+    delivery_fee: Optional[WholeMoney] = Field(default=None, ge=0, le=100_000_000)
+    toll_fees: Optional[WholeMoney] = Field(default=None, ge=0, le=100_000_000)
+    parking_fees: Optional[WholeMoney] = Field(default=None, ge=0, le=100_000_000)
+    # Staff notes; never shown to the client.
+    notes: Optional[str] = Field(default=None, max_length=2000)
+    # A mistyped reading fixed (km on the dashboard).
+    pickup_mileage: Optional[int] = Field(default=None, ge=0, le=5_000_000)
+    return_mileage: Optional[int] = Field(default=None, ge=0, le=5_000_000)
     # Another car or driver: True takes its rate. Left out: the agreed price stays.
     use_new_rate: Optional[bool] = None
     # Needed when the edit leaves the client overpaid (0 = no refund).
@@ -186,6 +195,7 @@ class BookingOut(BaseModel):
     pickup_mileage: Optional[int] = None
     return_mileage: Optional[int] = None
     checked_in_at: Optional[datetime] = None
+    notes: Optional[str] = None
 
     client_provided_driver: bool = False
     client_driver_name: Optional[str] = None
