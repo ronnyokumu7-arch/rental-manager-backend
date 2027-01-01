@@ -60,7 +60,6 @@ from app.schemas.vetting import (
 from app.services.client_verification import missing_client_verification_requirements
 from app.services.document_security import secure_prepare, register_document, assert_allowed_content_type
 from app.services.storage import delete_file, upload_file
-from app.services.quotations import materialize_verified_quotation
 from app.services.cache import invalidate_client_cache
 
 logger = logging.getLogger(__name__)
@@ -578,21 +577,6 @@ async def review_client(
         client.verification_expires_at = None
         
     await db.commit()
-    if payload.decision == "approve":
-        try:
-            from sqlalchemy import select
-            from app.models.quotations import Quotation, QuotationStatus
-            accepted = (await db.execute(select(Quotation.id).where(
-                Quotation.tenant_id == scope.tenant_id,
-                Quotation.client_id == client.id,
-                Quotation.status == QuotationStatus.accepted,
-                Quotation.booking_id.is_(None),
-            ))).scalars().all()
-            for quotation_id in accepted:
-                await materialize_verified_quotation(db, quotation_id, scope.tenant_id, current_user.id)
-        except Exception as exc:
-            await db.rollback()
-            logger.exception("Verified client, but accepted quotation conversion needs retry: %s", exc)
     await invalidate_client_cache(client.tenant_id)
     return success(title="Client Verification Updated", message=f"Client {payload.decision}d successfully.")
 

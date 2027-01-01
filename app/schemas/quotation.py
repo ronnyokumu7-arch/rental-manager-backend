@@ -78,6 +78,11 @@ class QuotationOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class QuotationBooked(BaseModel):
+    """The booking staff made for an accepted quotation."""
+    booking_id: int
+
+
 class PublicQuotationOut(BaseModel):
     quotation_number: str
     status: QuotationStatus
@@ -87,7 +92,6 @@ class PublicQuotationOut(BaseModel):
     tenant_phone: Optional[str] = None
     tenant_email: Optional[str] = None
     vehicle_name: str
-    vehicle_plate: str
     pickup_at: datetime
     scheduled_return_at: datetime
     pickup_location: Optional[str] = None

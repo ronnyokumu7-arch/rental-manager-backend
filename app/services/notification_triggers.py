@@ -301,6 +301,32 @@ class NotificationTriggers:
         )
 
     @staticmethod
+    async def on_quotation_accepted(
+        db: AsyncSession,
+        tenant_id: int,
+        target_user_id: int,
+        quotation_id: int,
+        quotation_number: str,
+        client_name: str,
+    ) -> None:
+        """A client accepted a quotation: staff follow up and book it the usual way."""
+        await NotificationService.create(
+            db=db,
+            tenant_id=tenant_id,
+            user_ids=target_user_id,
+            type=NotificationType.booking,
+            priority=NotificationPriority.high,
+            title="Quote accepted",
+            message=f"{client_name} accepted {quotation_number}. Call them and create the booking.",
+            action_url="/dashboard/financials?tab=invoices",
+            payload={
+                "quotation_id": quotation_id,
+                "client_name": client_name,
+                "action_label": "Open quotations",
+            },
+        )
+
+    @staticmethod
     async def on_vehicle_created(
         db: AsyncSession,
         tenant_id: int,

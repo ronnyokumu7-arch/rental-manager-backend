@@ -1,9 +1,10 @@
 """Standalone quotations and token-scoped public quotation access."""
+import logging
 import secrets
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from fastapi import APIRouter, Depends, Request
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from app.core.config import get_settings
@@ -13,20 +14,21 @@ from app.core.limiter import limiter
 from app.db.database import get_db, set_public_rls_context, set_rls_context
 from app.dependencies.subscription import require_active_subscription
 from app.models.quotations import Quotation, QuotationStatus
-from app.models.clients import Client, ClientStatus, ClientVerificationStatus
+from app.models.clients import Client
 from app.models.contracts import Contract
 from app.models.invoices import Invoice
 from app.models.client_invite import ClientInvite, ClientInviteStatus
 from app.models.tenant_profile import TenantProfile
 from app.models.tenants import Tenant
 from app.models.users import User
-from app.schemas.quotation import QuotationCreate, QuotationOut, PublicQuotationOut
+from app.schemas.quotation import QuotationBooked, QuotationCreate, QuotationOut, PublicQuotationOut
 from app.services import booking_factory
-from app.services.cache import invalidate_booking_cache, invalidate_client_cache
+from app.services.cache import invalidate_client_cache
 from app.services.invited_clients import invited_row_for_quotation
 from app.services.number_generator import generate_document_number
 from app.models.vehicles import Vehicle
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/quotations", tags=["quotations"])
 settings = get_settings()
 _PUBLIC_HOME = navigate_action("Go Home", "/")
@@ -48,14 +50,26 @@ async def _public_quotation(db: AsyncSession, token: str) -> Quotation:
 @router.get("/", response_model=list[QuotationOut])
 @limiter.limit("30/minute")
 async def list_quotations(request: Request, db: AsyncSession = Depends(get_db), current_user: User = Depends(require_active_subscription)):
-    now = datetime.now(timezone.utc)
-    await db.execute(update(Quotation).where(
-        Quotation.tenant_id == current_user.tenant_id,
-        Quotation.status == QuotationStatus.sent,
-        Quotation.share_token_expires_at <= now,
-    ).values(status=QuotationStatus.expired))
-    await db.commit()
+    from app.services.quotations import expire_quotations
+    if await expire_quotations(db, datetime.now(timezone.utc), tenant_id=current_user.tenant_id):
+        await db.commit()
     return (await db.execute(select(Quotation).where(Quotation.tenant_id == current_user.tenant_id).order_by(Quotation.created_at.desc()).limit(200))).scalars().all()
+
+
+@router.delete("/{quotation_id}", status_code=204)
+@limiter.limit("30/minute")
+async def delete_quotation_route(request: Request, quotation_id: int, db: AsyncSession = Depends(get_db), current_user: User = Depends(require_active_subscription)):
+    """Delete a quote that never became a booking (Invoices page, Quotations panel)."""
+    from app.services.quotations import delete_quotation
+    quotation = (await db.execute(select(Quotation).where(
+        Quotation.id == quotation_id,
+        Quotation.tenant_id == current_user.tenant_id,
+    ))).scalars().first()
+    if quotation is None:
+        raise NotFoundError(title="Quotation Not Found", message="This quotation was already deleted. Refresh the page.")
+    await delete_quotation(db, quotation)
+    await db.commit()
+    await invalidate_client_cache(current_user.tenant_id)
 
 
 @router.post("/", response_model=QuotationOut, status_code=201)
@@ -135,7 +149,8 @@ async def view_public_quotation(request: Request, token: str, db: AsyncSession =
         client_name=quotation.client_name, tenant_name=quotation.tenant.name if quotation.tenant else "Rental Agency",
         tenant_logo_url=profile.logo_url if profile else None, tenant_phone=profile.phone if profile else None,
         tenant_email=profile.email if profile else None,
-        vehicle_name=f"{quotation.vehicle.make} {quotation.vehicle.model}", vehicle_plate=quotation.vehicle.plate_number,
+        # No particular car is promised: make and model only, shown "or similar".
+        vehicle_name=f"{quotation.vehicle.make} {quotation.vehicle.model}",
         pickup_at=quotation.pickup_at, scheduled_return_at=quotation.scheduled_return_at,
         pickup_location=quotation.pickup_location, return_location=quotation.return_location,
         destination=quotation.destination, amount_due=quotation.amount_due,
@@ -169,8 +184,10 @@ async def accept_public_quotation(request: Request, token: str, db: AsyncSession
     accepted_at = datetime.now(timezone.utc)
     quotation.status = QuotationStatus.accepted
     quotation.accepted_at = accepted_at
-    # Acceptance starts a fresh completion window for onboarding and verification.
-    quotation.share_token_expires_at = accepted_at + timedelta(days=90)
+    # Accepting books nothing (user decision 2027-01-01): the agency is told and
+    # books it the usual way. The link, for the client to send their details,
+    # now lasts until the pickup time; an unbooked quote then expires.
+    quotation.share_token_expires_at = max(quotation.pickup_at, accepted_at + timedelta(days=1))
     if quotation.client_id is None:
         invite = (await db.execute(select(ClientInvite).where(ClientInvite.token == token))).scalars().first()
         if invite is None:
@@ -190,29 +207,47 @@ async def accept_public_quotation(request: Request, token: str, db: AsyncSession
                 client_id=invited.id if invited else None,
             )
             db.add(invite)
-    tenant_id = quotation.tenant_id
+    tenant_id, quotation_id = quotation.tenant_id, quotation.id
+    number, client_name = quotation.quotation_number, quotation.client_name
     await db.commit()
-    await invalidate_booking_cache(tenant_id)
     await invalidate_client_cache(tenant_id)
+    await _notify_accepted(db, tenant_id, quotation_id, number, client_name)
     return await view_public_quotation(request, token, db)
 
 
-@router.post("/public/{token}/continue", response_model=PublicQuotationOut)
-@limiter.limit("10/minute")
-async def continue_public_quotation(request: Request, token: str, db: AsyncSession = Depends(get_db)):
-    quotation = await _public_quotation(db, token)
-    if quotation.status != QuotationStatus.accepted or not quotation.client_id:
-        raise BadRequestError(title="Client Intake Required", message="Accept the quotation and complete client intake before continuing.")
-    client = (await db.execute(select(Client).where(
-        Client.id == quotation.client_id,
-        Client.tenant_id == quotation.tenant_id,
-    ))).scalars().first()
-    if (
-        not client or client.status != ClientStatus.active
-        or client.verification_status != ClientVerificationStatus.verified.value
-        or client.is_archived
-    ):
-        raise BadRequestError(title="Verification Required", message="The agency must verify your client details before booking documents are prepared.")
-    from app.services.quotations import materialize_verified_quotation
-    await materialize_verified_quotation(db, quotation.id, quotation.tenant_id)
-    return await view_public_quotation(request, token, db)
+async def _notify_accepted(db: AsyncSession, tenant_id: int, quotation_id: int, number: str, client_name: str) -> None:
+    """Tell the agency owner (best effort: the acceptance is already saved)."""
+    from app.services.notification_triggers import NotificationTriggers
+    try:
+        tenant = (await db.execute(select(Tenant).where(Tenant.id == tenant_id))).scalars().first()
+        if tenant and tenant.owner_id:
+            await NotificationTriggers.on_quotation_accepted(
+                db=db, tenant_id=tenant_id, target_user_id=tenant.owner_id,
+                quotation_id=quotation_id, quotation_number=number, client_name=client_name,
+            )
+            await db.commit()
+    except Exception:
+        await db.rollback()
+        logger.exception("Quotation %s accepted; the agency notification failed", number)
+    await set_rls_context(db, tenant_id=tenant_id)
+
+
+@router.post("/{quotation_id}/booked", response_model=QuotationOut)
+@limiter.limit("30/minute")
+async def mark_booked_route(request: Request, quotation_id: int, payload: QuotationBooked, db: AsyncSession = Depends(get_db), current_user: User = Depends(require_active_subscription)):
+    """Staff booked an accepted quote the usual way: link it (it leaves the Quotations panel)
+    and charge the quoted total."""
+    from app.services.quotations import mark_quotation_booked
+    quotation = (await db.execute(select(Quotation).where(
+        Quotation.id == quotation_id,
+        Quotation.tenant_id == current_user.tenant_id,
+    ).with_for_update())).scalars().first()
+    if quotation is None:
+        raise NotFoundError(title="Quotation Not Found", message="This quotation was deleted. Refresh the page.")
+    await mark_quotation_booked(db, quotation, payload.booking_id)
+    await db.commit()
+    from app.services.cache import invalidate_booking_cache, invalidate_invoice_cache
+    await invalidate_invoice_cache(current_user.tenant_id)
+    await invalidate_booking_cache(current_user.tenant_id)
+    await db.refresh(quotation)
+    return quotation
