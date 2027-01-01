@@ -110,12 +110,14 @@ OPEN_STATUSES = (InvoiceStatus.sent, InvoiceStatus.overdue, InvoiceStatus.partia
 
 
 async def waiting_to_be_paid(db: AsyncSession, tenant_id: int) -> Decimal:
-    """What clients still owe on open invoices, over all of them (never below zero per invoice)."""
+    """What clients still owe on open invoices, over all of them (never below zero per invoice).
+    A quotation the client hasn't accepted isn't owed yet (user decision 2027-01-01)."""
     left = func.greatest(Invoice.amount_due - func.coalesce(Invoice.amount_paid, 0), 0)
     total = (
         await db.execute(
             select(func.coalesce(func.sum(left), 0)).where(
-                Invoice.tenant_id == tenant_id, Invoice.status.in_(OPEN_STATUSES)
+                Invoice.tenant_id == tenant_id, Invoice.status.in_(OPEN_STATUSES),
+                Invoice.doc_type == "invoice",
             )
         )
     ).scalar()

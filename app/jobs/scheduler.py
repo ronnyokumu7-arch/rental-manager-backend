@@ -172,6 +172,19 @@ def start_scheduler():
     except Exception as e:
         logger.error(f"❌ Could not import run_trip_reminders: {e}", exc_info=True)
 
+    # Unconfirmed bookings past their original end date cancel themselves as expired (user
+    # decision 2027-01-01). No fee; money paid shows as owed back; the agency decides.
+    try:
+        from app.jobs.booking_jobs import run_unconfirmed_expiry
+        jobs_to_register.append((
+            run_unconfirmed_expiry,
+            CronTrigger(minute=20),
+            "unconfirmed_expiry",
+            "Cancel unconfirmed bookings past their end date (hourly)",
+        ))
+    except Exception as e:
+        logger.error(f"❌ Could not import run_unconfirmed_expiry: {e}", exc_info=True)
+
     # ✅ PARTNER EARNINGS: hourly, records each finished 24-hour earning day.
     # Idempotent (one row per trip day); statements show unrecorded days live.
     try:

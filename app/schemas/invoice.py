@@ -214,6 +214,8 @@ class PublicInvoiceView(BaseModel):
     # Booking reference
     booking_number: Optional[str] = None
     booking_status: Optional[str] = None
+    # Only a self-drive can be rescheduled from the link; other services ask the agency.
+    service_type: Optional[str] = None
     booking_start_date: Optional[str] = None
     booking_end_date: Optional[str] = None
     contract_token: Optional[str] = None

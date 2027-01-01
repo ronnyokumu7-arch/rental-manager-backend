@@ -220,3 +220,68 @@ async def run_trip_reminders():
                 await redis_client.delete(lock_name)
         except Exception:
             logger.warning("Could not release trip reminders lock", exc_info=True)
+
+
+async def run_unconfirmed_expiry():
+    """Unconfirmed bookings past their original end date cancel themselves as expired
+    (user decision 2027-01-01). No fee; anything the client paid shows as owed back and
+    the agency decides. One with a payment report still waiting is left for staff."""
+    from app.services.cache import invalidate_booking_cache, invalidate_invoice_cache
+
+    redis_client = await get_redis()
+    if redis_client is None:
+        logger.warning("⚠️ Redis unavailable — skipping unconfirmed booking expiry this time.")
+        return
+    lock_name, lock_token = "lock:unconfirmed_expiry", uuid.uuid4().hex
+    try:
+        acquired = await redis_client.set(lock_name, lock_token, nx=True, ex=1800)
+    except Exception as exc:
+        logger.error("Failed to acquire unconfirmed expiry lock: %s", exc)
+        return
+    if not acquired:
+        return
+
+    try:
+        async with AsyncSessionLocal() as db:
+            await set_system_rls_context(db)
+            expired, tenants = await expire_unconfirmed(db)
+            for tenant_id in tenants:
+                await invalidate_booking_cache(tenant_id)
+                await invalidate_invoice_cache(tenant_id)
+            if expired:
+                logger.info(f"Cancelled {expired} unconfirmed booking(s) past their end date.")
+    except Exception as exc:
+        logger.error(f"Unconfirmed booking expiry failed: {exc}", exc_info=True)
+    finally:
+        try:
+            if await redis_client.get(lock_name) == lock_token:
+                await redis_client.delete(lock_name)
+        except Exception:
+            logger.warning("Could not release unconfirmed expiry lock", exc_info=True)
+
+
+async def expire_unconfirmed(db, now: datetime | None = None) -> tuple[int, set[int]]:
+    """The work of run_unconfirmed_expiry, one booking at a time (one failure stops no other).
+    Returns how many were cancelled and their agencies."""
+    from app.services.booking_lifecycle import BookingLifecycleService
+
+    now = now or datetime.now(timezone.utc)
+    ends = func.coalesce(Booking.scheduled_return_at, Booking.end_date)
+    ids = (await db.execute(select(Booking.id).where(
+        Booking.status == BookingStatus.pending, Booking.is_archived == False,  # noqa: E712
+        ends <= now,
+    ).order_by(Booking.id))).scalars().all()
+    done, tenants = 0, set()
+    for booking_id in ids:
+        try:
+            async with db.begin_nested():
+                booking = (await db.execute(
+                    select(Booking).where(Booking.id == booking_id).with_for_update()
+                )).scalars().first()
+                if booking and await BookingLifecycleService.expire_unconfirmed(db, booking):
+                    done += 1
+                    tenants.add(booking.tenant_id)
+        except Exception as exc:
+            logger.error(f"❌ Couldn't expire unconfirmed booking {booking_id}: {exc}", exc_info=True)
+    await db.commit()
+    return done, tenants

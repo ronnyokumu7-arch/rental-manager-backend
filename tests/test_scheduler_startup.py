@@ -25,7 +25,7 @@ def _start():
 def test_switched_on_it_says_how_many_jobs_started(fresh, monkeypatch, capsys):
     monkeypatch.setenv("ENABLE_SCHEDULER", "true")
     assert _start() is True
-    assert "Scheduler started with 10 job(s)." in capsys.readouterr().out
+    assert "Scheduler started with 11 job(s)." in capsys.readouterr().out
 
 
 def test_switched_off_it_says_so_and_starts_nothing(fresh, monkeypatch, capsys):

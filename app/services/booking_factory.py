@@ -25,7 +25,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, Dict, Optional
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import timeutils
@@ -66,6 +66,7 @@ from app.services.activity_logs.booking import BookingActivityLogger
 from app.services.activity_logs.client import ClientActivityLogger
 from app.services.activity_logs.vehicle import VehicleActivityLogger
 from app.partners.time_off import assert_no_time_off
+from app.services.car_hold import holds_car
 
 SELFDRIVE = "selfdrive"
 AIRPORT_TRANSFER = "airport_transfer"
@@ -160,11 +161,14 @@ async def _assert_vehicle_free(
     Whoever gets here first holds the car until they save; the next one then sees
     that booking, so two people can't take the same days at the same moment."""
     await hold_car(db, vehicle_id)
-    blocking_statuses = LIVE_STATUSES + ([BookingStatus.completed] if include_completed else [])
+    # An unconfirmed booking holds the car only until its pickup time (services/car_hold.py).
+    holding = holds_car(timeutils.now_utc())
+    if include_completed:
+        holding = or_(holding, Booking.status == BookingStatus.completed)
     stmt = select(Booking.id).where(
         Booking.vehicle_id == vehicle_id,
         Booking.tenant_id == tenant_id,
-        Booking.status.in_(blocking_statuses),
+        holding,
         and_(
             func.coalesce(Booking.pickup_at, Booking.start_date) < ret,
             func.coalesce(Booking.scheduled_return_at, Booking.end_date) > pickup,

@@ -311,6 +311,7 @@ async def _build_public_view(
         vehicle_plate=vehicle.plate_number if vehicle else None,
         booking_number=booking.booking_number if booking else None,
         booking_status=booking.status.value if booking else None,
+        service_type=(booking.service_type or "selfdrive") if booking else None,
         booking_start_date=str(booking.start_date) if booking else None,
         booking_end_date=str(booking.end_date) if booking else None,
         contract_token=contract_token,
@@ -506,6 +507,14 @@ async def reschedule_booking_public(
         raise BadRequestError(
             title="Contact the Agency",
             message="This booking is already paid or signed, so the agency needs to change the dates for you. Contact them.",
+            action=_PUBLIC_HOME,
+        )
+    # Only a self-drive is priced by the day here. A chauffeur, airport or wedding booking
+    # has its own price, so the agency changes its dates (user decision 2027-01-01).
+    if (booking.service_type or "selfdrive") != "selfdrive":
+        raise BadRequestError(
+            title="Contact the Agency",
+            message="The agency needs to change the dates of this booking for you. Contact them.",
             action=_PUBLIC_HOME,
         )
     # The car must be free for the new dates.

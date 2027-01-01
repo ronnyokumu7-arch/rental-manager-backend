@@ -14,6 +14,7 @@ from app.db.database import get_db
 from app.dependencies.auth import get_current_user
 from app.models.users import User
 from app.services import cancellation
+from app.services.booking_lifecycle import waiting_payment_reports
 from ._helpers import get_authorized_booking_async
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -49,6 +50,9 @@ class CancelPreviewOut(BaseModel):
     booking_received: float = 0
     deposit_received: float = 0
     settled_back: float = 0
+    # Payment reports nobody has checked: cancel waits until they're confirmed or rejected.
+    waiting_reports: int = 0
+    waiting_amount: float = 0
 
 
 @router.get("/{booking_id}/cancel-preview", response_model=CancelPreviewOut)
@@ -61,6 +65,7 @@ async def cancel_preview(
 ):
     booking = await get_authorized_booking_async(booking_id, current_user, db)
     p = await cancellation.preview(db, booking)
+    waiting = await waiting_payment_reports(db, booking)
     return CancelPreviewOut(
         currency_code=p.currency,
         charged=float(p.charged),
@@ -80,4 +85,6 @@ async def cancel_preview(
         booking_received=float(p.booking_received),
         deposit_received=float(p.deposit_received),
         settled_back=float(p.settled_back),
+        waiting_reports=len(waiting),
+        waiting_amount=float(sum(w.amount for w in waiting)),
     )

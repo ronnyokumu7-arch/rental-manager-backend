@@ -48,6 +48,64 @@ from app.services.activity_logs.service import ActivityLogService
 from app.services.activity_logs.booking import BookingActivityLogger
 from app.services.activity_logs.vehicle import VehicleActivityLogger
 
+
+async def waiting_payment_reports(db: AsyncSession, booking: Booking) -> list:
+    """Payments the client reported on this booking that nobody has checked yet."""
+    from app.models.payments import Payment, PaymentStatus
+
+    return list((await db.execute(
+        select(Payment).join(Invoice, Invoice.id == Payment.invoice_id).where(
+            Invoice.booking_id == booking.id, Invoice.tenant_id == booking.tenant_id,
+            Payment.status == PaymentStatus.pending,
+        ).order_by(Payment.id)
+    )).scalars().all())
+
+
+async def _assert_no_waiting_reports(db: AsyncSession, booking: Booking, *, by_client: bool) -> None:
+    """A cancel waits until the client's payment reports are checked (user decision 2027-01-01):
+    confirmed money then goes into the refund decision; rejected money never counted."""
+    from app.services.deposits import money_text
+
+    reports = await waiting_payment_reports(db, booking)
+    if not reports:
+        return
+    if by_client:
+        raise BadRequestError(
+            title="Payment Still Being Checked",
+            message="The agency is still checking a payment you reported for this booking. "
+                    "Contact them to cancel it.",
+        )
+    cur = booking.currency_code or "KES"
+    what = ", ".join(money_text(cur, p.amount) + (f" ({p.reference})" if p.reference else "") for p in reports)
+    one = len(reports) == 1
+    words = ("a payment", "hasn't", "it") if one else ("payments", "haven't", "them")
+    raise ConflictError(
+        title="Check the Payment First",
+        message=f"The client reported {words[0]} of {what} that {words[1]} been checked. "
+                f"Confirm or reject {words[2]} on the Money card first, then cancel.",
+    )
+
+
+async def _assert_car_still_free(db: AsyncSession, booking: Booking) -> None:
+    """Confirming holds the car again: after its pickup passed unconfirmed, someone may have
+    booked the car for these dates (services/car_hold.py)."""
+    from app.services.booking_factory import _assert_vehicle_free
+
+    vehicle = await db.get(Vehicle, booking.vehicle_id)
+    try:
+        await _assert_vehicle_free(
+            db, tenant_id=booking.tenant_id, vehicle_id=booking.vehicle_id,
+            pickup=booking.pickup_at or booking.start_date, ret=booking.scheduled_return_at or booking.end_date,
+            plate=vehicle.plate_number if vehicle else "The car", exclude_booking_id=booking.id,
+        )
+    except ConflictError:
+        plate = vehicle.plate_number if vehicle else "The car"
+        raise ConflictError(
+            title="Car Taken Meanwhile",
+            message=f"While this booking waited unconfirmed, {plate} was booked for these dates. "
+                    "Edit the booking to choose another car or new dates, then confirm it.",
+        )
+
 # Ending a trip more than this long before its expected return needs a reason
 # (End Trip Early). Within it, Complete Trip works without one.
 EARLY_END_REASON_WINDOW = timedelta(hours=4)
@@ -176,6 +234,7 @@ class BookingLifecycleService:
                 title="Confirmation Not Allowed",
                 message="Only pending bookings can be confirmed. Check the booking status and try again.",
             )
+        await _assert_car_still_free(db, booking)
 
         booking.status = BookingStatus.confirmed
 
@@ -483,6 +542,7 @@ class BookingLifecycleService:
         note: Optional[str],
         refund: Optional[Decimal] = None,
         decide_refund: bool = True,
+        who: Optional[str] = None,
     ) -> None:
         """`refund`: how much of any overpayment goes back (0 = none). Staff must
         choose when the client overpaid. A client cancelling online can't decide
@@ -528,7 +588,7 @@ class BookingLifecycleService:
         def fmt(v: Decimal) -> str:
             return f"{cur} {v:,.2f}".replace(".00", "")
 
-        who = {
+        who = who or {
             CancellationReason.client_cancelled: "Cancelled by the client",
             CancellationReason.agency_cancelled: "Cancelled by the agency",
             CancellationReason.no_show: "Client didn't show up",
@@ -608,6 +668,7 @@ class BookingLifecycleService:
                 message="This trip has started, so it can't be cancelled. Use Complete trip, or End early and choose a reason.",
             )
 
+        await _assert_no_waiting_reports(db, booking, by_client=False)
         await cls._settle_cancellation(db, booking, reason, fee, current_user.id, note, refund=refund)
 
         old_status = booking.status
@@ -729,6 +790,14 @@ class BookingLifecycleService:
                 title="Confirmation Unavailable",
                 message="This booking can no longer be confirmed. Contact the agency for help.",
             )
+        try:
+            await _assert_car_still_free(db, booking)
+        except ConflictError:
+            raise BadRequestError(
+                title="Contact the Agency",
+                message="The car for this booking is no longer free for these dates. Contact the agency "
+                        "to choose another car or new dates.",
+            )
         booking.status = BookingStatus.confirmed
 
         # ✅ NEW: Log the booking confirmed (system/event driven)
@@ -766,6 +835,7 @@ class BookingLifecycleService:
                 message="Active trips can't be cancelled online. Contact the agency to end your trip.",
             )
 
+        await _assert_no_waiting_reports(db, booking, by_client=True)
         # The agency's cancellation rule decides the fee (same as staff get suggested).
         await cls._settle_cancellation(db, booking, reason, None, None, None, decide_refund=False)
 
@@ -809,3 +879,23 @@ class BookingLifecycleService:
 
         await db.flush()
         return booking
+
+    @classmethod
+    async def expire_unconfirmed(cls, db: AsyncSession, booking: Booking) -> bool:
+        """An unconfirmed booking whose original end date has passed cancels itself as
+        expired (user decision 2027-01-01): no fee, anything paid shows as owed back and
+        the agency decides. Left alone while a payment report waits. FLUSH only."""
+        if booking.status != BookingStatus.pending or booking.is_archived:
+            return False
+        if await waiting_payment_reports(db, booking):
+            return False
+        await cls._settle_cancellation(
+            db, booking, CancellationReason.expired_unpaid, Decimal(0), None, None, decide_refund=False,
+            who="Cancelled by itself: never confirmed before its end date",
+        )
+        booking.status = BookingStatus.cancelled
+        booking.cancellation_reason = CancellationReason.expired_unpaid.value
+        booking.cancelled_at = datetime.now(timezone.utc)
+        booking.cancelled_by = None
+        await db.flush()
+        return True

@@ -31,6 +31,7 @@ from app.core.timeutils import LATE_CAR_HOLD
 from app.models.bookings import Booking, BookingStatus
 from app.models.vehicle_photo import MAX_VEHICLE_PHOTOS, VehiclePhoto
 from app.models.vehicles import Vehicle, VehicleStatus
+from app.services.car_hold import holds_car
 from app.partners.time_off import booking_days, day_window
 
 LIVE_STATUSES = (BookingStatus.pending, BookingStatus.confirmed, BookingStatus.active)
@@ -170,7 +171,7 @@ async def _busy_windows(
         select(Booking.vehicle_id, b_start, b_end, Booking.status).where(
             Booking.tenant_id == tenant_id,
             Booking.vehicle_id.in_(car_ids),
-            Booking.status.in_(LIVE_STATUSES),
+            holds_car(_now()),
             Booking.is_archived == False,  # noqa: E712
             b_start < end,
             or_(b_end > start, Booking.status == BookingStatus.active),
