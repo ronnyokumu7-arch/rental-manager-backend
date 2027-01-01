@@ -267,6 +267,23 @@ async def _photo_counts(db: AsyncSession, tenant_id: int, ids: list[int]) -> dic
     return {vid: min(int(n), MAX_VEHICLE_PHOTOS) for vid, n in rows.all()}
 
 
+async def catalogue_cover_urls(db: AsyncSession, tenant: Tenant, limit: int = 3) -> list[str]:
+    """Cover photos of the first `limit` catalogue cars that have one, in catalogue order."""
+    cars = await catalogue_cars(db, tenant.id)
+    ids = [c.id for c in cars]
+    if not ids:
+        return []
+    rows = await db.execute(
+        select(VehiclePhoto.vehicle_id, VehiclePhoto.url)
+        .where(VehiclePhoto.tenant_id == tenant.id, VehiclePhoto.vehicle_id.in_(ids))
+        .order_by(VehiclePhoto.vehicle_id, VehiclePhoto.position, VehiclePhoto.id)
+    )
+    covers: dict[int, str] = {}
+    for vehicle_id, url in rows.all():
+        covers.setdefault(vehicle_id, url)
+    return [covers[i] for i in ids if i in covers][:limit]
+
+
 def catalogue_card(vehicle: Vehicle, link: CarShareLink, photos: int) -> dict:
     """One car in the catalogue. Its `code` opens the car's own page (/car/{code})."""
     daily = _money(vehicle.daily_rate)

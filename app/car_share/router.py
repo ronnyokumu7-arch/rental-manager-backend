@@ -10,12 +10,12 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, Response
 from pydantic import BaseModel, EmailStr, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.car_share import service
+from app.car_share import preview, service
 from app.core.errors import NotFoundError, RateLimitedError
 from app.core.limiter import client_ip, limiter
 from app.core.phone import normalize_phone
@@ -55,18 +55,40 @@ async def shared_car_photo(request: Request, code: str, number: int, db: AsyncSe
     missing = NotFoundError(title="Photo Not Found", message="This photo isn't available.")
     if number < 1 or number > len(urls):
         raise missing
-    marker = "/files/"
-    url = urls[number - 1]
-    if marker not in url:
+    relative = preview.stored_relative(urls[number - 1], tenant.id)
+    if relative is None:
         raise missing
-    relative = url.split(marker, 1)[1].split("?", 1)[0]
     parts = relative.split("/")
-    if len(parts) != 3 or parts[0] != f"tenant_{tenant.id}" or ".." in relative:
-        raise missing
     signed = get_backend().signed_url(relative, ttl_seconds=SIGNED_URL_TTL_SECONDS)
     if signed:
         return RedirectResponse(signed, status_code=302)
     return stored_file_response(tenant.id, parts[1], parts[2])
+
+
+def _preview_response(jpeg: bytes | None) -> Response:
+    if jpeg is None:
+        raise NotFoundError(title="Photo Not Found", message="This link has no photo yet.")
+    # Chat apps keep their own copy; an hour here is plenty for a burst of them.
+    return Response(jpeg, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=3600"})
+
+
+# GET and HEAD: some link-preview robots ask HEAD first and skip the picture on a 405.
+@router.api_route("/cars/{code}/preview.jpg", methods=["GET", "HEAD"])
+@limiter.limit("120/minute")
+async def shared_car_preview(request: Request, code: str, db: AsyncSession = Depends(get_db)):
+    """The link-preview picture: the cover photo at 1200×630, a small JPEG WhatsApp accepts."""
+    link, vehicle, tenant = await service.open_link(db, code)
+    urls = await service.photo_urls(db, tenant.id, vehicle.id)
+    return _preview_response(await preview.preview_jpeg(tenant.id, urls[:1]))
+
+
+@router.api_route("/catalogue/{code}/preview.jpg", methods=["GET", "HEAD"])
+@limiter.limit("120/minute")
+async def shared_catalogue_preview(request: Request, code: str, db: AsyncSession = Depends(get_db)):
+    """The catalogue's link-preview picture: up to three covers side by side, 1200×630."""
+    _link, tenant = await service.open_catalogue(db, code)
+    urls = await service.catalogue_cover_urls(db, tenant)
+    return _preview_response(await preview.preview_jpeg(tenant.id, urls))
 
 
 class SharedCarEnquiryIn(BaseModel):
