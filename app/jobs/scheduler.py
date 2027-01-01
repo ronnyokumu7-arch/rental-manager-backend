@@ -71,7 +71,8 @@ def start_scheduler():
     enable_scheduler = os.getenv("ENABLE_SCHEDULER", "false").lower() == "true"
 
     if not enable_scheduler:
-        logger.info("Scheduler disabled on this instance. Skipping startup.")
+        # print, not logger.info: info messages don't reach Render's logs.
+        print("⏸️ Scheduler is off (ENABLE_SCHEDULER is not true). No automatic jobs will run.", flush=True)
         return
 
     logger.info("Starting background scheduler with AsyncIO executor...")
@@ -199,7 +200,7 @@ def start_scheduler():
 
     try:
         scheduler.start()
-        logger.info(f"✅ Scheduler started with {len(jobs_to_register)} job(s).")
+        print(f"✅ Scheduler started with {len(scheduler.get_jobs())} job(s).", flush=True)
     except Exception as e:
         logger.error(f"❌ Failed to start scheduler: {e}", exc_info=True)
 
