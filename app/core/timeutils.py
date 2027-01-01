@@ -18,6 +18,8 @@ PLATFORM_TZ = ZoneInfo("Africa/Nairobi")
 UTC = timezone.utc
 
 # Tolerance for client/server clock skew. "Now" (and up to 2 min before) is valid.
+# A late car counts as out for at least this long from now.
+LATE_CAR_HOLD = timedelta(hours=1)
 PAST_GRACE = timedelta(minutes=2)
 
 

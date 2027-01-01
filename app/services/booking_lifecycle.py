@@ -41,13 +41,12 @@ from app.models.users import User, UserRole
 from app.models.vehicles import Vehicle, VehicleStatus
 from app.services.cache import invalidate_booking_cache, invalidate_vehicle_cache
 from app.partners.end_reasons import END_REASON_LABELS
-from app.partners.trips import sync_trip
+from app.partners.trips import sync_trip, undo_trip
 
 # ✅ NEW: Activity Loggers
 from app.services.activity_logs.service import ActivityLogService
 from app.services.activity_logs.booking import BookingActivityLogger
 from app.services.activity_logs.vehicle import VehicleActivityLogger
-from app.services.notification_triggers import NotificationTriggers
 
 # Ending a trip more than this long before its expected return needs a reason
 # (End Trip Early). Within it, Complete Trip works without one.
@@ -91,7 +90,11 @@ class BookingLifecycleService:
     async def _load_vehicle_locked(
         db: AsyncSession, vehicle_id: int, tenant_id: int,
     ) -> Vehicle:
-        stmt = select(Vehicle).where(Vehicle.id == vehicle_id).with_for_update()
+        # populate_existing: read the car again once we hold it, never the copy loaded before waiting.
+        stmt = (
+            select(Vehicle).where(Vehicle.id == vehicle_id)
+            .with_for_update().execution_options(populate_existing=True)
+        )
         vehicle = (await db.execute(stmt)).scalars().first()
         if not vehicle or vehicle.tenant_id != tenant_id:
             raise NotFoundError(
@@ -118,34 +121,6 @@ class BookingLifecycleService:
     async def _invalidate(db: AsyncSession, tenant_id: int) -> None:
         await invalidate_booking_cache(tenant_id)
         await invalidate_vehicle_cache(tenant_id)
-
-    @staticmethod
-    async def _notify_auto_completed(db: AsyncSession, booking: Booking) -> None:
-        """Notify active agency users after a system-triggered completion."""
-        recipients = (
-            await db.execute(
-                select(User.id).where(
-                    User.tenant_id == booking.tenant_id,
-                    User.is_active == True,
-                    User.is_suspended == False,
-                    User.role.in_([UserRole.tenant_admin, UserRole.tenant_staff]),
-                )
-            )
-        ).scalars().all()
-
-        for user_id in recipients:
-            try:
-                await NotificationTriggers.on_booking_completed(
-                    db=db,
-                    tenant_id=booking.tenant_id,
-                    target_user_id=user_id,
-                    booking_number=booking.booking_number,
-                    client_name=_client_name(booking) or "Client",
-                    booking_id=booking.id,
-                    automated=True,
-                )
-            except Exception as exc:
-                print(f"⚠️ Warning: Failed to notify auto-completed booking {booking.id}: {exc}")
 
     # ─── TRIP-START GATE (signed contract + signed handover + money in) ────
     @classmethod
@@ -272,6 +247,11 @@ class BookingLifecycleService:
             )
 
         vehicle = await cls._load_vehicle_locked(db, booking.vehicle_id, current_user.tenant_id)
+        if vehicle.status == VehicleStatus.rented:
+            raise ConflictError(
+                title="Car Not Back Yet",
+                message="This car is still out on another trip. Return it first, or choose another car.",
+            )
         if vehicle.status != VehicleStatus.available:
             raise ConflictError(
                 title="Vehicle Unavailable",
@@ -329,7 +309,72 @@ class BookingLifecycleService:
 
         return await cls._reload(db, booking.id)
 
+    # ─── UNDO START ────────────────────────────────────────────────────────
+    @classmethod
+    async def undo_start(cls, db: AsyncSession, booking_id: int, current_user: User) -> Booking:
+        """The trip was started by mistake (the client never took the car): back to
+        confirmed, so it can be started again, changed or cancelled."""
+        booking = await cls._load_booking_locked(db, booking_id, current_user.tenant_id)
+        if booking.status == BookingStatus.confirmed:
+            return await cls._reload(db, booking.id)          # idempotent
+        if booking.status != BookingStatus.active:
+            raise BadRequestError(
+                title="Trip Not Running",
+                message="Only a trip that is running can have its start undone.",
+            )
+        vehicle = await cls._load_vehicle_locked(db, booking.vehicle_id, current_user.tenant_id)
+
+        # Partner car: the trip never happened, so it earns nothing (refused once a day was paid).
+        await undo_trip(db, booking)
+        commission = (await db.execute(
+            select(CommissionEvent).where(CommissionEvent.booking_id == booking.id)
+        )).scalars().first()
+        if commission and commission.status == CommissionStatus.unpaid:
+            commission.status = CommissionStatus.waived
+
+        booking.status = BookingStatus.confirmed
+        booking.pickup_mileage = None
+        if vehicle.status == VehicleStatus.rented:
+            vehicle.status = VehicleStatus.available
+
+        await ActivityLogService.log(
+            db=db,
+            tenant_id=current_user.tenant_id,
+            user_id=current_user.id,
+            action="trip_start_undone",
+            label="Trip Start Undone",
+            target_type="booking",
+            target_id=booking.id,
+            summary={
+                "booking_number": booking.booking_number,
+                "client_name": _client_name(booking),
+                "plate_number": vehicle.plate_number,
+            },
+        )
+        await db.commit()
+        await cls._invalidate(db, current_user.tenant_id)
+        return await cls._reload(db, booking.id)
+
     # ─── COMPLETE (return) ─────────────────────────────────────────────────
+    @staticmethod
+    def return_time(booking: Booking, returned_at: Optional[datetime]) -> datetime:
+        """When the car came back: now, or for a late trip a time staff typed,
+        from the agreed return until now."""
+        now = datetime.now(timezone.utc)
+        if returned_at is None:
+            return now
+        came_back = timeutils.normalize(returned_at)
+        agreed = timeutils.normalize(booking.scheduled_return_at or booking.end_date)
+        if came_back > now + timeutils.PAST_GRACE:
+            problem = "That time hasn't come yet. Choose now or earlier."
+        elif came_back.replace(second=0, microsecond=0) < agreed.replace(second=0, microsecond=0):
+            problem = "For a late car, choose a time from the agreed return until now."
+        else:
+            return min(max(came_back, agreed), now)
+        raise ValidationFailedError(
+            title="Check the Return Time", message=problem, field_errors={"returned_at": problem},
+        )
+
     @classmethod
     async def complete(
         cls,
@@ -338,9 +383,11 @@ class BookingLifecycleService:
         current_user: User,
         early_end_reason: Optional[EarlyEndReason] = None,
         note: Optional[str] = None,
+        returned_at: Optional[datetime] = None,
     ) -> Booking:
         """Return the car. With ``early_end_reason`` the agency is ending the
-        trip early (reason required by the End Trip Early action)."""
+        trip early (reason required by the End Trip Early action). ``returned_at``
+        says when a late car really came back; left out, it came back now."""
         booking = await cls._load_booking_locked(db, booking_id, current_user.tenant_id)
 
         if booking.status == BookingStatus.completed:
@@ -364,10 +411,11 @@ class BookingLifecycleService:
                 message="This trip isn't due back for more than 4 hours. Use End early and choose why it's ending early.",
             )
 
+        came_back = cls.return_time(booking, returned_at)
         vehicle = await cls._load_vehicle_locked(db, booking.vehicle_id, current_user.tenant_id)
 
         booking.status = BookingStatus.completed
-        booking.actual_return_at = datetime.now(timezone.utc)
+        booking.actual_return_at = came_back
         if early_end_reason is not None:
             booking.early_end_reason = early_end_reason.value
 
@@ -651,6 +699,15 @@ class BookingLifecycleService:
         ).scalars().first()
         amount = Decimal(settings.commission_amount) if settings else Decimal("150.00")
 
+        # Started again after its start was undone: the same row counts again.
+        again = (await db.execute(
+            select(CommissionEvent).where(CommissionEvent.booking_id == booking.id)
+        )).scalars().first()
+        if again is not None:
+            if again.status == CommissionStatus.waived:
+                again.status, again.amount, again.trip_started_at = CommissionStatus.unpaid, amount, now
+            return
+
         db.add(CommissionEvent(
             tenant_id=tenant_id,
             booking_id=booking.id,
@@ -749,145 +806,6 @@ class BookingLifecycleService:
             )
         except Exception as e:
             print(f"️ Warning: Failed to log client booking cancel: {e}")
-
-        await db.flush()
-        return booking
-
-    @classmethod
-    async def start_trip_auto(cls, db: AsyncSession, booking: Booking) -> Booking:
-        """
-        Start a confirmed booking after signature and payment gates pass.
-        FLUSH only — caller commits; no authenticated user means system-triggered.
-        Raises if preconditions fail — caller falls back to manual Start Trip.
-        """
-        if booking.status == BookingStatus.active:
-            return booking
-        if booking.status != BookingStatus.confirmed:
-            raise BadRequestError(
-                title="Trip Can't Start",
-                message="Confirm this booking before the trip can start.",
-            )
-
-        # ✅ TRIP-START GATE: silently skip until signed + paid (scheduler retries)
-        if await cls._start_preconditions(db, booking):
-            raise ConflictError(
-                title="Trip Not Ready",
-                message="The trip hasn't started because the contract isn't signed, handover isn't complete, or no payment is recorded yet.",
-            )
-
-        client = (await db.execute(
-            select(Client).where(Client.id == booking.client_id)
-        )).scalars().first()
-        if not client or client.status != ClientStatus.active:
-            raise BadRequestError(
-                title="Client Not Active",
-                message="Activate the client before starting this trip.",
-            )
-
-        vehicle = await cls._load_vehicle_locked(db, booking.vehicle_id, booking.tenant_id)
-        if vehicle.status != VehicleStatus.available:
-            raise ConflictError(
-                title="Vehicle Unavailable",
-                message="This vehicle is not available. Check its current booking or choose another vehicle.",
-            )
-
-        old_status = booking.status
-        # Started by the system: the car's last reading is the pickup reading.
-        booking.pickup_mileage = int(vehicle.current_mileage or 0)
-        booking.status = BookingStatus.active
-        vehicle.status = VehicleStatus.rented
-
-        # ✅ Partner car: its trip starts now (same transaction)
-        await sync_trip(db, booking, starting=True)
-
-        # ✅ Commission (trial-exempt); system-triggered → created_by=None
-        await cls._create_commission_event(db, booking, booking.tenant_id, None)
-
-        # ✅ Log the vehicle rental (system-triggered, safe client read)
-        try:
-            await VehicleActivityLogger.on_rented(
-                db=db,
-                tenant_id=booking.tenant_id,
-                user_id=None,
-                vehicle=vehicle,
-                booking_number=booking.booking_number,
-                client_name=_client_name(booking),
-            )
-        except Exception as e:
-            print(f"⚠️ Warning: Failed to log auto vehicle rented: {e}")
-
-        # ✅ Log the booking status change
-        try:
-            await BookingActivityLogger.on_status_changed(
-                db=db,
-                tenant_id=booking.tenant_id,
-                user_id=None,
-                booking=booking,
-                old_status=old_status,
-                new_status="active",
-            )
-        except Exception as e:
-            print(f"⚠️ Warning: Failed to log auto booking start: {e}")
-
-        await db.flush()
-        return booking
-
-    @classmethod
-    async def end_trip_auto(cls, db: AsyncSession, booking: Booking) -> Booking:
-        """
-        ✅ AUTO-END: system-triggered completion after the 2-hour grace window.
-        FLUSH only — caller (scheduler job) commits atomically.
-        Frees the vehicle and flags mileage for operator logging.
-        """
-        if booking.status == BookingStatus.completed:
-            return booking  # idempotent
-        if booking.status != BookingStatus.active:
-            raise BadRequestError(
-                title="Trip Not Active",
-                message="Only active trips can be completed automatically.",
-            )
-
-        vehicle = await cls._load_vehicle_locked(db, booking.vehicle_id, booking.tenant_id)
-
-        booking.status = BookingStatus.completed
-        # Nobody said when the car really came back, so the agreed return time counts.
-        # Stamping "now" (2 hours late) gave the car's partner an extra paid day.
-        now = datetime.now(timezone.utc)
-        agreed = booking.scheduled_return_at or booking.end_date
-        booking.actual_return_at = min(timeutils.normalize(agreed), now) if agreed else now
-
-        # ✅ Vehicle returns to the rentable pool; mileage flagged for operator logging
-        vehicle.status = VehicleStatus.available
-        vehicle.mileage_due = True
-
-        # ✅ Partner car: its trip ends now
-        await sync_trip(db, booking)
-
-        try:
-            await VehicleActivityLogger.on_returned(
-                db=db,
-                tenant_id=booking.tenant_id,
-                user_id=None,
-                vehicle=vehicle,
-                booking_number=booking.booking_number,
-                client_name=_client_name(booking),
-            )
-        except Exception as e:
-            print(f"⚠️ Warning: Failed to log auto vehicle return: {e}")
-
-        try:
-            await BookingActivityLogger.on_status_changed(
-                db=db,
-                tenant_id=booking.tenant_id,
-                user_id=None,
-                booking=booking,
-                old_status="active",
-                new_status="completed",
-            )
-        except Exception as e:
-            print(f"⚠️ Warning: Failed to log auto booking completion: {e}")
-
-        await cls._notify_auto_completed(db, booking)
 
         await db.flush()
         return booking

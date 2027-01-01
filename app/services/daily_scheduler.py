@@ -37,10 +37,10 @@ class DailySchedulerService:
     """
 
     @staticmethod
-    async def run_frequent_autostart():
+    async def run_frequent_upkeep():
         """
         ✅ Runs every few minutes (in-app loop / frequent cron) — NOT daily.
-        Starts signed trips whose pickup has arrived, fixes drift, marks overdue.
+        Fixes car status drift and marks overdue invoices. Never starts a trip.
         Lightweight + idempotent; safe to run frequently.
         """
         await run_reconciliation_job()
@@ -252,6 +252,6 @@ class DailySchedulerService:
                 )
 
         # =====================================================================
-        # 6. ✅ LIFECYCLE SAFETY NET: drift fix + signed auto-start retry
+        # 6. ✅ LIFECYCLE SAFETY NET: drift fix
         # =====================================================================
         await run_reconciliation_job()

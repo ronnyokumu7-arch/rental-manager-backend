@@ -91,7 +91,14 @@ async def test_the_free_tenant_is_never_charged_commission():
     from app.services.booking_lifecycle import BookingLifecycleService
 
     booking = SimpleNamespace(id=5)
-    db = Db()
+
+    class NothingChargedYet(Db):
+        async def execute(self, stmt, *a, **k):
+            if "FROM commission_events" in str(stmt):
+                return SimpleNamespace(scalars=lambda: SimpleNamespace(first=lambda: None))
+            return await super().execute(stmt, *a, **k)
+
+    db = NothingChargedYet()
     db.tenant.commission_amount = 150
     await BookingLifecycleService._create_commission_event(db, booking, FREE, None)
     assert db.added == []

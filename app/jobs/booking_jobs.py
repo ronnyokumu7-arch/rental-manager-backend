@@ -10,13 +10,17 @@ from app.core.redis_client import get_redis
 from app.db.database import AsyncSessionLocal, set_system_rls_context
 from app.models.bookings import Booking, BookingStatus
 from app.models.invoices import Invoice, InvoiceStatus
-from app.services.booking_lifecycle import BookingLifecycleService
+from app.models.activity_log import ActivityLog
+from app.models.users import User, UserRole
+from app.services.activity_log import ActivityLogService
 from app.services.booking_money import refunds_owed
+from app.services.notification_triggers import NotificationTriggers
 
 logger = logging.getLogger(__name__)
 
 ARCHIVE_AFTER_DAYS = 30
-AUTO_END_GRACE_HOURS = 2  # ✅ Operator buffer to extend / follow up before auto-end
+REMIND_AFTER = timedelta(minutes=30)  # past the return or pickup time
+PICKUP_REMINDER_WINDOW = timedelta(days=1)  # older pickups show in Needs Attention only
 
 
 async def run_booking_auto_archive():
@@ -119,135 +123,100 @@ async def run_booking_auto_archive():
             logger.warning("Could not release booking archive lock", exc_info=True)
 
 
-async def run_auto_end_trips():
-    """
-    ✅ AUTO-END TRIPS: completes active trips whose effective return instant is
-    at least AUTO_END_GRACE_HOURS in the past.
+async def _remind_once(db, booking: Booking, *, action: str, label: str, about: datetime, notify) -> bool:
+    """Tell the agency's staff, once per booking and time (new dates can remind again).
+    The history entry is what remembers it, so clearing notifications doesn't repeat it."""
+    about_key = about.isoformat()
+    done = (await db.execute(select(ActivityLog.id).where(
+        ActivityLog.tenant_id == booking.tenant_id,
+        ActivityLog.target_type == "booking",
+        ActivityLog.target_id == booking.id,
+        ActivityLog.action == action,
+        ActivityLog.details["about"].as_string() == about_key,
+    ).limit(1))).first()
+    if done:
+        return False
+    client, vehicle = booking.client, booking.vehicle
+    await ActivityLogService.log(
+        db=db, tenant_id=booking.tenant_id, user_id=None, action=action, label=label,
+        target_type="booking", target_id=booking.id,
+        summary={
+            "booking_number": booking.booking_number,
+            "client_name": client.full_name if client else None,
+            "client_phone": client.phone if client else None,
+            "vehicle": f"{vehicle.make} {vehicle.model}" if vehicle else None,
+            "plate_number": vehicle.plate_number if vehicle else None,
+        },
+        details={"about": about_key}, priority=4,
+    )
+    staff = (await db.execute(select(User.id).where(
+        User.tenant_id == booking.tenant_id, User.is_active == True, User.is_suspended == False,  # noqa: E712
+        User.role.in_([UserRole.tenant_admin, UserRole.tenant_staff]),
+    ))).scalars().all()
+    if staff:
+        await notify(
+            db=db, tenant_id=booking.tenant_id, user_ids=list(staff), booking_id=booking.id,
+            booking_number=booking.booking_number or f"#{booking.id}",
+            client_name=client.full_name if client else "The client",
+            car=vehicle.plate_number if vehicle else "the car",
+        )
+    return True
 
-    Business-rule faithful:
-      - Effective return = COALESCE(scheduled_return_at, end_date) — the exact
-        wall-clock instant the rental cycle ends (pickup time + N×24h).
-        No 23:59 / 00:00 assumptions anywhere.
-      - Extensions & reschedules shift these instants via the factory, so they
-        are respected automatically (extended trips drop out of the eligible set).
-      - Row-locked reload + under-lock re-check kills races vs manual complete/extend.
-      - Redis distributed lock prevents duplicate runs across pods. Fail-soft.
-    """
+
+async def run_trip_reminders():
+    """Tells staff about a car that isn't back and a pickup that hasn't started.
+
+    Nothing is started or ended here: only staff know whether the client has the
+    car. A late trip keeps running until someone returns the car or extends it."""
     redis_client = await get_redis()
     if redis_client is None:
-        logger.warning(
-            "⚠️ Redis unavailable — skipping auto-end trips to prevent duplicate runs. "
-            "Job will retry on next scheduled execution."
-        )
+        logger.warning("⚠️ Redis unavailable — skipping trip reminders this time.")
         return
-
-    lock_name = "lock:auto_end_trips"
-    lock_token = uuid.uuid4().hex
-    lock_timeout = 600  # matches the scheduler interval
-
+    lock_name, lock_token = "lock:trip_reminders", uuid.uuid4().hex
     try:
-        acquired = await redis_client.set(lock_name, lock_token, nx=True, ex=lock_timeout)
+        acquired = await redis_client.set(lock_name, lock_token, nx=True, ex=600)
     except Exception as exc:
-        logger.error("Failed to acquire auto-end trips lock: %s", exc)
+        logger.error("Failed to acquire trip reminders lock: %s", exc)
         return
-
     if not acquired:
-        logger.info("Auto-end trips job is already running on another instance. Skipping.")
         return
-
-    logger.info("Starting auto-end trips job (2h grace window)...")
 
     try:
         async with AsyncSessionLocal() as db:
-            try:
-                await set_system_rls_context(db)
-                now = datetime.now(timezone.utc)
-                cutoff = now - timedelta(hours=AUTO_END_GRACE_HOURS)
+            await set_system_rls_context(db)
+            now = datetime.now(timezone.utc)
+            due_back = func.coalesce(Booking.scheduled_return_at, Booking.end_date)
+            pickup = func.coalesce(Booking.pickup_at, Booking.start_date)
+            people = (selectinload(Booking.client), selectinload(Booking.vehicle))
+            late = (await db.execute(select(Booking).options(*people).where(
+                Booking.status == BookingStatus.active, Booking.is_archived == False,  # noqa: E712
+                due_back <= now - REMIND_AFTER,
+            ))).scalars().all()
+            waiting = (await db.execute(select(Booking).options(*people).where(
+                Booking.status == BookingStatus.confirmed, Booking.is_archived == False,  # noqa: E712
+                pickup <= now - REMIND_AFTER, pickup > now - PICKUP_REMINDER_WINDOW,
+            ))).scalars().all()
 
-                # ✅ Same effective-schedule semantics as the rest of the codebase
-                stmt = (
-                    select(Booking)
-                    .where(Booking.status == BookingStatus.active)
-                    .where(
-                        func.coalesce(Booking.scheduled_return_at, Booking.end_date) <= cutoff
-                    )
-                )
-                result = await db.execute(stmt)
-                candidates = result.scalars().all()
-
-                if not candidates:
-                    logger.info("No active trips past the 2-hour grace window.")
-                    return
-
-                ended_count = 0
-                tenant_ids = set()
-
-                for booking in candidates:
-                    # Read the id up front: a rolled-back savepoint expires the
-                    # booking, and reading it again here would fail the batch.
-                    booking_id = booking.id
-                    try:
-                        # Row-lock reload to avoid racing a manual complete/extend
-                        locked_stmt = (
-                            select(Booking)
-                            .options(
-                                selectinload(Booking.client),
-                                selectinload(Booking.vehicle),
-                                selectinload(Booking.driver),
-                            )
-                            .where(Booking.id == booking_id)
-                            .with_for_update()
-                        )
-                        locked = (await db.execute(locked_stmt)).scalars().unique().first()
-                        if not locked or locked.status != BookingStatus.active:
-                            continue
-
-                        # Re-check under lock: an extension may have shifted the
-                        # return instant since the candidate query ran.
-                        effective_return = locked.scheduled_return_at or locked.end_date
-                        if effective_return is None or effective_return > cutoff:
-                            continue
-
-                        # SAVEPOINT: a failure leaves this booking exactly as it was.
-                        async with db.begin_nested():
-                            await BookingLifecycleService.end_trip_auto(db, locked)
-                        ended_count += 1
-                        tenant_ids.add(locked.tenant_id)
-                    except Exception as e:
-                        # Per-booking failure must NOT kill the batch
-                        logger.error(f"❌ Failed to auto-end booking {booking_id}: {e}", exc_info=True)
-
-                if ended_count > 0:
-                    await db.commit()
-                    try:
-                        from app.services.cache import (
-                            invalidate_booking_cache,
-                            invalidate_vehicle_cache,
-                        )
-                        for tid in tenant_ids:
-                            await invalidate_booking_cache(tid)
-                            await invalidate_vehicle_cache(tid)
-                    except Exception as e:
-                        logger.warning(f"Cache invalidation failed (non-fatal): {e}")
-                    logger.info(f"✅ Auto-ended {ended_count} trip(s) past the 2-hour grace window.")
-                else:
-                    await db.rollback()
-                    logger.info("No trips auto-ended (operators handled them first).")
-
-            except Exception as e:
-                await db.rollback()
-                logger.error(f"Auto-end trips job failed: {e}", exc_info=True)
-
+            jobs = [(b, "trip_overdue", "Car Not Back", b.scheduled_return_at or b.end_date,
+                     NotificationTriggers.on_car_late) for b in late]
+            jobs += [(b, "pickup_not_started", "Pickup Not Started", b.pickup_at or b.start_date,
+                      NotificationTriggers.on_pickup_not_started) for b in waiting]
+            sent = 0
+            for booking, action, label, about, notify in jobs:
+                booking_id = booking.id
+                try:
+                    async with db.begin_nested():
+                        sent += await _remind_once(db, booking, action=action, label=label, about=about, notify=notify)
+                except Exception as exc:
+                    logger.error(f"❌ Trip reminder failed for booking {booking_id}: {exc}", exc_info=True)
+            await db.commit()
+            if sent:
+                logger.info(f"Sent {sent} trip reminder(s).")
+    except Exception as exc:
+        logger.error(f"Trip reminders job failed: {exc}", exc_info=True)
     finally:
         try:
-            current_token = await redis_client.get(lock_name)
-            if current_token == lock_token:
+            if await redis_client.get(lock_name) == lock_token:
                 await redis_client.delete(lock_name)
-                logger.debug("Auto-end trips lock released.")
-            else:
-                logger.warning(
-                    "Lock token mismatch on release — lock may have expired or been stolen. "
-                    f"Expected: {lock_token[:8]}..., Got: {current_token[:8] if current_token else 'None'}..."
-                )
         except Exception:
-            logger.warning("Could not release auto-end trips lock", exc_info=True)
+            logger.warning("Could not release trip reminders lock", exc_info=True)

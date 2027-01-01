@@ -24,9 +24,10 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Iterable, Optional
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.timeutils import LATE_CAR_HOLD
 from app.models.bookings import Booking, BookingStatus
 from app.models.vehicle_photo import MAX_VEHICLE_PHOTOS, VehiclePhoto
 from app.models.vehicles import Vehicle, VehicleStatus
@@ -166,16 +167,21 @@ async def _busy_windows(
     b_start = func.coalesce(Booking.pickup_at, Booking.start_date)
     b_end = func.coalesce(Booking.scheduled_return_at, Booking.end_date)
     rows = await db.execute(
-        select(Booking.vehicle_id, b_start, b_end).where(
+        select(Booking.vehicle_id, b_start, b_end, Booking.status).where(
             Booking.tenant_id == tenant_id,
             Booking.vehicle_id.in_(car_ids),
             Booking.status.in_(LIVE_STATUSES),
             Booking.is_archived == False,  # noqa: E712
-            and_(b_start < end, b_end > start),
+            b_start < end,
+            or_(b_end > start, Booking.status == BookingStatus.active),
         )
     )
-    for vehicle_id, s, e in rows.all():
-        busy[vehicle_id].append((_aware(s), _aware(e)))
+    still_out = _now() + LATE_CAR_HOLD
+    for vehicle_id, s, e, status in rows.all():
+        # A late car is still out, whatever its agreed return said.
+        until = max(_aware(e), still_out) if status == BookingStatus.active else _aware(e)
+        if until > start:
+            busy[vehicle_id].append((_aware(s), until))
 
     from app.partners.models import PartnerTimeOff
 

@@ -193,6 +193,34 @@ class NotificationTriggers:
         )
 
     @staticmethod
+    async def _trip_reminder(
+        *, db: AsyncSession, tenant_id: int, user_ids: list[int], booking_id: int,
+        client_name: str, title: str, message: str,
+    ) -> None:
+        await NotificationService.create(
+            db=db, tenant_id=tenant_id, user_ids=user_ids,
+            type=NotificationType.booking, priority=NotificationPriority.high,
+            title=title, message=message, action_url=f"/dashboard/bookings/{booking_id}",
+            payload={"booking_id": booking_id, "client_name": client_name, "action_label": "View booking"},
+        )
+
+    @staticmethod
+    async def on_car_late(*, booking_number: str, client_name: str, car: str, **to) -> None:
+        """The agreed return passed and nobody returned the car."""
+        await NotificationTriggers._trip_reminder(
+            client_name=client_name, title="Car not back",
+            message=f"{client_name} is late with {car} ({booking_number}). Extend the trip or return the car.", **to,
+        )
+
+    @staticmethod
+    async def on_pickup_not_started(*, booking_number: str, client_name: str, car: str, **to) -> None:
+        """The pickup time passed and nobody started the trip."""
+        await NotificationTriggers._trip_reminder(
+            client_name=client_name, title="Trip not started",
+            message=f"{client_name} was due to collect {car} ({booking_number}). Start the trip, or cancel it as a no-show.", **to,
+        )
+
+    @staticmethod
     async def on_booking_completed(
         db: AsyncSession,
         tenant_id: int,
@@ -200,28 +228,20 @@ class NotificationTriggers:
         booking_number: str,
         client_name: str,
         booking_id: int,
-        automated: bool = False,
     ) -> None:
         """Triggered when a trip is completed and mileage is due."""
-        title = "Trip ended automatically" if automated else "Trip completed"
-        message = (
-            f"{booking_number} for {client_name} passed its return time. Add the mileage."
-            if automated
-            else f"{client_name} returned the car ({booking_number}). Add the mileage."
-        )
         await NotificationService.create(
             db=db,
             tenant_id=tenant_id,
             user_ids=target_user_id,
             type=NotificationType.vehicle,
             priority=NotificationPriority.normal,
-            title=title,
-            message=message,
+            title="Trip completed",
+            message=f"{client_name} returned the car ({booking_number}). Add the mileage.",
             action_url=f"/dashboard/bookings/{booking_id}",
             payload={
                 "booking_id": booking_id,
                 "client_name": client_name,
-                "automated_completion": automated,
                 "action_label": "Update mileage",
             },
         )

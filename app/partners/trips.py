@@ -24,6 +24,7 @@ from app.partners.earnings import DAILY_RATE_TYPE, PLATFORM_TZ
 from app.partners.models import (
     PartnerAgreement,
     PartnerAgreementStatus,
+    PartnerLedgerEntry,
     PartnerTrip,
     PartnerTripStatus,
     PartnerVehicleAssignment,
@@ -34,6 +35,33 @@ _TRACKED = (BookingStatus.active, BookingStatus.completed, BookingStatus.cancell
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+async def undo_trip(db: AsyncSession, booking: Booking) -> None:
+    """The start was a mistake. The trip is closed with no length, so it earns
+    nothing, and let go of the booking: starting it again makes a new one.
+    (Agency sessions may not delete partner trips.) Flushes, never commits."""
+    trip = (
+        await db.execute(
+            select(PartnerTrip)
+            .where(PartnerTrip.tenant_id == booking.tenant_id, PartnerTrip.booking_id == booking.id)
+            .with_for_update()
+        )
+    ).scalars().first()
+    if trip is None:
+        return
+    paid_day = (
+        await db.execute(select(PartnerLedgerEntry.id).where(PartnerLedgerEntry.trip_id == trip.id).limit(1))
+    ).first()
+    if paid_day is not None:
+        raise ConflictError(
+            title="Too Late to Undo",
+            message="The car's partner has already earned a day from this trip. Use End trip early and choose a reason instead.",
+        )
+    trip.status = PartnerTripStatus.cancelled
+    trip.ended_at = trip.started_at
+    trip.booking_id = None
+    await db.flush()
 
 
 async def sync_trip(db: AsyncSession, booking: Booking, *, starting: bool = False) -> Optional[PartnerTrip]:

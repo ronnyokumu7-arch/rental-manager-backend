@@ -127,6 +127,10 @@ async def clashing_booking_number(
 
     from app.models.bookings import Booking, BookingStatus
 
+    from app.core.db_locks import hold_car
+
+    # Approving days off and saving a booking wait for each other.
+    await hold_car(db, vehicle_id)
     window_start, window_end = day_window(starts_on, ends_on)
     row = (
         await db.execute(

@@ -49,10 +49,16 @@ class TripToRecord:
     ended_at: Optional[datetime]
     rate: Decimal
     end_reason: Optional[str]
+    scheduled_return_at: Optional[datetime] = None
 
 
 def days_to_record(trip: TripToRecord, recorded_days: set[int], now: datetime) -> list[EarningBlock]:
-    """Finished blocks of ``trip`` that have no ledger row yet. Pure."""
+    """Finished blocks of ``trip`` that have no ledger row yet. Pure.
+
+    A late trip's extra days wait until the car is returned: staff then say when
+    it really came back, and a recorded day is never taken away."""
+    if trip.ended_at is None and trip.scheduled_return_at is not None:
+        now = min(now, trip.scheduled_return_at)
     blocks = earning_blocks(
         trip.started_at, trip.ended_at, now, ended_for_fault=is_fault_end(trip.end_reason)
     )
@@ -94,6 +100,7 @@ async def record_partner_earnings(db: AsyncSession, now: datetime) -> int:
                 PartnerTrip.ended_at,
                 PartnerTrip.rate,
                 PartnerTrip.end_reason,
+                PartnerTrip.scheduled_return_at,
             )
             .outerjoin(Vehicle, Vehicle.id == PartnerTrip.vehicle_id)
             .where(

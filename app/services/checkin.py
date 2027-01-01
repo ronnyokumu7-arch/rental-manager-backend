@@ -9,7 +9,7 @@ One step at the end of a trip (phase 7, user decisions 2026-12-23):
     covered; whatever is left of the deposit shows as owed back to the client
     (paid back with Record refund, like any refund). Charges above the deposit
     go on an "extras" invoice the client pays through the payment link.
-A trip that was ended automatically (or the old way) is checked in afterwards
+A trip that was ended the old way is checked in afterwards
 with the same step. Charges can still be added or removed after check-in; the
 deposit and the extras invoice are worked out again each time.
 

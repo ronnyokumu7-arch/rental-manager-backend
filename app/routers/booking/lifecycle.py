@@ -60,6 +60,18 @@ async def activate_booking(
     )
 
 
+@router.post("/{booking_id}/undo-start", response_model=BookingOut)
+@limiter.limit("20/minute")
+async def undo_start(
+    request: Request,
+    booking_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_active_subscription),
+):
+    """The trip was started by mistake: back to confirmed, car available again."""
+    return await BookingLifecycleService.undo_start(db, booking_id, current_user)
+
+
 @router.post("/{booking_id}/complete", response_model=BookingOut)
 @limiter.limit("20/minute")
 async def complete_booking(

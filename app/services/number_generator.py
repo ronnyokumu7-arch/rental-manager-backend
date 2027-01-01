@@ -18,6 +18,8 @@ from datetime import datetime, timezone
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.db_locks import hold
+
 
 MAX_COUNTER = 99_999
 
@@ -56,6 +58,9 @@ async def generate_document_number(
     # Get the column object dynamically
     number_column = getattr(model_class, number_column_name)
     
+    # Two saves at once must not read the same last number.
+    await hold(db, f"number:{tenant_id}:{prefix}")
+
     # Find the highest number for this tenant in the current month. Longest first:
     # as text "C202607999" sorts after "C2026071000", so the length decides first.
     stmt = (

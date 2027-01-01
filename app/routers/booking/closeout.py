@@ -49,6 +49,8 @@ class CheckInBody(CheckInQuoteBody):
     note: Optional[str] = Field(default=None, max_length=500)
     # Needed when a running trip is ended well before its return time.
     early_end_reason: Optional[EarlyEndReason] = None
+    # A late trip: when the car really came back. Left out: now.
+    returned_at: Optional[datetime] = None
 
 
 class CheckInQuoteOut(BaseModel):
@@ -175,11 +177,14 @@ async def check_in_booking(
     q = await checkin.quote(db, booking, return_mileage=payload.return_mileage, charges=charges)
     checkin.check_reading(booking, payload.return_mileage)
     running = booking.status == BookingStatus.active
+    if running:
+        BookingLifecycleService.return_time(booking, payload.returned_at)
     await _rollback(db, current_user)
 
     if running:
         await BookingLifecycleService.complete(
             db, booking_id, current_user, early_end_reason=payload.early_end_reason, note=payload.note,
+            returned_at=payload.returned_at,
         )
     booking = await _booking(db, booking_id, current_user)
     await checkin.check_in(

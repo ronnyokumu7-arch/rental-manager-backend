@@ -29,6 +29,7 @@ from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import timeutils
+from app.core.db_locks import hold_car
 from app.core.errors import (
     BadRequestError,
     ConflictError,
@@ -96,7 +97,10 @@ async def _load_vehicle(
             title="Vehicle Not Found",
             message="We couldn't find this vehicle. Refresh the list and try again.",
         )
-    if not allow_historical and (vehicle.status != VehicleStatus.available or vehicle.is_archived):
+    # A car on a trip can be booked for later: _assert_vehicle_free checks the dates.
+    if not allow_historical and (
+        vehicle.status not in (VehicleStatus.available, VehicleStatus.rented) or vehicle.is_archived
+    ):
         raise ConflictError(
             title="Vehicle Unavailable",
             message="This vehicle is not available for booking. Choose another available vehicle.",
@@ -151,7 +155,11 @@ async def _assert_vehicle_free(
     exclude_booking_id: Optional[int] = None,
     include_completed: bool = False,
 ) -> None:
-    """Time-exact double-booking prevention (lifted from router; reusable for changes)."""
+    """Time-exact double-booking prevention (lifted from router; reusable for changes).
+
+    Whoever gets here first holds the car until they save; the next one then sees
+    that booking, so two people can't take the same days at the same moment."""
+    await hold_car(db, vehicle_id)
     blocking_statuses = LIVE_STATUSES + ([BookingStatus.completed] if include_completed else [])
     stmt = select(Booking.id).where(
         Booking.vehicle_id == vehicle_id,
@@ -171,6 +179,24 @@ async def _assert_vehicle_free(
             title="Vehicle Already Booked",
             message=f"{plate} is already booked for those dates. Choose another vehicle or adjust the booking dates.",
         )
+    # A car that should be back but isn't can't go out again until it is returned.
+    now = timeutils.now_utc()
+    if pickup < now + timeutils.LATE_CAR_HOLD:
+        late = select(Booking.id).where(
+            Booking.vehicle_id == vehicle_id,
+            Booking.tenant_id == tenant_id,
+            Booking.status == BookingStatus.active,
+            Booking.is_archived == False,  # noqa: E712
+            func.coalesce(Booking.pickup_at, Booking.start_date) < ret,
+            func.coalesce(Booking.scheduled_return_at, Booking.end_date) <= now,
+        )
+        if exclude_booking_id is not None:
+            late = late.where(Booking.id != exclude_booking_id)
+        if (await db.execute(late)).scalars().first():
+            raise ConflictError(
+                title="Car Not Back Yet",
+                message=f"{plate} is late and hasn't been returned. Return it first, or choose another car or a later pickup.",
+            )
     # Days the car's owner (a partner) has off, approved by the agency.
     await assert_no_time_off(db, tenant_id=tenant_id, vehicle_id=vehicle_id, pickup=pickup, ret=ret, plate=plate)
 
