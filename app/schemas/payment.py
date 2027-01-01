@@ -85,6 +85,16 @@ class PaymentOut(BaseModel):
 
     @computed_field
     @property
+    def booking_number(self) -> Optional[str]:
+        """The booking's own number (B202701001), for lists: its id is internal."""
+        if isinstance(self.invoice, Mapping):
+            booking = self.invoice.get("booking")
+            return booking.get("booking_number") if isinstance(booking, Mapping) else None
+        booking = getattr(self.invoice, "booking", None) if self.invoice else None
+        return getattr(booking, "booking_number", None) if booking is not None else None
+
+    @computed_field
+    @property
     def client_name(self) -> Optional[str]:
         if isinstance(self.invoice, Mapping):
             booking = self.invoice.get("booking")

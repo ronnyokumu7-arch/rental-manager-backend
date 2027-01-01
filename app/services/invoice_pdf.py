@@ -398,6 +398,11 @@ async def _context(invoice: Invoice, db: AsyncSession) -> dict:
 
     agency = (getattr(tenant, "name", None) or getattr(profile, "company_name", None) or "Rental agency").upper()
     payments = await _completed_payments(db, invoice)
+    # Money that went back to the client from this invoice: shown, and taken off what it paid.
+    from app.services.invoice_refunds import paid_back_on_invoice
+
+    paid_back = await paid_back_on_invoice(db, invoice)
+    net_paid = paid - sum((b.amount for b in paid_back), ZERO)
     currency = invoice.currency_code or "KES"
     style = document_style(invoice.tenant_id, agency)
     brand = _document_brand(agency, invoice.tenant_id) if style == OWN_BRAND else "rental-garage"
@@ -447,9 +452,9 @@ async def _context(invoice: Invoice, db: AsyncSession) -> dict:
         "discount_label": f"Discount ({percent}%)" if has_discount else None,
         "discount_reason": invoice.discount_reason if has_discount else None,
         "total": money(total),
-        "paid": money(paid),
-        "has_paid": paid > 0,
-        "balance": money(max(ZERO, total - paid)),
+        "paid": money(net_paid),
+        "has_paid": net_paid > 0,
+        "balance": money(max(ZERO, total - net_paid)),
         "payments": [
             {
                 # Payment dates without the time: the time is only when someone recorded it,
@@ -460,6 +465,16 @@ async def _context(invoice: Invoice, db: AsyncSession) -> dict:
                 "amount": money(p.amount),
             }
             for p in payments
+        ],
+        "paid_back": [
+            {
+                "date": day(b.paid_at),
+                "method": METHOD_LABEL.get(b.method or "", "Refund"),
+                "reference": b.reference,
+                "amount": money(b.amount),
+                "reason": b.reason,
+            }
+            for b in paid_back
         ],
         "pay_options": (
             _pay_options(profile, mpesa, invoice, agency) if state in ("unpaid", "overdue", "part_paid") else []
@@ -487,7 +502,7 @@ async def _context(invoice: Invoice, db: AsyncSession) -> dict:
             "payment": None,
             "receipt_no": invoice.invoice_number,
             "seal_code": receipt_code,
-            "amount": paid,
+            "amount": net_paid,
             "issued_at": invoice.paid_at or (payments[-1].paid_at if payments else None) or invoice.updated_at,
         },
     }

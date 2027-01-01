@@ -255,6 +255,14 @@ class PortalBookingDriver(BaseModel):
     phone: Optional[str] = None
 
 
+class PortalPaidBack(BaseModel):
+    amount: Decimal
+    paid_at: datetime
+    method: Optional[str] = None
+    reference: Optional[str] = None
+    reason: Optional[str] = None
+
+
 class PortalBookingOut(BaseModel):
     id: int
     booking_number: Optional[str] = None
@@ -294,6 +302,8 @@ class PortalBookingOut(BaseModel):
 
     driver: Optional[PortalBookingDriver] = None
     created_at: datetime
+    # Money that went back to the client on this booking, oldest first (one booking only).
+    paid_back: list[PortalPaidBack] = []
 
 
 # ─── HELPERS ─────────────────────────────────────────────────────────────────
@@ -828,4 +838,29 @@ async def get_my_booking(
             title="Booking Not Found",
             message="We couldn't find this booking.",
         )
-    return _to_portal_booking(booking, (await _money(db, [booking])).get(booking.id))
+    out = _to_portal_booking(booking, (await _money(db, [booking])).get(booking.id))
+    from app.models.refunds import Refund, RefundKind, RefundStatus
+
+    refunds = (
+        await db.execute(
+            select(Refund)
+            .where(
+                Refund.booking_id == booking.id,
+                Refund.tenant_id == booking.tenant_id,
+                Refund.kind == RefundKind.paid,
+                Refund.status == RefundStatus.completed,
+            )
+            .order_by(Refund.paid_at, Refund.id)
+        )
+    ).scalars().all()
+    out.paid_back = [
+        PortalPaidBack(
+            amount=r.amount,
+            paid_at=r.paid_at,
+            method=getattr(r.method, "value", r.method),
+            reference=r.reference,
+            reason=r.reason,
+        )
+        for r in refunds
+    ]
+    return out

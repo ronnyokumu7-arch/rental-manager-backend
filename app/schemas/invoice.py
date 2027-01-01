@@ -157,6 +157,15 @@ class PublicPriceLine(BaseModel):
     amount: Decimal
 
 
+class PublicPaidBack(BaseModel):
+    """Money that went back to the client from this invoice (app/services/invoice_refunds.py)."""
+    amount: Decimal
+    paid_at: datetime
+    method: Optional[str] = None
+    reference: Optional[str] = None
+    reason: Optional[str] = None
+
+
 class PublicInvoiceView(BaseModel):
     """
     ✅ CLEAN CONTRACT: Declares EVERY field the public router returns.
@@ -219,3 +228,6 @@ class PublicInvoiceView(BaseModel):
     payment_details: Optional[PublicPaymentDetails] = None
     # Rent invoice only: the booking's deposit, if it has one.
     deposit: Optional[PublicDepositLine] = None
+    # Money paid back to the client from this invoice, oldest first. amount_paid is
+    # already net of it, so a discount paid back in full reads as paid, nothing left.
+    paid_back: list[PublicPaidBack] = Field(default_factory=list)

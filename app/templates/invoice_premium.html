@@ -84,6 +84,21 @@
     </div>
     {% endif %}
 
+    {% if paid_back %}
+    <div class="block">
+      <div class="label">Paid back to you</div>
+      <table class="paid">
+        {% for b in paid_back %}
+        <tr>
+          <td class="num">{{ b.date }}</td>
+          <td>{{ b.method }}{% if b.reference %} · <span class="ref">{{ b.reference }}</span>{% endif %}{% if b.reason %}<span class="why">{{ b.reason }}</span>{% endif %}</td>
+          <td class="r num">− {{ b.amount }}</td>
+        </tr>
+        {% endfor %}
+      </table>
+    </div>
+    {% endif %}
+
     {% if pay_options %}
     <div class="block">
       <div class="label">How to pay</div>

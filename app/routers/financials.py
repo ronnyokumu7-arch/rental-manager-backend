@@ -24,12 +24,16 @@ from app.models.invoices import Invoice, InvoiceStatus
 from app.models.contracts import Contract, ContractStatus
 from app.models.payments import Payment, PaymentStatus
 from app.models.bookings import Booking
+from app.models.refunds import Refund
 from app.services.earnings import (
     DEPOSIT_USED,
+    REFUND_EFFECT,
     dashboard_windows,
     deposit_used_filters,
     earned_between,
     not_deposit_payment,
+    refund_effect_between,
+    refund_filters,
     waiting_to_be_paid,
 )
 from app.schemas.financials import (
@@ -79,6 +83,8 @@ async def get_financial_overview(
             .where(*used_filters)
         )
     ).scalar() or Decimal("0.00")
+    # Money paid back comes off (deposits going home never counted); deposit money kept counts.
+    total_revenue_result += await refund_effect_between(db, tenant_id)
 
     # Total Pending (sum of unpaid amounts on sent/partially_paid invoices)
     # ✅ FIXED: Changed Payment.tenant_id to Invoice.tenant_id (was a bug in original code)
@@ -116,9 +122,17 @@ async def get_financial_overview(
             .group_by(extract('month', Booking.checked_in_at))
         )
     ).all()
-    if used_by_month:
+    # Refunds and keep decisions count in the month they were recorded.
+    refunds_by_month = (
+        await db.execute(
+            select(extract('month', Refund.paid_at).label('month'), func.sum(REFUND_EFFECT).label('amount'))
+            .where(*refund_filters(tenant_id), Refund.paid_at >= six_months_ago)
+            .group_by(extract('month', Refund.paid_at))
+        )
+    ).all()
+    if used_by_month or refunds_by_month:
         merged: dict = {}
-        for row in [*monthly_revenue_query, *used_by_month]:
+        for row in [*monthly_revenue_query, *used_by_month, *refunds_by_month]:
             if row.month is not None and row.amount:
                 merged[row.month] = merged.get(row.month, Decimal("0")) + Decimal(str(row.amount))
         monthly_revenue_query = [SimpleNamespace(month=m, amount=merged[m]) for m in sorted(merged)]

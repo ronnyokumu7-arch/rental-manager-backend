@@ -119,13 +119,17 @@ def requested_total(
 
 def set_invoice_total(
     invoice: Invoice, booking: Optional[Booking], total: Decimal, reason: Optional[str] = None,
+    *, below_paid_ok: bool = False,
 ) -> None:
     """Make `total` what this invoice charges. The only place a price is changed by hand.
 
     Lower than the original price: the difference is a discount. Higher: no discount,
     the breakdowns show it as a price adjustment. The booking's price and daily rate
-    are never touched. Deposits, extra charges and fees have no discounts."""
-    if total < Decimal(invoice.amount_paid or 0) or total < 0:
+    are never touched. Deposits, extra charges and fees have no discounts.
+
+    below_paid_ok: only for giving money back (app/routers/refunds.py give_back), where
+    the refund recorded in the same save pays back what the lower total leaves overpaid."""
+    if total < 0 or (total < Decimal(invoice.amount_paid or 0) and not below_paid_ok):
         raise BadRequestError(
             title="Discount Exceeds Balance",
             message="The adjusted invoice total cannot be lower than the amount already paid.",

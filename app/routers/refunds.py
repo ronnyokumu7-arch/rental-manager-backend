@@ -2,8 +2,11 @@
 
 - POST /refunds/bookings/{booking_id}       record money paid back (never more than is owed)
 - POST /refunds/bookings/{booking_id}/keep  keep some or all of what's owed back (no refund), with a reason
+- POST /refunds/bookings/{booking_id}/give-back  money back on a settled booking (goodwill):
+                                            lowers its price by that much and records the refund
 - POST /refunds/{refund_id}/void            undo either one (kept on record)
 - GET  /refunds/owed                        the to-do: every booking where money is owed back
+- GET  /refunds/                            money paid back (newest first), for the Payments list
 
 Refunds are never enforced: only what the agency chooses to give back is owed.
 
@@ -71,6 +74,11 @@ class RefundKeep(BaseModel):
         return v
 
 
+class RefundGiveBack(RefundCreate):
+    """Giving money back when none is owed: the reason goes on the invoice's discount too."""
+    reason: str = Field(..., min_length=1, max_length=300)
+
+
 class RefundVoid(BaseModel):
     reason: str = Field(..., min_length=1, max_length=300)
 
@@ -106,6 +114,12 @@ class OwedRefundOut(BaseModel):
     client_name: Optional[str] = None
     currency_code: str
     amount: float
+
+
+class RefundListItem(RefundOut):
+    booking_number: Optional[str] = None
+    client_id: Optional[int] = None
+    client_name: Optional[str] = None
 
 
 def _require_owner_or_admin(user: User) -> None:
@@ -168,6 +182,41 @@ async def list_refunds_owed(
     ]
 
 
+@router.get("/", response_model=list[RefundListItem])
+@limiter.limit("60/minute")
+async def list_refunds(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Money that went back to clients (undone ones too, marked void), newest first.
+    Decisions to keep money are left out: no money moved. Everyone on the team can see it,
+    like payments."""
+    if current_user.tenant_id is None:
+        return []
+    tenant_id = current_user.tenant_id
+    rows = (
+        await db.execute(
+            select(Refund, Booking.booking_number, Client.id, Client.full_name, User.full_name)
+            .outerjoin(Booking, (Booking.id == Refund.booking_id) & (Booking.tenant_id == tenant_id))
+            .outerjoin(Client, (Client.id == Booking.client_id) & (Client.tenant_id == tenant_id))
+            .outerjoin(User, User.id == Refund.recorded_by)
+            .where(Refund.tenant_id == tenant_id, Refund.kind == RefundKind.paid)
+            .order_by(Refund.paid_at.desc(), Refund.id.desc())
+            .limit(500)
+        )
+    ).all()
+    return [
+        RefundListItem(
+            **refund_out(refund, recorder).model_dump(),
+            booking_number=number,
+            client_id=client_id,
+            client_name=client_name,
+        )
+        for refund, number, client_id, client_name, recorder in rows
+    ]
+
+
 @router.post("/bookings/{booking_id}", response_model=RefundOut, status_code=201)
 @limiter.limit("20/minute")
 async def record_refund(
@@ -209,12 +258,15 @@ async def record_refund(
             message=f"Add the {METHOD_LABEL[payload.method]} transaction code so the client can check the refund.",
         )
 
+    from app.services.refund_decisions import deposit_part_for
+
     now = datetime.now(timezone.utc)
     refund = Refund(
         tenant_id=booking.tenant_id,
         booking_id=booking.id,
         kind=RefundKind.paid,
         amount=payload.amount,
+        deposit_part=await deposit_part_for(db, booking, payload.amount, RefundKind.paid, money),
         currency_code=money.currency,
         method=payload.method,
         reference=payload.reference,
@@ -255,6 +307,154 @@ async def record_refund(
         priority=3,
     )
     await db.commit()
+    await db.refresh(refund)
+    return refund_out(refund, current_user.full_name)
+
+
+@router.post("/bookings/{booking_id}/give-back", response_model=RefundOut, status_code=201)
+@limiter.limit("20/minute")
+async def give_back(
+    request: Request,
+    booking_id: int,
+    payload: RefundGiveBack,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Money back on a booking that is settled (user decision 2027-01-01): a late car, a
+    complaint. The booking's invoice is lowered by the amount, as a discount with the
+    reason, and the refund is recorded in the same save, so the money still adds up: the
+    invoice shows what the client really paid for. A signed contract isn't sent again
+    for this: it is money given back, not a new deal."""
+    from app.models.invoices import Invoice, InvoiceStatus
+    from app.services.cache import invalidate_booking_cache, invalidate_invoice_cache
+    from app.services.invoices import set_invoice_total
+    from app.services.refund_decisions import deposit_part_for
+
+    _require_owner_or_admin(current_user)
+    booking = (
+        await db.execute(
+            select(Booking)
+            .where(Booking.id == booking_id, Booking.tenant_id == current_user.tenant_id)
+            .with_for_update()
+        )
+    ).scalars().first()
+    if not booking:
+        raise NotFoundError(title="Booking Not Found", message="This booking couldn't be found.")
+    if getattr(booking.status, "value", booking.status) == "cancelled":
+        raise BadRequestError(
+            title="Booking Cancelled",
+            message="This booking was cancelled: what goes back was settled when it was cancelled.",
+        )
+    money = await booking_money(db, booking)
+    if money.refund_owed > 0:
+        raise BadRequestError(
+            title="Money Already Owed Back",
+            message=(
+                f"{_money_text(money.currency, money.refund_owed)} is already owed back to the client. "
+                "Record that refund first."
+            ),
+        )
+    if money.client_owes > 0:
+        raise BadRequestError(
+            title="Client Still Owes",
+            message=(
+                f"The client still owes {_money_text(money.currency, money.client_owes)}. "
+                "To take money off, lower the price on the invoice instead."
+            ),
+        )
+    if payload.method in NEEDS_REFERENCE and not payload.reference:
+        raise BadRequestError(
+            title="Transaction Code Needed",
+            message=f"Add the {METHOD_LABEL[payload.method]} transaction code so the client can check the refund.",
+        )
+    # The booking's own invoice (or an extension) that holds the most money takes the discount.
+    invoice = (
+        await db.execute(
+            select(Invoice)
+            .where(
+                Invoice.booking_id == booking.id,
+                Invoice.tenant_id == booking.tenant_id,
+                Invoice.doc_type == "invoice",
+                Invoice.invoice_kind.in_(("booking", "extension")),
+                Invoice.status != InvoiceStatus.void,
+                Invoice.amount_paid > 0,
+            )
+            .order_by(Invoice.amount_paid.desc(), Invoice.id)
+            .with_for_update()
+        )
+    ).scalars().first()
+    most = min(Decimal(invoice.amount_due or 0), Decimal(invoice.amount_paid or 0)) if invoice else Decimal(0)
+    if most <= 0:
+        raise BadRequestError(
+            title="Nothing to Give Back",
+            message="No money has been paid on this booking's invoice, so there is nothing to give back.",
+        )
+    if payload.amount > most:
+        raise BadRequestError(
+            title="More Than Was Paid",
+            message=f"You can give back at most {_money_text(money.currency, most)} on invoice {invoice.invoice_number}.",
+        )
+
+    new_total = Decimal(invoice.amount_due) - payload.amount
+    set_invoice_total(invoice, booking, new_total, payload.reason, below_paid_ok=True)
+    await db.flush()          # sessions here don't flush by themselves
+    after = await booking_money(db, booking)
+    if after.refund_owed < payload.amount:   # never: the lower price leaves exactly that overpaid
+        raise BadRequestError(
+            title="Couldn't Give Money Back",
+            message="The booking's money didn't add up for this. Nothing was changed.",
+        )
+
+    refund = Refund(
+        tenant_id=booking.tenant_id,
+        booking_id=booking.id,
+        kind=RefundKind.paid,
+        amount=payload.amount,
+        deposit_part=await deposit_part_for(db, booking, payload.amount, RefundKind.paid, after),
+        currency_code=after.currency,
+        method=payload.method,
+        reference=payload.reference,
+        reason=payload.reason,
+        status=RefundStatus.completed,
+        paid_at=datetime.now(timezone.utc),
+        recorded_by=current_user.id,
+        created_by=current_user.id,
+    )
+    db.add(refund)
+    await db.flush()
+
+    client = await _client_name(db, booking)
+    amount_text = _money_text(after.currency, payload.amount)
+    await ActivityLogService.log(
+        db=db,
+        tenant_id=booking.tenant_id,
+        user_id=current_user.id,
+        action="refund_recorded",
+        label="Money Given Back",
+        target_type="refund",
+        target_id=refund.id,
+        summary={
+            "headline": (
+                f"{amount_text} given back to {client or 'the client'} by {METHOD_LABEL[payload.method]}"
+                + (f" ({payload.reference})" if payload.reference else "")
+                + f": {payload.reason}. Invoice {invoice.invoice_number} now charges "
+                + f"{_money_text(after.currency, new_total)}."
+            ),
+            "amount": amount_text,
+            "reference": payload.reference,
+            "booking_number": booking.booking_number,
+            "client_name": client,
+            "reason": payload.reason,
+        },
+        details={
+            "amount": str(payload.amount), "method": payload.method.value, "booking_id": booking.id,
+            "invoice_id": invoice.id, "goodwill": True,
+        },
+        priority=3,
+    )
+    await db.commit()
+    await invalidate_invoice_cache(booking.tenant_id)
+    await invalidate_booking_cache(booking.tenant_id)
     await db.refresh(refund)
     return refund_out(refund, current_user.full_name)
 

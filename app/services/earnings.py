@@ -7,19 +7,26 @@ Deposits are held for the client, not income (user decision 2026-12-23):
   - the part of a deposit kept for extra charges at check-in does count, on the
     day the car was checked in (the deposit invoice then asks for just that).
 
+Money paid back comes off on the day it went back (user decision 2027-01-01),
+except deposit money going home, which never counted. Deposit money the agency
+decides to keep instead of returning counts, on the day of that decision.
+Keeping overpaid booking money changes nothing: it already counted when paid.
+(refunds.deposit_part says which part of a row was deposit money.)
+
 Financials and the Dashboard both use this, so they always agree.
 """
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Optional
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.timeutils import PLATFORM_TZ
 from app.models.bookings import Booking
 from app.models.invoices import Invoice, InvoiceStatus
 from app.models.payments import Payment, PaymentStatus
+from app.models.refunds import Refund, RefundKind, RefundStatus
 
 
 def not_deposit_payment(tenant_id: int):
@@ -41,6 +48,30 @@ def deposit_used_filters(tenant_id: int):
         Booking.tenant_id == tenant_id,
         Booking.checked_in_at.is_not(None),
     )
+
+
+# What one refund row does to earnings: booking money paid back comes off, deposit money kept counts.
+REFUND_EFFECT = case(
+    (Refund.kind == RefundKind.paid, -(Refund.amount - Refund.deposit_part)),
+    else_=Refund.deposit_part,
+)
+
+
+def refund_filters(tenant_id: int):
+    return (Refund.tenant_id == tenant_id, Refund.status == RefundStatus.completed)
+
+
+async def refund_effect_between(
+    db: AsyncSession, tenant_id: int, start: Optional[datetime] = None, end: Optional[datetime] = None
+) -> Decimal:
+    """What refunds and keep decisions from `start` to `end` add to earnings (below 0: take off)."""
+    filters = list(refund_filters(tenant_id))
+    if start is not None:
+        filters.append(Refund.paid_at >= start)
+    if end is not None:
+        filters.append(Refund.paid_at < end)
+    total = (await db.execute(select(func.coalesce(func.sum(REFUND_EFFECT), 0)).where(*filters))).scalar()
+    return Decimal(str(total or 0))
 
 
 async def earned_between(
@@ -70,7 +101,8 @@ async def earned_between(
             .where(*used_filters)
         )
     ).scalar()
-    return Decimal(str(paid or 0)) + Decimal(str(used or 0))
+    refunds = await refund_effect_between(db, tenant_id, start, end)
+    return Decimal(str(paid or 0)) + Decimal(str(used or 0)) + refunds
 
 
 # Invoices still asking for money (the Dashboard's "Waiting to be paid").

@@ -250,6 +250,12 @@ async def _build_public_view(
                 token=dep.share_token,
             )
 
+    from app.schemas.invoice import PublicPaidBack
+    from app.services.invoice_refunds import paid_back_on_invoice
+
+    paid_back = await paid_back_on_invoice(db, invoice)
+    net_paid = Decimal(invoice.amount_paid or 0) - sum((b.amount for b in paid_back), Decimal("0"))
+
     payment_details = None
     mpesa_config = (await db.execute(select(MpesaConfig).where(
         MpesaConfig.tenant_id == tenant.id, MpesaConfig.is_active == True))).scalars().first()
@@ -282,8 +288,8 @@ async def _build_public_view(
         doc_type=invoice.doc_type,
         invoice_kind=invoice.invoice_kind,
         amount_due=invoice.amount_due,
-        amount_paid=invoice.amount_paid or 0,
-        remaining_balance=max(Decimal("0"), (invoice.amount_due or 0) - (invoice.amount_paid or 0)),
+        amount_paid=net_paid,
+        remaining_balance=max(Decimal("0"), (invoice.amount_due or 0) - net_paid),
         pending_amount=pending_amount,  # ✅ NEW FIELD
         payment_reported=pending_amount > 0,  # ✅ UPDATED: derived from actual amount
         currency_code=invoice.currency_code,
@@ -314,6 +320,7 @@ async def _build_public_view(
         driver_dl_number=driver.dl_number if driver else None,
         payment_details=payment_details,
         deposit=deposit_line,
+        paid_back=[PublicPaidBack(**vars(b)) for b in paid_back],
     )
 
 

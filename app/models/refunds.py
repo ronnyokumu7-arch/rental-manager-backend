@@ -9,6 +9,11 @@ deleted. Each row is one of:
 Refunds are never enforced: only what the agency chooses shows as owed back.
 A row recorded by mistake is undone by marking it void (with a reason).
 
+deposit_part says how much of the row came from the deposit, set when it is
+recorded (app/services/refund_decisions.py deposit_part_for). Deposits are held,
+not earned, so earnings leave that part out of money paid back, and count it
+when the agency keeps it (app/services/earnings.py).
+
 What is still owed back is never stored: it is worked out from the booking's
 invoices, payments and refunds (see app/services/booking_money.py), so it can't
 drift out of step.
@@ -40,6 +45,8 @@ class Refund(Base, AuditMixin):
     booking_id = Column(Integer, ForeignKey("bookings.id", ondelete="SET NULL"), nullable=True)
 
     amount = Column(Numeric(12, 2), nullable=False)
+    # The part of `amount` that was deposit money (the rest was paid on the booking).
+    deposit_part = Column(Numeric(12, 2), nullable=False, default=0, server_default="0")
     currency_code = Column(String(3), nullable=False, default="KES", server_default="KES")
     # Same list of ways as payments (stored as text, so new ways need no migration).
     kind = Column(
@@ -71,6 +78,7 @@ class Refund(Base, AuditMixin):
 
     __table_args__ = (
         CheckConstraint("amount > 0", name="ck_refunds_amount_positive"),
+        CheckConstraint("deposit_part >= 0 AND deposit_part <= amount", name="ck_refunds_deposit_part"),
         CheckConstraint("kind = 'kept' OR method IS NOT NULL", name="ck_refunds_paid_has_method"),
         Index("ix_refunds_tenant_booking", "tenant_id", "booking_id"),
         Index("ix_refunds_tenant_status_paid", "tenant_id", "status", "paid_at"),
