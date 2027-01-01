@@ -171,8 +171,14 @@ async def test_the_client_moving_the_dates_leaves_no_old_discount(db):
 
 
 @real
-@pytest.mark.parametrize("total,adjustment", [("20000", D("3000")), ("16000", None)])
-async def test_client_page_and_contract_show_the_original_rate(db, total, adjustment):
+# Higher: the rental line carries the new price (no "Price adjustment" for the client).
+# Lower: the rate on file stays and the discount shows on its own.
+@pytest.mark.parametrize("total,detail,rental", [
+    ("20000", "3 days × 6,000", D("18000")),
+    ("20001", "3 days", D("18001")),
+    ("16000", "3 days × 5,000", D("15000")),
+])
+async def test_client_page_and_contract_show_the_price(db, total, detail, rental):
     from sqlalchemy import select
 
     from app.models.invoices import Invoice
@@ -185,9 +191,8 @@ async def test_client_page_and_contract_show_the_original_rate(db, total, adjust
     vehicle = await db.get(Vehicle, 1)
     invoice = (await db.execute(select(Invoice).where(Invoice.invoice_kind == "booking"))).scalars().first()
     lines = public_price_lines(invoice, booking, vehicle, None)
-    assert lines[0]["detail"] == "3 days × 5,000" and lines[0]["amount"] == D("15000")
-    found = {ln["label"]: ln["amount"] for ln in lines}
-    assert found.get("Price adjustment") == adjustment
+    assert lines[0]["detail"] == detail and lines[0]["amount"] == rental
+    assert "Price adjustment" not in {ln["label"] for ln in lines}
     contract = await contract_price.live_price(db, booking, vehicle, None)
     assert [D(ln["amount"]) for ln in contract["lines"]] == [ln["amount"] for ln in lines]
     assert D(contract["total"]) == D(total)

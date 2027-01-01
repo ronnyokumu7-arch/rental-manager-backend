@@ -107,6 +107,16 @@ def price_lines(booking: Any, vehicle: Any, driver: Any, gross: Decimal) -> list
             rest -= amount
     if rest > 0 and service != "selfdrive":
         lines.append(("Extra hours and services", None, rest))
+    elif rest > 0:
+        # A price typed higher than the rate on file is simply the rental price
+        # (user decision 2027-01-01): no "adjustment" line for the client to query.
+        # The per-day rate shows only when it comes out in whole shillings.
+        label, _detail, amount = lines[0]
+        charged = amount + rest
+        per_day = charged / days
+        plural = "day" if days == 1 else "days"
+        detail = f"{days} {plural} × {_money(per_day)}" if per_day == per_day.to_integral_value() else f"{days} {plural}"
+        lines[0] = (label, detail, charged)
     elif rest != 0:
         lines.append(("Price adjustment", None, rest))
     return [{"label": a, "detail": b, "amount": str(c)} for a, b, c in lines]
