@@ -35,7 +35,7 @@ from app.models.payment_gateways import (
     StripeConfig,
 )
 from app.website.models import WebsiteEnquiry, WebsiteEnquiryStatus, WebsiteKey
-from app.car_share.models import CarShareLink
+from app.car_share.models import CarShareLink, CatalogueLink
 from app.partners.models import (
     Partner,
     PartnerAgreement,
@@ -55,6 +55,7 @@ from app.partners.models import (
 
 __all__ = [
     "CarShareLink",
+    "CatalogueLink",
     "Driver",
     "DriverEmploymentType",
     "DriverStatus",

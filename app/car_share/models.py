@@ -1,4 +1,4 @@
-"""One share link per car."""
+"""Share links: one per car, and one catalogue link per agency."""
 from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Index, Integer, String, func, text
 
 from app.db.database import Base
@@ -34,6 +34,33 @@ class CarShareLink(Base):
         Index(
             "uq_car_share_links_live_vehicle",
             "vehicle_id",
+            unique=True,
+            postgresql_where=text("revoked_at IS NULL"),
+        ),
+    )
+
+
+class CatalogueLink(Base):
+    """The public link to an agency's catalogue: every car it may share, one card each.
+
+    Same rules as CarShareLink: a random code is the only thing in the link, one
+    live link per agency, a new link revokes the old one, and visitors can read
+    only the row whose code they sent (app.public_token).
+    """
+
+    __tablename__ = "catalogue_links"
+
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
+    code = Column(String(32), nullable=False, unique=True)
+    created_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    revoked_at = Column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        Index(
+            "uq_catalogue_links_live_tenant",
+            "tenant_id",
             unique=True,
             postgresql_where=text("revoked_at IS NULL"),
         ),

@@ -116,3 +116,19 @@ def test_plan_switch(monkeypatch):
     assert plan_features.has_feature("car_catalogue", 5, "enterprise")
     assert not plan_features.has_feature("car_share_link", 5, "starter")
     assert not plan_features.has_feature("car_gallery", 5, None)
+
+
+def test_catalogue_card_shows_the_car_and_its_own_link_only():
+    link = SimpleNamespace(code="abcdEFGH1234ijkl", hide_price=False)
+    card = service.catalogue_card(car(), link, photos=3)
+    assert card == {
+        "code": "abcdEFGH1234ijkl", "make": "Toyota", "model": "Prado", "year": 2021, "body_type": "suv",
+        "seats": 7, "transmission": "automatic", "ask_for_price": False, "daily_rate": 14500, "photo_count": 3,
+    }
+    for private in ("KDK", "SECRETVIN", "plate", "vin", "partner", "tenant", "'id'"):
+        assert private not in repr(card)
+
+
+def test_catalogue_card_follows_the_cars_ask_for_price():
+    card = service.catalogue_card(car(), SimpleNamespace(code="abcdEFGH1234ijkl", hide_price=True), photos=0)
+    assert card["ask_for_price"] is True and card["daily_rate"] is None

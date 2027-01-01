@@ -1,4 +1,4 @@
-"""Public pages for shared cars: /api/v1/share/cars/{code}…
+"""Public pages for shared cars: /api/v1/share/cars/{code}… and /api/v1/share/catalogue/{code}
 
 Opened by anyone with the link (no sign-in). Every answer comes from the one
 agency that owns the link, and only for a car that may still be shared.
@@ -33,6 +33,14 @@ async def shared_car(request: Request, code: str, db: AsyncSession = Depends(get
     """The shared car's page: photos, details, prices (unless "Ask for price") and the agency."""
     link, vehicle, tenant = await service.open_link(db, code)
     return await service.public_view(db, link, vehicle, tenant)
+
+
+@router.get("/catalogue/{code}")
+@limiter.limit("120/minute")
+async def shared_catalogue(request: Request, code: str, db: AsyncSession = Depends(get_db)):
+    """The agency's catalogue: every car it may share, one card each (tap = the car's own page)."""
+    _link, tenant = await service.open_catalogue(db, code)
+    return await service.public_catalogue(db, tenant)
 
 
 @router.get("/cars/{code}/photos/{number}")

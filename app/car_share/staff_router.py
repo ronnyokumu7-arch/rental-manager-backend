@@ -17,7 +17,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.car_share import service
-from app.car_share.models import CarShareLink
+from app.car_share.models import CarShareLink, CatalogueLink
 from app.core.errors import AuthorizationError, BadRequestError, NotFoundError
 from app.core.limiter import limiter
 from app.core.plan_features import has_feature
@@ -162,3 +162,87 @@ async def renew_share_link(
         old.revoked_at = datetime.now(timezone.utc)
         await db.commit()
     return await _make(db, current_user, vehicle, hide_price)
+
+
+# ─── The agency's catalogue link: /api/v1/car-catalogue/link ─────────────────
+
+catalogue_router = APIRouter(prefix="/car-catalogue", tags=["car share links"])
+
+
+class CatalogueLinkOut(BaseModel):
+    code: str
+    created_at: datetime
+    # How many cars the catalogue shows right now.
+    cars: int = 0
+    model_config = ConfigDict(from_attributes=True)
+
+
+def _staff(user: User) -> None:
+    if user.role not in (UserRole.tenant_admin, UserRole.tenant_staff) or not user.tenant_id:
+        raise AuthorizationError(title="Agency Staff Only", message="Only the agency's team can share its cars.")
+
+
+async def _live_catalogue(db: AsyncSession, tenant_id: int) -> Optional[CatalogueLink]:
+    return (
+        await db.execute(
+            select(CatalogueLink).where(CatalogueLink.tenant_id == tenant_id, CatalogueLink.revoked_at.is_(None))
+        )
+    ).scalars().first()
+
+
+async def _catalogue_out(db: AsyncSession, link: CatalogueLink) -> CatalogueLinkOut:
+    count = len(await service.catalogue_cars(db, link.tenant_id))
+    return CatalogueLinkOut(code=link.code, created_at=link.created_at, cars=count)
+
+
+async def _make_catalogue(db: AsyncSession, user: User) -> CatalogueLink:
+    link = CatalogueLink(tenant_id=user.tenant_id, code=service.new_code(), created_by=user.id)
+    db.add(link)
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        existing = await _live_catalogue(db, user.tenant_id)
+        if existing is None:
+            raise
+        return existing
+    await db.refresh(link)
+    return link
+
+
+async def _allowed_catalogue(db: AsyncSession, tenant_id: int) -> None:
+    tenant = await db.get(Tenant, tenant_id)
+    if not has_feature("car_catalogue", tenant_id, tenant.plan if tenant else None):
+        raise AuthorizationError(
+            title="Premium Feature",
+            message="The catalogue link is part of the Pro plan. Upgrade to share all your cars at once.",
+        )
+
+
+@catalogue_router.post("/link", response_model=CatalogueLinkOut)
+@limiter.limit("30/minute")
+async def get_or_make_catalogue_link(
+    request: Request, db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_active_subscription),
+):
+    """The agency's catalogue link, made the first time."""
+    _staff(current_user)
+    await _allowed_catalogue(db, current_user.tenant_id)
+    link = await _live_catalogue(db, current_user.tenant_id) or await _make_catalogue(db, current_user)
+    return await _catalogue_out(db, link)
+
+
+@catalogue_router.post("/link/renew", response_model=CatalogueLinkOut)
+@limiter.limit("10/minute")
+async def renew_catalogue_link(
+    request: Request, db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_active_subscription),
+):
+    """A new catalogue link. Anyone holding the old one sees "no longer works"."""
+    _staff(current_user)
+    await _allowed_catalogue(db, current_user.tenant_id)
+    old = await _live_catalogue(db, current_user.tenant_id)
+    if old is not None:
+        old.revoked_at = datetime.now(timezone.utc)
+        await db.commit()
+    return await _catalogue_out(db, await _make_catalogue(db, current_user))
