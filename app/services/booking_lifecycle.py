@@ -105,6 +105,25 @@ async def _assert_car_still_free(db: AsyncSession, booking: Booking) -> None:
             message=f"While this booking waited unconfirmed, {plate} was booked for these dates. "
                     "Edit the booking to choose another car or new dates, then confirm it.",
         )
+    # Its driver too: an unconfirmed booking lets its driver go after pickup (2027-01-01).
+    if booking.driver_id:
+        from app.models.drivers import Driver
+        from app.services.booking_factory import _assert_driver_free
+
+        driver = await db.get(Driver, booking.driver_id)
+        try:
+            await _assert_driver_free(
+                db, tenant_id=booking.tenant_id, driver=driver,
+                pickup=booking.pickup_at or booking.start_date, ret=booking.scheduled_return_at or booking.end_date,
+                exclude_booking_id=booking.id,
+            )
+        except ConflictError:
+            name = driver.full_name if driver else "The driver"
+            raise ConflictError(
+                title="Driver Taken Meanwhile",
+                message=f"While this booking waited unconfirmed, {name} was booked to drive at these times. "
+                        "Edit the booking to choose another driver or new dates, then confirm it.",
+            )
 
 # Ending a trip more than this long before its expected return needs a reason
 # (End Trip Early). Within it, Complete Trip works without one.

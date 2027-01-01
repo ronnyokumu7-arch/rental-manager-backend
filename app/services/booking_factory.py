@@ -29,7 +29,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import timeutils
-from app.core.db_locks import hold_car
+from app.core.db_locks import hold, hold_car
 from app.core.errors import (
     BadRequestError,
     ConflictError,
@@ -63,7 +63,6 @@ from app.services.pricing_prodriver import quote_prodriver
 from app.services.pricing_selfdrive import quote_selfdrive
 from app.services.pricing_wedding import quote_wedding
 from app.services.activity_logs.booking import BookingActivityLogger
-from app.services.activity_logs.client import ClientActivityLogger
 from app.services.activity_logs.vehicle import VehicleActivityLogger
 from app.partners.time_off import assert_no_time_off
 from app.services.car_hold import holds_car
@@ -203,6 +202,48 @@ async def _assert_vehicle_free(
             )
     # Days the car's owner (a partner) has off, approved by the agency.
     await assert_no_time_off(db, tenant_id=tenant_id, vehicle_id=vehicle_id, pickup=pickup, ret=ret, plate=plate)
+
+
+async def _assert_driver_free(
+    db: AsyncSession, *, tenant_id: int, driver: Optional[Driver],
+    pickup: datetime, ret: datetime,
+    exclude_booking_id: Optional[int] = None,
+    include_completed: bool = False,
+) -> None:
+    """A driver drives one car at a time (2027-01-01). Same rule as the car: confirmed
+    and running trips hold the driver, an unconfirmed one only until its pickup, and a
+    late trip keeps the driver busy until the car is back."""
+    if driver is None:
+        return
+    await hold(db, f"driver:{driver.id}")
+    now = timeutils.now_utc()
+    holding = holds_car(now)
+    if include_completed:
+        holding = or_(holding, Booking.status == BookingStatus.completed)
+    starts = func.coalesce(Booking.pickup_at, Booking.start_date)
+    ends = func.coalesce(Booking.scheduled_return_at, Booking.end_date)
+    overlap = and_(starts < ret, ends > pickup)
+    if pickup < now + timeutils.LATE_CAR_HOLD:
+        # Still out on a late trip: busy whatever the agreed return said.
+        overlap = or_(overlap, and_(Booking.status == BookingStatus.active, ends <= now, starts < ret))
+    stmt = select(Booking.booking_number, Vehicle.plate_number).join(
+        Vehicle, Vehicle.id == Booking.vehicle_id, isouter=True,
+    ).where(
+        Booking.driver_id == driver.id, Booking.tenant_id == tenant_id, holding, overlap,
+    )
+    if not include_completed:
+        stmt = stmt.where(Booking.is_archived == False)  # noqa: E712
+    if exclude_booking_id is not None:
+        stmt = stmt.where(Booking.id != exclude_booking_id)
+    clash = (await db.execute(stmt.limit(1))).first()
+    if clash:
+        number, plate = clash
+        where = " ".join(x for x in (plate, f"({number})" if number else None) if x) or "another car"
+        raise ConflictError(
+            title="Driver Already Booked",
+            message=f"{driver.full_name} is already driving {where} at that time. "
+                    "Choose another driver or change the times.",
+        )
 
 
 def _price(
@@ -403,6 +444,8 @@ async def quote_new(
     await _assert_vehicle_free(db, tenant_id=tenant_id, vehicle_id=vehicle_id,
                                pickup=pickup, ret=occupancy_end, plate=vehicle.plate_number,
                                include_completed=is_historical)
+    await _assert_driver_free(db, tenant_id=tenant_id, driver=driver, pickup=pickup, ret=occupancy_end,
+                              include_completed=is_historical)
 
     price = _price(service_type=service_type, vehicle=vehicle, driver=driver,
                    pickup=pickup, ret=occupancy_end, service_details=service_details,
@@ -465,6 +508,8 @@ async def create_booking(db: AsyncSession, intent: BookingCreate, user: User) ->
     await _assert_vehicle_free(db, tenant_id=user.tenant_id, vehicle_id=vehicle.id,
                                pickup=pickup, ret=occupancy_end, plate=vehicle.plate_number,
                                include_completed=intent.is_historical)
+    await _assert_driver_free(db, tenant_id=user.tenant_id, driver=driver, pickup=pickup, ret=occupancy_end,
+                              include_completed=intent.is_historical)
 
     is_ongoing_backfill = intent.is_historical and actual_return is None
     if is_ongoing_backfill and (
@@ -560,10 +605,6 @@ async def create_booking(db: AsyncSession, intent: BookingCreate, user: User) ->
         )
     except Exception as e:
         print(f"⚠️ Warning: Failed to log booking creation: {e}")
-    try:
-        await ClientActivityLogger.on_created(db=db, tenant_id=user.tenant_id, user_id=user.id, client=client)
-    except Exception as e:
-        print(f"⚠️ Warning: Failed to log client creation: {e}")
     await db.commit()
 
     await invalidate_booking_cache(user.tenant_id)
@@ -738,6 +779,10 @@ async def quote_change(
                                pickup=new_p, ret=new_r,
                                plate=vehicle.plate_number if vehicle else str(booking.vehicle_id),
                                exclude_booking_id=booking.id)
+    if booking.driver_id:
+        driver = (await db.execute(select(Driver).where(Driver.id == booking.driver_id))).scalars().first()
+        await _assert_driver_free(db, tenant_id=booking.tenant_id, driver=driver, pickup=new_p, ret=new_r,
+                                  exclude_booking_id=booking.id)
 
     re = await _reprice_change(db, booking, new_p, new_r)
     current_total = Decimal(booking.total_amount)

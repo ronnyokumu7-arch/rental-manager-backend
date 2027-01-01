@@ -45,7 +45,7 @@ from app.services import contract_versions
 from app.services.activity_log import ActivityLogService
 from app.services.booking_factory import (
     AIRPORT_TRANSFER, LIVE_STATUSES, PRO_DRIVER, SELFDRIVE, WEDDING,
-    _assert_vehicle_free, change_words,
+    _assert_driver_free, _assert_vehicle_free, change_words,
 )
 from app.services.booking_money import booking_money
 from app.services.contracts import new_car_checklist
@@ -249,6 +249,9 @@ async def _plan(db: AsyncSession, booking: Booking, data: dict, use_new_rate: Op
     if service == PRO_DRIVER and new_driver is None and {"service_type", "driver_id"} & changed.keys():
         raise BadRequestError(title="Driver Required",
                               message="Choose a staff driver for this chauffeur booking before continuing.")
+    if new_driver is not None and {"dates", "driver_id"} & changed.keys():
+        await _assert_driver_free(db, tenant_id=booking.tenant_id, driver=new_driver, pickup=new_p, ret=new_r,
+                                  exclude_booking_id=booking.id)
 
     # What the client is charged now: the invoices (after any discount), else the booking's price.
     money = await booking_money(db, booking)

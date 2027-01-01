@@ -177,6 +177,16 @@ async def create_client(
         )
     except Exception as e:
         logger.exception("Failed to trigger client creation notification")
+    # The activity feed's "New Client Added" belongs here, when a client is added
+    # (it used to be logged on every new booking instead, 2027-01-01).
+    try:
+        from app.services.activity_logs.client import ClientActivityLogger
+
+        await ClientActivityLogger.on_created(
+            db=db, tenant_id=db_client.tenant_id, user_id=current_user.id, client=db_client,
+        )
+    except Exception:
+        logger.exception("Failed to log client creation")
 
     try:
         await db.commit()
