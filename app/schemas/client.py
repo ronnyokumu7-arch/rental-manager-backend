@@ -296,6 +296,10 @@ class ClientOut(BaseModel):
     is_portal_user: bool = False
     last_login_at: Optional[datetime] = None
 
+    # Invited: made by "Invite client", not filled in yet (see models/clients.py)
+    is_invited: bool = False
+    invite_expires_at: Optional[datetime] = None
+
     is_archived: bool = False
     archived_at: Optional[datetime] = None
     

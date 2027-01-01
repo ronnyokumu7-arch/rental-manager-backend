@@ -10,16 +10,22 @@ logger = logging.getLogger(__name__)
 CACHE_TTL = 300
 
 
+def _key(tenant_id: Optional[int], archived: bool, invited: bool) -> str:
+    # Lists with Invited clients (the Clients page) are kept apart.
+    return f"clients:tenant_{tenant_id}:archived_{archived}" + (":invited" if invited else "")
+
+
 async def get_cached_client_list(
     tenant_id: Optional[int],
-    archived: bool = False
+    archived: bool = False,
+    invited: bool = False,
 ) -> Optional[List[dict]]:
     redis = await get_redis()
     if not redis:
         return None
 
     try:
-        cached = await redis.get(f"clients:tenant_{tenant_id}:archived_{archived}")
+        cached = await redis.get(_key(tenant_id, archived, invited))
         return deserialize_cache_list(cached) if cached else None
     except Exception as e:
         logger.warning(f"⚠️ Failed to read client cache: {e}")
@@ -29,7 +35,8 @@ async def get_cached_client_list(
 async def set_cached_client_list(
     tenant_id: Optional[int],
     archived: bool = False,
-    clients: Optional[List[Any]] = None
+    clients: Optional[List[Any]] = None,
+    invited: bool = False,
 ) -> None:
     redis = await get_redis()
     if not redis:
@@ -38,7 +45,7 @@ async def set_cached_client_list(
     try:
         data = [serialize_cache_item(c) for c in clients] if clients else []
         await redis.setex(
-            f"clients:tenant_{tenant_id}:archived_{archived}",
+            _key(tenant_id, archived, invited),
             CACHE_TTL,
             json.dumps(data)
         )

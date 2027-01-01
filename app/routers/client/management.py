@@ -33,6 +33,7 @@ from app.models.drivers import Driver, DriverEmploymentType
 from app.models.bookings import Booking, BookingStatus
 from app.schemas.client import ClientCreate, ClientOut, ClientUpdate, ClientDriverBlock
 from app.schemas.pagination import PaginatedResponse, paginate_items, paginate_cached_items
+from app.services.invited_clients import delete_invited_client
 from app.services.cache import get_cached_client_list, set_cached_client_list, invalidate_client_cache
 from app.services.client_identity import (
     collect_client_identity_conflicts,
@@ -297,19 +298,24 @@ async def list_clients(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_active_subscription),
     scope: TenantScope = Depends(get_tenant_scope),
+    include_invited: bool = Query(False, description="Also list Invited clients (the Clients page)"),
 ):
-    cached = await get_cached_client_list(scope.tenant_id, archived=False)
+    # Invited clients (link sent, not filled in) only show on the Clients
+    # page; every other list (bookings, search, dashboard) leaves them out.
+    cached = await get_cached_client_list(scope.tenant_id, archived=False, invited=include_invited)
     if cached is not None:
         return paginate_cached_items(cached, page=page, page_size=page_size)
 
     stmt = select(Client).where(Client.is_archived == False)
+    if not include_invited:
+        stmt = stmt.where(Client.is_invited.is_(False))
     if scope.tenant_id is not None:
         stmt = stmt.where(Client.tenant_id == scope.tenant_id)
     stmt = stmt.order_by(Client.created_at.desc())
 
     result = await db.execute(stmt)
     clients = result.scalars().all()
-    await set_cached_client_list(scope.tenant_id, archived=False, clients=clients)
+    await set_cached_client_list(scope.tenant_id, archived=False, clients=clients, invited=include_invited)
 
     return paginate_items(clients, total=len(clients), page=page, page_size=page_size)
 
@@ -535,6 +541,8 @@ async def archive_client(
     current_user: User = Depends(require_active_subscription),
 ):
     client = await get_authorized_client_async(client_id, current_user, db)
+    if client.is_invited:
+        raise BadRequestError(title="Still Invited", message="This client hasn't filled in their link yet. Delete them instead.")
     if client.is_archived:
         raise BadRequestError(title="Already Archived", message="This client is already archived.")
 
@@ -575,6 +583,13 @@ async def delete_client(
     current_user: User = Depends(require_active_subscription),
 ):
     client = await get_authorized_client_async(client_id, current_user, db)
+    if client.is_invited:
+        # Never filled in their link: no bookings or documents, delete for good.
+        tenant_id = client.tenant_id
+        await delete_invited_client(db, client)
+        await db.commit()
+        await invalidate_client_cache(tenant_id)
+        return None
     if not client.is_archived:
         raise BadRequestError(title="Archive First", message="Archive this client before deleting them.")
 

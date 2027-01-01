@@ -22,8 +22,6 @@
   - After acceptance, invite-created clients are indistinguishable from
     manually-created ones, and the KYC gate passes cleanly.
 """
-import secrets
-from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, File, Query, Request, UploadFile, status
 from sqlalchemy import select, update
@@ -70,6 +68,16 @@ from app.services.document_security import (
     ingest_document,
 )
 from app.services.storage import delete_file
+from app.services.invited_clients import (
+    adopt_legacy_invite_documents as _adopt_legacy_invite_documents,
+    assert_invited,
+    create_invited_client,
+    invite_documents as _invite_documents,
+    open_links,
+    release_invite_files,
+    renew_invite,
+)
+from app.routers.client._helpers import get_authorized_client_async
 from app.services.cache import invalidate_client_cache
 
 router = APIRouter()
@@ -107,37 +115,6 @@ _PDF_ALLOWED_FIELDS = {
 def _assert_upload_content_type(file: UploadFile, *, allow_pdf: bool) -> None:
     """Content-type guard: docs allow images+PDF; avatar images only."""
     assert_allowed_content_type(file.content_type, allow_pdf=allow_pdf)
-
-
-async def _adopt_legacy_invite_documents(db: AsyncSession, invite: ClientInvite) -> None:
-    """
-    Uploads made before invite documents had their own owner type were
-    registered as ('client', invite.id), a number that can belong to a real
-    client. Move exactly those rows (matched by this invite's own file URLs)
-    over to the invite so they can never touch that client.
-    """
-    urls = [url for url in (invite.uploaded_files or {}).values() if url]
-    if not urls:
-        return
-    await db.execute(
-        update(DocumentRegistry)
-        .where(
-            DocumentRegistry.tenant_id == invite.tenant_id,
-            DocumentRegistry.owner_type == "client",
-            DocumentRegistry.owner_id == invite.id,
-            DocumentRegistry.file_ref.in_(urls),
-        )
-        .values(owner_type=INVITE_OWNER_TYPE)
-    )
-
-
-def _invite_documents(invite: ClientInvite):
-    """Registry rows owned by this invite, always inside its own agency."""
-    return (
-        DocumentRegistry.tenant_id == invite.tenant_id,
-        DocumentRegistry.owner_type == INVITE_OWNER_TYPE,
-        DocumentRegistry.owner_id == invite.id,
-    )
 
 
 def _conflict_error(conflicts, title: str = "Duplicate Client Details") -> ConflictError:
@@ -185,17 +162,65 @@ async def create_invite(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_active_subscription),
 ):
-    """✅ Generate a single-use onboarding link for this tenant."""
-    invite = ClientInvite(
-        tenant_id=current_user.tenant_id,
-        token=secrets.token_urlsafe(32),
-        status=ClientInviteStatus.pending,
-        expires_at=datetime.now(timezone.utc) + timedelta(days=payload.ttl_days),
-        expected_name=payload.expected_name,
-        expected_phone=payload.expected_phone,
-    )
-    db.add(invite)
-    await db.commit()
+    """✅ Invite a client: makes an "Invited" client row (first name, last
+    name, phone) and its single-use onboarding link."""
+    try:
+        invite = await create_invited_client(db, current_user.tenant_id, payload)
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise ConflictError(
+            title="Already on File",
+            message="A client with this phone number already exists.",
+        )
+    await invalidate_client_cache(current_user.tenant_id)
+    await set_rls_context(db, tenant_id=current_user.tenant_id, user_id=current_user.id)
+    await db.refresh(invite)
+    return invite
+
+
+@router.get("/clients/{client_id}/invite", response_model=ClientInviteOut)
+@limiter.limit("60/minute")
+async def get_client_invite(
+    request: Request,
+    client_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_active_subscription),
+):
+    """The current link of an Invited client (it may have expired)."""
+    client = await get_authorized_client_async(client_id, current_user, db)
+    assert_invited(client)
+    links = await open_links(db, client)
+    if not links:
+        raise NotFoundError(
+            title="No Link",
+            message="This client has no invite link. Make a new one.",
+        )
+    return links[0]
+
+
+@router.post("/clients/{client_id}/invite", response_model=ClientInviteOut, status_code=status.HTTP_201_CREATED)
+@limiter.limit("20/minute")
+async def renew_client_invite(
+    request: Request,
+    client_id: int,
+    payload: ClientInviteCreate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_active_subscription),
+):
+    """A new link for an Invited client, with the name and phone as typed
+    now. Their old link stops working."""
+    client = await get_authorized_client_async(client_id, current_user, db)
+    try:
+        invite = await renew_invite(db, client, payload)
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise ConflictError(
+            title="Already on File",
+            message="A client with this phone number already exists.",
+        )
+    await invalidate_client_cache(current_user.tenant_id)
     await set_rls_context(db, tenant_id=current_user.tenant_id, user_id=current_user.id)
     await db.refresh(invite)
     return invite
@@ -244,25 +269,10 @@ async def revoke_invite(
             message="This invite was already used and cannot be revoked.",
         )
 
-    # ✅ ORPHAN CLEANUP — covers all six slots now (client + driver docs)
-    uploaded = dict(invite.uploaded_files or {})
-    for field, url in uploaded.items():
-        try:
-            delete_file(url, tenant_id=invite.tenant_id)
-        except Exception:
-            pass
-
-    # ✅ Release the invite's documents: the files are gone, so the person
-    #    must be free to send the same documents through a new link.
-    await _adopt_legacy_invite_documents(db, invite)
-    await db.execute(
-        update(DocumentRegistry)
-        .where(*_invite_documents(invite), DocumentRegistry.is_active.is_(True))
-        .values(is_active=False)
-    )
+    # ✅ ORPHAN CLEANUP: delete uploaded files, free the documents
+    await release_invite_files(db, invite)
 
     invite.status = ClientInviteStatus.revoked
-    invite.uploaded_files = None
     await db.commit()
     return success(
         title="Invite Revoked",
@@ -295,12 +305,23 @@ async def preview_invite(
 
     tenant = invite.tenant
     profile = tenant.profile if tenant else None
+    # The Invited row's name and phone start the form (the person can change them).
+    invited = None
+    if invite.client_id:
+        invited = (await db.execute(select(Client).where(
+            Client.id == invite.client_id,
+            Client.tenant_id == invite.tenant_id,
+            Client.is_invited.is_(True),
+        ))).scalars().first()
     return PublicInvitePreviewOut(
         tenant_name=tenant.name if tenant else "the agency",
         tenant_logo_url=profile.logo_url if profile else None,
         tenant_phone=profile.phone if profile else None,
         tenant_email=profile.email if profile else None,
         expires_at=invite.expires_at,
+        first_name=invited.first_name if invited else None,
+        last_name=invited.last_name if invited else None,
+        phone=invited.phone if invited else None,
     )
 
 
@@ -339,6 +360,21 @@ async def submit_invite(
     _invite_live_or_raise(invite)
     await set_rls_context(db, tenant_id=invite.tenant_id)
 
+    # The Invited row this link fills in (none on older and quotation links).
+    invited = None
+    if invite.client_id:
+        invited = (await db.execute(select(Client).where(
+            Client.id == invite.client_id,
+            Client.tenant_id == invite.tenant_id,
+            Client.is_invited.is_(True),
+        ).with_for_update())).scalars().first()
+        if invited is None:
+            raise GoneError(
+                title="Invite Already Used or Revoked",
+                message="This invite has already been used or was revoked. Ask the agency for a new link.",
+                action=_PUBLIC_HOME,
+            )
+
     # 1) CROSS-ENTITY IDENTITY CHECKS
     conflicts = await collect_client_identity_conflicts(
         db,
@@ -348,6 +384,7 @@ async def submit_invite(
         id_type=payload.id_type,
         id_number=payload.id_number,
         dl_number=payload.dl_number,
+        exclude_client_id=invited.id if invited else None,
     )
     if conflicts:
         raise _conflict_error(conflicts)
@@ -376,6 +413,7 @@ async def submit_invite(
         invite.tenant_id,
         own_phone=payload.phone,
         next_of_kin_phone=payload.next_of_kin_phone,
+        exclude_client_id=invited.id if invited else None,
     )
 
     # 3) Optional legacy uploads. Documents are never required at intake;
@@ -411,14 +449,25 @@ async def submit_invite(
         if "driver_dl_front" in uploaded_files:
             client_data["driver_dl_image_front"] = uploaded_files["driver_dl_front"]
 
-    client = Client(
-        tenant_id=invite.tenant_id,
-        status=ClientStatus.pending,
-        is_flagged=is_flagged,
-        flag_notes=flag_notes,
-        **client_data,
-    )
-    db.add(client)
+    if invited is not None:
+        # Fill in the Invited row: it becomes a normal pending client.
+        client = invited
+        for field, value in client_data.items():
+            setattr(client, field, value)
+        client.status = ClientStatus.pending
+        client.is_flagged = is_flagged
+        client.flag_notes = flag_notes
+        client.is_invited = False
+        client.invite_expires_at = None
+    else:
+        client = Client(
+            tenant_id=invite.tenant_id,
+            status=ClientStatus.pending,
+            is_flagged=is_flagged,
+            flag_notes=flag_notes,
+            **client_data,
+        )
+        db.add(client)
 
     try:
         await db.flush()

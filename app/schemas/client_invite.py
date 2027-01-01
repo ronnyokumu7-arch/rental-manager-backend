@@ -6,38 +6,37 @@ from pydantic import BaseModel, Field, field_validator
 
 from app.models.client_invite import ClientInviteStatus
 from app.models.clients import IdType
-from app.core.phone import check_phone
+from app.core.phone import require_phone
 from app.schemas.client import ClientBase
 
 
 class ClientInviteCreate(BaseModel):
     """
-    Tenant requests a single-use onboarding link.
-    (Empty body is valid — ttl defaults to 7 days.)
-
-    ✅ expected_name / expected_phone are OPTIONAL and informational only:
-    they tell the tenant WHO they're expecting. Never enforced at intake.
+    Tenant invites a client: first name, last name and phone are required,
+    and the invite creates an "Invited" client row with them straight away.
+    The person can correct them when they fill in the link. The same body
+    gives an Invited row a new link (with any corrections).
     """
     ttl_days: int = Field(
         default=7, ge=1, le=30,
         description="How many days the link stays valid (1–30)",
     )
-    expected_name: Optional[str] = Field(default=None, max_length=255)
-    expected_phone: Optional[str] = Field(default=None, max_length=50)
+    first_name: str = Field(..., min_length=1, max_length=120)
+    last_name: str = Field(..., min_length=1, max_length=120)
+    phone: str = Field(..., max_length=50)
 
-    @field_validator("expected_name", "expected_phone")
+    @field_validator("first_name", "last_name")
     @classmethod
-    def _blank_to_none(cls, v: Optional[str]) -> Optional[str]:
-        """Treat empty strings as absent (clean NULLs in the DB)."""
-        if v is None:
-            return None
-        v = v.strip()
-        return v or None
+    def _normalize_names(cls, v: str) -> str:
+        v = " ".join(v.split())
+        if not v:
+            raise ValueError("Enter a name.")
+        return v
 
-    @field_validator("expected_phone")
+    @field_validator("phone")
     @classmethod
-    def _check_phones(cls, v):
-        return check_phone(v)
+    def _check_phone(cls, v: str) -> str:
+        return require_phone(v)
 
 
 class ClientInviteOut(BaseModel):
@@ -59,6 +58,7 @@ class ClientInviteOut(BaseModel):
     expected_name: Optional[str] = None     # ✅ who we're expecting
     expected_phone: Optional[str] = None    # ✅ who we're expecting
     accepted_client_id: Optional[int] = None
+    client_id: Optional[int] = None          # the Invited client row
     created_at: datetime
     is_expired: bool = False
     is_live: bool = False
@@ -81,6 +81,11 @@ class PublicInvitePreviewOut(BaseModel):
     tenant_phone: Optional[str] = None
     tenant_email: Optional[str] = None
     expires_at: datetime
+    # What the agency typed when inviting, to start the form with. Only the
+    # person holding the link sees it, and they can change it.
+    first_name: Optional[str] = None
+    last_name: Optional[str] = None
+    phone: Optional[str] = None
 
 
 class ClientIntakeCreate(ClientBase):

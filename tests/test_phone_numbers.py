@@ -349,7 +349,7 @@ def test_client_form_saves_the_standard_number_and_refuses_a_short_one():
     ("app.schemas.tenant:TenantUpdate", "admin_phone"),
     ("app.schemas.tenant_profile:TenantProfileUpdate", "airtel_number"),
     ("app.schemas.platform_settings:PlatformSettingsUpdate", "platform_phone"),
-    ("app.schemas.client_invite:ClientInviteCreate", "expected_phone"),
+    ("app.schemas.client_invite:ClientInviteCreate", "phone"),
     ("app.partners.schemas:PartnerContactIn", "phone_number"),
     ("app.partners.agency.schemas:PartnerUpdateIn", "mpesa_phone"),
     ("app.routers.client_portal:PortalProfileUpdate", "next_of_kin_phone"),
@@ -361,6 +361,7 @@ def test_every_phone_form_field_is_checked(schema, field):
     cls = getattr(importlib.import_module(module), name)
     base = {
         "UserInviteCreate": {"full_name": "Amina Otieno"},
+        "ClientInviteCreate": {"first_name": "Amina", "last_name": "Otieno"},
         "PlatformSettingsUpdate": {"commission_amount": "100", "grace_period_days": 3},
         "VettingDrivingDetails": {"driving_arrangement": "chauffeur"},
     }.get(name, {})

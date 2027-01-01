@@ -218,6 +218,11 @@ async def start_client_verification(
     scope: TenantScope = Depends(require_mutation_tenant_scope),
 ):
     client = await _resolve_vetting_target(db, "client", client_id, scope.tenant_id)
+    if getattr(client, "is_invited", False):
+        raise BadRequestError(
+            title="Still Invited",
+            message="This client hasn't filled in their invite link yet. Share it again first.",
+        )
     
     token = _generate_token()
     client.verification_token = token

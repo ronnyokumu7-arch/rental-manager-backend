@@ -55,6 +55,14 @@ class ClientInvite(Base, AuditMixin):
     expected_name = Column(String(255), nullable=True)
     expected_phone = Column(String(50), nullable=True)
 
+    # The Invited client row this link fills in (deleting the row deletes
+    # its links). Empty on links made before invites became rows, and on
+    # links made when a quotation is accepted.
+    client_id = Column(
+        Integer, ForeignKey("clients.id", ondelete="CASCADE"),
+        nullable=True, index=True,
+    )
+
     # The client this invite onboarded (SET NULL if client later deleted)
     accepted_client_id = Column(
         Integer, ForeignKey("clients.id", ondelete="SET NULL"),
@@ -69,6 +77,7 @@ class ClientInvite(Base, AuditMixin):
 
     tenant = relationship("Tenant", backref="client_invites")
     accepted_client = relationship("Client", foreign_keys=[accepted_client_id])
+    client = relationship("Client", foreign_keys=[client_id])
 
     __table_args__ = (
         # Tenant's invite list with status chips

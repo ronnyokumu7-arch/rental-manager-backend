@@ -139,6 +139,13 @@ class Client(Base, AuditMixin):
     # Nullable to support legacy clients who haven't been invited to the portal yet.
     password_hash = Column(String(255), nullable=True)
     is_portal_user = Column(Boolean, nullable=False, default=False, server_default="false")
+
+    # ✅ INVITED: made by "Invite client" with just a name and phone. Stays
+    # true until the person fills in their link; such rows can't be booked,
+    # vetted or archived, only shared again or deleted. invite_expires_at is
+    # when the current link stops working (the row goes 7 days after that).
+    is_invited = Column(Boolean, nullable=False, default=False, server_default="false")
+    invite_expires_at = Column(DateTime(timezone=True), nullable=True)
     last_login_at = Column(DateTime(timezone=True), nullable=True)
     # Portal passes issued before this are refused: set on sign-out, password change
     # and account setup, so one sign-out ends the portal on every device at once.

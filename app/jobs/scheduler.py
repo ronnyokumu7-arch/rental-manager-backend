@@ -104,6 +104,17 @@ def start_scheduler():
         logger.error("Could not import quotation expiry job: %s", e, exc_info=True)
 
     try:
+        from app.jobs.client_invite_jobs import purge_stale_invites
+        jobs_to_register.append((
+            purge_stale_invites,
+            CronTrigger(hour=2, minute=15),
+            "client_invite_purge",
+            "Delete Invited clients 7 days after their link expired",
+        ))
+    except Exception as e:
+        logger.error("Could not import client invite job: %s", e, exc_info=True)
+
+    try:
         from app.jobs.booking_jobs import run_booking_auto_archive
         jobs_to_register.append((
             run_booking_auto_archive,
