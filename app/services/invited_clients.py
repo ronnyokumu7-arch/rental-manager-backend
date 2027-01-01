@@ -143,6 +143,33 @@ async def create_invited_client(
     return invite
 
 
+async def invited_row_for_quotation(
+    db: AsyncSession, tenant_id: int, client_name: str, phone: str, expires_at: datetime
+) -> Client | None:
+    """When a quotation is accepted by someone not on file yet, they show on
+    the Clients list as Invited (their quotation link fills the row in).
+    None when the phone already belongs to someone: the link then works as
+    before, without a row. Doesn't commit."""
+    conflicts = await collect_client_identity_conflicts(db, tenant_id, phone=phone)
+    if conflicts:
+        return None
+    parts = " ".join((client_name or "").split()).split(" ")
+    first, last = parts[0], " ".join(parts[1:])
+    client = Client(
+        tenant_id=tenant_id,
+        first_name=first or None,
+        last_name=last or None,
+        full_name=" ".join(parts).strip() or phone,
+        phone=phone,
+        status=ClientStatus.pending,
+        is_invited=True,
+        invite_expires_at=expires_at,
+    )
+    db.add(client)
+    await db.flush()
+    return client
+
+
 def assert_invited(client: Client) -> None:
     if not client.is_invited:
         raise BadRequestError(

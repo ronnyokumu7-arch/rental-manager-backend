@@ -504,9 +504,19 @@ async def submit_invite(
         invite.status = ClientInviteStatus.accepted
         invite.accepted_client_id = client.id
         invite.uploaded_files = None
+        # The quotation this person accepted: its link, or (after a New link)
+        # any earlier link of the same Invited row.
+        quote_tokens = [token]
+        if invited is not None:
+            quote_tokens += (await db.execute(
+                select(ClientInvite.token).where(
+                    ClientInvite.client_id == invited.id,
+                    ClientInvite.tenant_id == invite.tenant_id,
+                )
+            )).scalars().all()
         quotation = (await db.execute(
             select(Quotation).where(
-                Quotation.share_token == token,
+                Quotation.share_token.in_(quote_tokens),
                 Quotation.tenant_id == invite.tenant_id,
                 Quotation.status == QuotationStatus.accepted,
             ).with_for_update()

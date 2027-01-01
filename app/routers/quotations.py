@@ -22,7 +22,8 @@ from app.models.tenants import Tenant
 from app.models.users import User
 from app.schemas.quotation import QuotationCreate, QuotationOut, PublicQuotationOut
 from app.services import booking_factory
-from app.services.cache import invalidate_booking_cache
+from app.services.cache import invalidate_booking_cache, invalidate_client_cache
+from app.services.invited_clients import invited_row_for_quotation
 from app.services.number_generator import generate_document_number
 from app.models.vehicles import Vehicle
 
@@ -173,6 +174,12 @@ async def accept_public_quotation(request: Request, token: str, db: AsyncSession
     if quotation.client_id is None:
         invite = (await db.execute(select(ClientInvite).where(ClientInvite.token == token))).scalars().first()
         if invite is None:
+            # Not on file yet: they show on the Clients list as Invited until
+            # they fill in their details through this quotation's link.
+            invited = await invited_row_for_quotation(
+                db, quotation.tenant_id, quotation.client_name, quotation.client_phone,
+                quotation.share_token_expires_at,
+            )
             invite = ClientInvite(
                 tenant_id=quotation.tenant_id,
                 token=token,
@@ -180,11 +187,13 @@ async def accept_public_quotation(request: Request, token: str, db: AsyncSession
                 expires_at=quotation.share_token_expires_at,
                 expected_name=quotation.client_name,
                 expected_phone=quotation.client_phone,
+                client_id=invited.id if invited else None,
             )
             db.add(invite)
     tenant_id = quotation.tenant_id
     await db.commit()
     await invalidate_booking_cache(tenant_id)
+    await invalidate_client_cache(tenant_id)
     return await view_public_quotation(request, token, db)
 
 

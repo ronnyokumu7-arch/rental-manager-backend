@@ -267,3 +267,85 @@ async def test_daily_clean_up(db):
     assert await _client(db, kept_id) is not None
     left = set((await db.execute(select(ClientInvite.token))).scalars())
     assert left == {kept_token, "quote-token", "used"}
+
+
+# ── Accepted quotations (gap fix 2027-01-01) ────────────────────────────────
+
+async def _quote(db, phone="+254788000111", token="quote-tok", name="Lucy Akinyi Otieno"):
+    from app.models.quotations import Quotation, QuotationStatus
+    from app.models.vehicles import Vehicle
+
+    if not (await db.execute(select(Vehicle).where(Vehicle.id == 1))).scalars().first():
+        db.add(Vehicle(id=1, tenant_id=1, make="Toyota", model="Axio", year=2018, plate_number="KAA 001A"))
+        await db.commit()
+    db.add(Quotation(tenant_id=1, vehicle_id=1, quotation_number=f"Q-{token}", share_token=token,
+                     status=QuotationStatus.sent, share_token_expires_at=NOW + timedelta(days=30),
+                     client_name=name, client_phone=phone, pickup_at=NOW + timedelta(days=3),
+                     scheduled_return_at=NOW + timedelta(days=5), daily_rate=1000, amount_due=2000))
+    await db.commit()
+
+
+async def _accept(db, token):
+    from app.routers import quotations
+
+    # Accepting commits first; only the page view it returns afterwards needs
+    # tables this test doesn't make, so an error there is ignored. The checks
+    # below read what the acceptance saved.
+    try:
+        await quotations.accept_public_quotation.__wrapped__(request=_request(), token=token, db=db)
+    except Exception:
+        await db.rollback()
+
+
+@pytest.mark.asyncio
+async def test_accepted_quote_shows_the_person_as_invited(db):
+    from app.models.client_invite import ClientInvite
+
+    await _quote(db)
+    await _accept(db, "quote-tok")
+    db.expire_all()
+    link = (await db.execute(select(ClientInvite).where(ClientInvite.token == "quote-tok"))).scalars().first()
+    assert link is not None and link.client_id is not None
+    row = await _client(db, link.client_id)
+    assert row.is_invited and (row.first_name, row.last_name) == ("Lucy", "Akinyi Otieno")
+    assert row.phone == "+254788000111"
+    assert row.id in await _list(db, include_invited=True)
+
+
+@pytest.mark.asyncio
+async def test_accepted_quote_for_a_known_phone_makes_no_row(db):
+    from app.models.client_invite import ClientInvite
+    from app.models.clients import Client
+
+    before = (await db.execute(select(func.count()).select_from(Client))).scalar()
+    await _quote(db, phone="+254700000001")  # Jane's number
+    await _accept(db, "quote-tok")
+    db.expire_all()
+    link = (await db.execute(select(ClientInvite).where(ClientInvite.token == "quote-tok"))).scalars().first()
+    assert link is not None and link.client_id is None
+    assert (await db.execute(select(func.count()).select_from(Client))).scalar() == before
+
+
+@pytest.mark.asyncio
+async def test_new_link_keeps_the_quote_connected(db):
+    from app.models.client_invite import ClientInvite
+    from app.models.quotations import Quotation
+    from app.routers import client_invites
+    from app.schemas.client_invite import ClientIntakeCreate
+
+    await _quote(db)
+    await _accept(db, "quote-tok")
+    db.expire_all()
+    client_id = (await db.execute(select(ClientInvite.client_id).where(ClientInvite.token == "quote-tok"))).scalar()
+    new = await client_invites.renew_client_invite.__wrapped__(
+        request=_request(), client_id=client_id, db=db, current_user=_staff(),
+        payload=_invite_body(first="Lucy", last="Otieno", phone="0788 000 111"))
+    new_token = new.token
+    await client_invites.submit_invite.__wrapped__(
+        request=_request(), token=new_token, db=db,
+        payload=ClientIntakeCreate(first_name="Lucy", last_name="Otieno", phone="0788 000 111",
+                                   id_type="national_id", id_number="30999888"))
+    db.expire_all()
+    quote = (await db.execute(select(Quotation).where(Quotation.share_token == "quote-tok"))).scalars().first()
+    assert quote.client_id == client_id
+    assert not (await _client(db, client_id)).is_invited
