@@ -108,3 +108,4 @@ __all__ = [
 from app.models.quotations import Quotation, QuotationStatus
 from app.models.agency_requests import AgencyRequest
 from app.models.client_login_code import ClientLoginCode, ClientTrustedDevice
+from app.companies.models import Company, CompanyContact, CompanyDocument, CompanyMember

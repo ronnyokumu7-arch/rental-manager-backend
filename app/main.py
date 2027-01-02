@@ -79,6 +79,7 @@ from app.website.staff_router import router as website_staff_router
 from app.car_share.router import router as car_share_public_router
 from app.car_share.staff_router import catalogue_router as car_catalogue_staff_router
 from app.car_share.staff_router import router as car_share_staff_router
+from app.companies.router import router as companies_router
 from app.realtime.router import router as live_router
 from app.realtime.hub import hub as live_hub, listen_dsn
 
@@ -276,6 +277,7 @@ app.include_router(website_staff_router, prefix="/api/v1")
 # Share links for single cars: public page and staff side.
 app.include_router(car_share_public_router, prefix="/api/v1")
 app.include_router(car_share_staff_router, prefix="/api/v1")
+app.include_router(companies_router, prefix="/api/v1")  # Corporate clients
 app.include_router(car_catalogue_staff_router, prefix="/api/v1")
 # Live change streams for every portal (Server-Sent Events).
 app.include_router(live_router, prefix="/api/v1")

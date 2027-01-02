@@ -84,6 +84,11 @@ TRACKED: dict[str, str] = {
     "partner_notifications": "partner_notifications",
     # Requests from the agency's own website (website_keys hold secrets: not announced).
     "website_enquiries": "website_enquiries",
+    # Corporate clients: the company, its contacts, documents and staff drivers.
+    "companies": "companies",
+    "company_contacts": "companies",
+    "company_documents": "companies",
+    "company_members": "companies",
 }
 
 # Short keys keep payloads small: kind, id, tenant, client, partner, booking, user.
