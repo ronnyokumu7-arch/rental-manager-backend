@@ -17,6 +17,7 @@ from app.db.database import AuditMixin, Base
 
 class ChargeKind(str, enum.Enum):
     late_return = "late_return"
+    overtime = "overtime"      # a chauffeur's driver working past the agreed hours
     fuel = "fuel"
     damage = "damage"
     cleaning = "cleaning"
@@ -27,6 +28,7 @@ class ChargeKind(str, enum.Enum):
 
 CHARGE_LABELS = {
     ChargeKind.late_return.value: "Late return",
+    ChargeKind.overtime.value: "Overtime",
     ChargeKind.fuel.value: "Fuel",
     ChargeKind.damage.value: "Damage",
     ChargeKind.cleaning.value: "Cleaning",

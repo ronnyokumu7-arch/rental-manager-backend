@@ -14,6 +14,16 @@ The agreed rates live in the booking's service_details:
   car_rate       the agreed car rate per day
   car_rate_file  the car's rate on file when it was agreed
   driver_rate    the agreed driver fee per day
+  overtime_rate  the agreed driver overtime per hour, for the extra hours
+  night_rate     the agreed driver night allowance, per night away
+and the counts staff type (user decisions 2027-01-02; the system never counts them):
+  extra_hours    hours agreed up front beyond the driver's day
+  nights         nights the driver spends away
+The driver's fees (per day, overtime, nights) are prefilled from the driver's profile and
+are always the agreed fee: never a discount. A client's own driver costs nothing.
+Bookings priced per day before overtime_rate was kept charge extra hours at the
+driver's overtime fee on file, as before. The old fixed "24-Hour Booking" fee
+(accommodation_fee) stays on the bookings that have it.
 A chauffeur booking without driver_rate is from before (one "12-hour package" price)
 and keeps its old price and behaviour.
 """
@@ -31,7 +41,8 @@ from app.core.money import whole
 from app.services.pricing_selfdrive import compute_billable_days
 
 ZERO = Decimal(0)
-RATE_KEYS = ("car_rate", "car_rate_file", "driver_rate")
+RATE_KEYS = ("car_rate", "car_rate_file", "driver_rate", "overtime_rate", "night_rate")
+COUNT_KEYS = ("extra_hours", "nights")
 
 
 @dataclass
@@ -39,6 +50,9 @@ class Rates:
     car: Decimal          # agreed car rate per day
     car_file: Decimal     # the car's rate on file when agreed
     driver: Decimal       # agreed driver fee per day
+    # None: a booking priced per day before these were kept (left as it was).
+    overtime: Optional[Decimal] = None   # agreed overtime per hour
+    night: Optional[Decimal] = None      # agreed night allowance per night
 
     @property
     def car_charged(self) -> Decimal:
@@ -63,34 +77,74 @@ def rates(details: Optional[dict]) -> Optional[Rates]:
     if d.get("driver_rate") is None:
         return None
     car_file = _num(d.get("car_rate_file") or 0)
-    return Rates(car=_num(d.get("car_rate", car_file)), car_file=car_file, driver=_num(d["driver_rate"]))
+    kept = lambda key: None if d.get(key) in (None, "") else _num(d[key])
+    return Rates(car=_num(d.get("car_rate", car_file)), car_file=car_file, driver=_num(d["driver_rate"]),
+                 overtime=kept("overtime_rate"), night=kept("night_rate"))
+
+
+def _count(value: Any, label: str) -> int:
+    """A count staff typed (hours, nights): a whole number, 0 or more."""
+    if value is None or str(value).strip() == "":
+        return 0
+    try:
+        number = Decimal(str(value).strip())
+    except (InvalidOperation, ValueError):
+        number = Decimal(-1)
+    if number < 0 or number != number.to_integral_value():
+        raise ValueError(f"Type the {label} as a whole number")
+    return int(number)
+
+
+def counts(details: Optional[dict]) -> tuple[int, int]:
+    """(extra hours, nights away) of a booking."""
+    d = details or {}
+    return _count(d.get("extra_hours"), "extra hours"), _count(d.get("nights"), "nights away")
 
 
 def agree(details: Optional[dict], *, car_file: Decimal, driver_file: Decimal,
+          overtime_file: Decimal = ZERO, night_file: Decimal = ZERO,
           keep: Optional[Rates] = None, new_car: bool = False) -> dict:
     """service_details with the agreed rates filled in. Rates typed in `details` win;
     otherwise `keep` (the booking's rates so far), otherwise the rates on file.
     new_car: the car changed, so its rate on file is the new car's."""
     d = dict(details or {})
     car_file = whole(car_file)
-    car = d.get("car_rate")
-    driver = d.get("driver_rate")
-    if car is not None and str(car).strip() == "":
-        car = None
-    if driver is not None and str(driver).strip() == "":
-        driver = None
+
+    def sent(key: str) -> Any:
+        value = d.get(key)
+        return None if value is None or str(value).strip() == "" else value
+
+    car, driver, overtime, night = (sent(k) for k in ("car_rate", "driver_rate", "overtime_rate", "night_rate"))
     text = lambda v: format(whole(Decimal(v)).normalize(), "f")   # whole shillings, "5000"
     d["car_rate_file"] = text(car_file if keep is None or new_car or car is not None else keep.car_file)
     d["car_rate"] = text(_num(car) if car is not None else (keep.car if keep else car_file))
     d["driver_rate"] = text(_num(driver) if driver is not None else (keep.driver if keep else driver_file))
-    for key in ("car_rate", "driver_rate"):
-        if Decimal(d[key]) < 0:
+    # Overtime and nights: typed, else the booking's own, else the driver's. A booking
+    # priced before they were kept gets them only when typed (nothing else of it moves).
+    for key, typed, kept, on_file in (("overtime_rate", overtime, keep.overtime if keep else None, overtime_file),
+                                      ("night_rate", night, keep.night if keep else None, night_file)):
+        if typed is not None:
+            d[key] = text(_num(typed))
+        elif kept is not None or keep is None:
+            d[key] = text(kept if kept is not None else on_file)
+        else:
+            d.pop(key, None)
+    for key in ("car_rate", "driver_rate", "overtime_rate", "night_rate"):
+        if key in d and Decimal(d[key]) < 0:
             raise ValueError("A rate can't be below zero")
+    hours, nights = counts(d)
+    for key, value in (("extra_hours", hours), ("nights", nights)):
+        if key in d and str(d[key]).strip() != str(value):
+            d[key] = value     # "3" typed → 3; an empty box → 0
     return d
 
 
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+
 def _days_text(days: int) -> str:
-    return f"{days} day" if days == 1 else f"{days} days"
+    return _plural(days, "day")
 
 
 @dataclass
@@ -116,13 +170,18 @@ def price(pickup: datetime, ret: datetime, r: Rates, details: Optional[dict], *,
     if driver > 0:
         lines.append({"description": "Driver", "quantity": f"{_days_text(days)} × {r.driver:,.0f}", "amount": driver})
     gross = car + driver
-    hours = int(d.get("extra_hours") or 0)
-    if hours < 0:
-        raise ValueError("Extra hours can't be below zero")
-    if hours and overtime_rate > 0:
-        extra = whole(Decimal(hours) * Decimal(overtime_rate))
-        lines.append({"description": "Overtime / Extra Hours", "quantity": f"{hours} hour(s)", "amount": extra})
+    hours, nights = counts(d)
+    per_hour = r.overtime if r.overtime is not None else whole(Decimal(overtime_rate or 0))
+    if hours and per_hour > 0:
+        extra = whole(hours * per_hour)
+        lines.append({"description": "Extra hours", "quantity": f"{_plural(hours, 'hour')} × {per_hour:,.0f}",
+                      "amount": extra})
         gross += extra
+    if nights and (r.night or ZERO) > 0:
+        away = whole(nights * r.night)
+        lines.append({"description": "Driver nights away",
+                      "quantity": f"{_plural(nights, 'night')} × {r.night:,.0f}", "amount": away})
+        gross += away
     for key, label in (("accommodation_fee", "Driver Accommodation Fee"), ("toll_fees", "Toll Fees"),
                        ("parking_fees", "Parking Fees")):
         fee = _num(d.get(key) or 0)

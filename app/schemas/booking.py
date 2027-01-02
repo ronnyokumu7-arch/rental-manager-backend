@@ -269,6 +269,8 @@ class ChauffeurRatesOut(BaseModel):
     car_rate: Decimal
     car_rate_file: Decimal
     driver_rate: Decimal
+    overtime_rate: Optional[Decimal] = None
+    night_rate: Optional[Decimal] = None
 
 
 class BookingQuoteOut(BaseModel):

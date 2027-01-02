@@ -272,25 +272,31 @@ async def _plan(db: AsyncSession, booking: Booking, data: dict, use_new_rate: Op
     gross_delta, discount_diff = ZERO, ZERO
     old_rates = chauffeur.rates(booking.service_details) if old_service == PRO_DRIVER else None
     sent = changed.get("service_details")
-    typed = isinstance(sent, dict) and any(sent.get(k) not in (None, "") for k in ("car_rate", "driver_rate"))
+    typed = isinstance(sent, dict) and any(sent.get(k) not in (None, "") for k in
+                                           ("car_rate", "driver_rate", "overtime_rate", "night_rate", "nights"))
     # A chauffeur booking priced per day (chauffeur.py): new ones, ones moved to chauffeur, and older
     # ones once staff type the rates. Older ones left alone keep their one-package price.
     per_day = service == PRO_DRIVER and (old_rates is not None or old_service != PRO_DRIVER or typed)
     if per_day:
         if new_driver is not None and new_driver.employment_type == DriverEmploymentType.client:
-            sent = {**(sent if isinstance(sent, dict) else booking.service_details or {}), "driver_rate": 0}
+            sent = {**(sent if isinstance(sent, dict) else booking.service_details or {}),
+                    "driver_rate": 0, "overtime_rate": 0, "night_rate": 0}
         # Rates count as typed only when this edit sends them; otherwise the booking's own are kept.
         base = sent if isinstance(sent, dict) else {k: v for k, v in (booking.service_details or {}).items()
                                                     if k not in chauffeur.RATE_KEYS}
         keep = old_rates
-        if keep is not None and "driver_id" in changed and base.get("driver_rate") in (None, ""):
-            # Another driver without a typed fee: the new driver's own fee.
+        if keep is not None and "driver_id" in changed:
+            # Another driver: the new driver's own fees, except those typed in this edit.
             keep = chauffeur.Rates(car=keep.car, car_file=keep.car_file,
-                                   driver=_staff_fee(new_driver, "daily_fee"))
+                                   driver=_staff_fee(new_driver, "daily_fee"),
+                                   overtime=_staff_fee(new_driver, "overtime_hourly_fee"),
+                                   night=_staff_fee(new_driver, "night_accommodation_fee"))
         try:
             agreed_details = chauffeur.agree(
                 {k: v for k, v in base.items() if k != "car_rate_file"},
                 car_file=Decimal(vehicle.daily_rate or 0), driver_file=_staff_fee(new_driver, "daily_fee"),
+                overtime_file=_staff_fee(new_driver, "overtime_hourly_fee"),
+                night_file=_staff_fee(new_driver, "night_accommodation_fee"),
                 keep=keep, new_car="vehicle_id" in changed)
         except ValueError as e:
             raise ValidationFailedError(title="Invalid Rate", message=str(e))

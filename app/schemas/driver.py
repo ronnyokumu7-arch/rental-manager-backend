@@ -194,6 +194,9 @@ class DriverListOut(BaseModel):
     pay_mode: DriverPayMode
     dl_expiry: Optional[date] = None
     daily_fee: Optional[Decimal] = None
+    # Prefill a chauffeur booking's extra hours and nights (services/chauffeur.py).
+    overtime_hourly_fee: Optional[Decimal] = None
+    night_accommodation_fee: Optional[Decimal] = None
     delivery_commission: Optional[Decimal] = None
     is_archived: bool = False
     created_at: datetime
@@ -213,6 +216,8 @@ class DriverListOut(BaseModel):
             pay_mode=d.pay_mode,
             dl_expiry=d.dl_expiry,
             daily_fee=d.daily_fee,
+            overtime_hourly_fee=d.overtime_hourly_fee,
+            night_accommodation_fee=d.night_accommodation_fee,
             delivery_commission=d.delivery_commission,
             is_archived=d.is_archived,
             created_at=d.created_at,

@@ -330,10 +330,12 @@ def _price(
         try:
             sent = dict(service_details or {})
             if is_client_driver:
-                sent["driver_rate"] = 0
+                sent.update(driver_rate=0, overtime_rate=0, night_rate=0)
             details = chauffeur.agree(
                 sent, car_file=Decimal(vehicle.daily_rate or 0),
                 driver_file=Decimal(effective_daily_fee or 0),
+                overtime_file=Decimal(effective_ot_fee or 0),
+                night_file=Decimal(0 if is_client_driver else (driver.night_accommodation_fee or 0)),
             )
             rates = chauffeur.rates(details)
             if rates.car_charged <= 0:
@@ -401,7 +403,8 @@ def _quote_payload(service_type, pickup, ret, price) -> Dict[str, Any]:
     if price.get("service_details") is not None:
         rates = chauffeur.rates(price["service_details"])
         if rates:
-            payload["rates"] = {"car_rate": rates.car, "car_rate_file": rates.car_file, "driver_rate": rates.driver}
+            payload["rates"] = {"car_rate": rates.car, "car_rate_file": rates.car_file, "driver_rate": rates.driver,
+                                "overtime_rate": rates.overtime, "night_rate": rates.night}
     return payload
 
 

@@ -27,6 +27,7 @@ from app.models.clients import Client
 from app.models.drivers import Driver
 from app.models.invoices import Invoice, InvoiceStatus
 from app.models.vehicles import Vehicle
+from app.services import chauffeur
 
 ZERO = Decimal("0")
 CENT = Decimal("0.01")
@@ -133,14 +134,26 @@ def _chauffeur_lines(booking: Any, days: int, car_rate: Decimal, driver_rate: De
     lines = [("Car", f"{days} {plural} × {_money(car_rate)}", car_rate * days)]
     if driver_rate > 0:
         lines.append(("Driver", f"{days} {plural} × {_money(driver_rate)}", driver_rate * days))
+    details = getattr(booking, "service_details", None) or {}
+    try:
+        hours, nights = chauffeur.counts(details)
+    except ValueError:
+        hours, nights = 0, 0
+    overtime = _dec(details.get("overtime_rate")) if details.get("overtime_rate") not in (None, "") else None
+    night = _dec(details.get("night_rate"))
+    if hours and overtime:
+        lines.append(("Extra hours", f"{hours} {'hour' if hours == 1 else 'hours'} × {_money(overtime)}",
+                      overtime * hours))
+    if nights and night > 0:
+        lines.append(("Driver nights away", f"{nights} {'night' if nights == 1 else 'nights'} × {_money(night)}",
+                      night * nights))
     rest = gross - sum(line[2] for line in lines)
     for name, amount in _fees(booking):
         if rest <= 0:
             break
         lines.append((name, None, amount))
         rest -= amount
-    hours = int((getattr(booking, "service_details", None) or {}).get("extra_hours") or 0)
-    if rest > 0 and hours:
+    if rest > 0 and hours and overtime is None:
         lines.append(("Extra hours", f"{hours} {'hour' if hours == 1 else 'hours'}", rest))
     elif rest > 0:
         # A price typed higher is the car's price (user decision 2027-01-01).
