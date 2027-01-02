@@ -91,7 +91,7 @@ def _contact_out(company: Company, role: str) -> ContactOut | None:
     return ContactOut.model_construct(full_name=c.full_name, job_title=c.job_title, phone=c.phone, email=c.email) if c else None
 
 
-def _list_fields(company: Company, staff_count: int) -> dict:
+def _list_fields(company: Company, staff_count: int, terms_signed: bool) -> dict:
     kind = rules_for(company.country).types.get(company.company_type or "")
     return dict(
         id=company.id, name=company.name, trading_name=company.trading_name, company_type=company.company_type,
@@ -99,6 +99,7 @@ def _list_fields(company: Company, staff_count: int) -> dict:
         registration_number=company.registration_number, phone=company.phone, email=company.email,
         status=company.status, status_reason=company.status_reason, is_archived=company.is_archived,
         admin=_contact_out(company, "admin"), staff_count=staff_count, missing_count=len(missing(company)),
+        terms_signed=terms_signed,
         created_at=company.created_at,
     )
 
@@ -137,15 +138,19 @@ async def list_companies(db: AsyncSession, tenant_id: int, *, archived: bool) ->
         .where(Company.tenant_id == tenant_id, Company.is_archived.is_(archived))
         .order_by(func.lower(Company.name), Company.id)
     )).scalars().all()
-    counts = await _staff_counts(db, tenant_id)
-    return [CompanyListItem(**_list_fields(c, counts.get(c.id, 0))) for c in rows]
+    from app.companies import terms
+
+    counts, signed = await _staff_counts(db, tenant_id), await terms.signed_companies(db, rows)
+    return [CompanyListItem(**_list_fields(c, counts.get(c.id, 0), c.id in signed)) for c in rows]
 
 
 async def detail(db: AsyncSession, tenant_id: int, company_id: int) -> CompanyOut:
+    from app.companies import terms
+
     c = await load(db, tenant_id, company_id)
     counts = await _staff_counts(db, tenant_id, company_id)
     return CompanyOut(
-        **_list_fields(c, counts.get(c.id, 0)),
+        **_list_fields(c, counts.get(c.id, 0), await terms.in_force(db, c) is not None),
         country=c.country, address=c.address, website=c.website, notes=c.notes,
         finance=_contact_out(c, "finance"), signatory=_contact_out(c, "signatory"),
         documents=_documents(c), missing=missing(c), free_emails=free_emails(c),

@@ -127,8 +127,13 @@ def context(contract: Any, tenant: Any, profile: Any, shown: dict, terms: dict,
         "seal_code": seal,
     }
     deposit = invoice_pdf._dec(price.get("deposit"))
+    words = SERVICES.get(service or "selfdrive", OTHER_SERVICE)
+    hirer = shown.get("hirer")
+    if hirer:       # a company hires: the person who signs is its driver or passenger
+        role = hirer["person_role"]
+        words = {**words, "party": f"The {role}", "party_role": f"{role.capitalize()} for {hirer['name']}"}
     return {
-        "service": SERVICES.get(service or "selfdrive", OTHER_SERVICE),
+        "service": words,
         "transfer": transfer if service == "airport_transfer" else None,
         "fonts": invoice_pdf._FONTS,
         "platform_wordmark": invoice_pdf._RG_WORDMARK,

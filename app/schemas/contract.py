@@ -90,6 +90,13 @@ class ContractPrice(BaseModel):
     deposit: str = "0"
 
 
+class ContractHirer(BaseModel):
+    """The company on a trip it pays for."""
+    name: str
+    person_role: str
+    words: List[str]
+
+
 class PublicContractView(BaseModel):
     """
     Schema for public contract viewing (no auth required).
@@ -122,6 +129,8 @@ class PublicContractView(BaseModel):
     total_amount: Optional[str] = None
     price: Optional[ContractPrice] = None
     paid_by: Optional[str] = None
+    # Who hires and what the signer answers for, in the contract's own words (company trips).
+    hirer: Optional[ContractHirer] = None
     currency_code: str
     invoice_token: Optional[str] = None
     invoice_status: Optional[str] = None

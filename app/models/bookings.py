@@ -56,6 +56,10 @@ class Booking(Base, AuditMixin):
     # The company's own order number (LPO), and who there approved the trip.
     company_order_number = Column(String(60), nullable=True)
     company_approved_by = Column(String(150), nullable=True)
+    # An agency admin let this one trip start before the company signed its terms, and why.
+    company_terms_waived_at = Column(DateTime(timezone=True), nullable=True)
+    company_terms_waived_by = Column(Integer, ForeignKey("users.id", name="fk_bookings_terms_waived_by", ondelete="SET NULL"), nullable=True)
+    company_terms_waived_reason = Column(String(500), nullable=True)
 
     driver_id = Column(Integer, ForeignKey("drivers.id", ondelete="SET NULL"), nullable=True, index=True)
     client_provided_driver = Column(Boolean, nullable=False, default=False)

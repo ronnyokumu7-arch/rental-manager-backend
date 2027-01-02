@@ -176,7 +176,9 @@ async def test_no_choice_means_every_service_and_nothing_else_changes(db):
 
     doc = await get_effective_policy_document(db, 1)
     assert all("applies_to" not in c for clauses in doc.values() for c in clauses)
-    assert doc == {k: v for k, v in default_document().items()}
+    # A company signs its own terms once (app/companies/terms.py): never on a trip's contract.
+    assert "company_terms" not in doc
+    assert doc == {k: v for k, v in default_document().items() if k != "company_terms"}
 
 
 # ── Master terms and additional notes (Settings → contract terms / footer) ──

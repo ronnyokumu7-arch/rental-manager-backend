@@ -379,9 +379,22 @@
             </div>
         </header>
 
+        {% if hirer %}
+        <!-- A company hires: who is who, first (app/companies/terms.py) -->
+        <section class="contract-section">
+            <h2 class="section-title">The Hirer: {{ hirer.name }}</h2>
+            <div class="info-grid" style="margin-bottom: 8pt;">
+                {% for label, value in (('Registration', hirer.registration_number), ('KRA PIN', hirer.tax_id), ('Address', hirer.address), ('LPO', hirer.order_number), ('Approved By', hirer.approved_by)) if value %}
+                <div><span class="info-label">{{ label }}:</span> <span class="info-value">{{ value }}</span></div>
+                {% endfor %}
+            </div>
+            {% for words in hirer.words %}<p class="legal-text" style="margin-bottom: 4pt;">{{ words }}</p>{% endfor %}
+        </section>
+        {% endif %}
+
         <!-- [COMPONENT: CLIENT_PROFILE] -->
         <section class="contract-section">
-            <h2 class="section-title">1. Renter Profile & Emergency Contact</h2>
+            <h2 class="section-title">1. {% if hirer %}{{ hirer.person_role|capitalize }}{% else %}Renter{% endif %} Profile & Emergency Contact</h2>
             <div class="info-grid">
                 <div><span class="info-label">Full Name:</span> <span class="info-value">{{ client.full_name if client else '—' }}</span></div>
                 <div><span class="info-label">ID / Passport:</span> <span class="info-value">{{ client.id_number if client else '—' }}</span></div>
@@ -489,7 +502,7 @@
                 </thead>
                 <tbody>
                     {% if paid_by %}
-                    <tr><td colspan="2">Paid by {{ paid_by }}. The driver pays nothing for this hire.</td></tr>
+                    <tr><td colspan="2">Paid by {{ paid_by }}. The {{ hirer.person_role if hirer else "driver" }} pays nothing for this hire.</td></tr>
                     {% else %}
                     {% for line in price.lines %}
                     <tr>
@@ -536,7 +549,7 @@
 
             <div class="sig-grid no-break">
                 <div class="sig-panel sig-panel-left">
-                    <p class="signature-quote">"I acknowledge and agree to the specific fuel, mileage, and late return liabilities detailed in Section 4 above."</p>
+                    <p class="signature-quote">{% if hirer %}"I have read the fuel, mileage and late return rules in Section 4 above. {{ hirer.name }} pays any charges under them."{% else %}"I acknowledge and agree to the specific fuel, mileage, and late return liabilities detailed in Section 4 above."{% endif %}</p>
                 </div>
                 <div class="sig-panel sig-panel-right">
                     <span class="signature-label">Policy Acknowledgment</span>
@@ -594,7 +607,7 @@
                 <div style="margin-bottom: 10pt;">{{ contract_notes.terms | markdown_to_html | safe }}</div>
             {% else %}
                 <p class="legal-text">
-                    This agreement constitutes the complete and legally binding vehicle rental contract between Lessor ({{ tenant.name if tenant else 'Lessor' }}) and Lessee ({{ client.full_name if client else 'Lessee' }}). By affixing digital signatures below, both parties certify acceptance of all terms, schedule rates, and conditions across this document.
+                    This agreement constitutes the complete and legally binding vehicle rental contract between Lessor ({{ tenant.name if tenant else 'Lessor' }}) and Lessee ({{ hirer.name if hirer else (client.full_name if client else 'Lessee') }}). By affixing digital signatures below, both parties certify acceptance of all terms, schedule rates, and conditions across this document.
                 </p>
             {% endif %}
 
@@ -620,7 +633,7 @@
                 </div>
 
                 <div class="execution-block">
-                    <p class="execution-title">Renter / Client</p>
+                    <p class="execution-title">{% if hirer %}{{ hirer.person_role|capitalize }} for {{ hirer.name }}{% else %}Renter / Client{% endif %}</p>
                     <div class="execution-sig-slot">
                         {% if contract.signed_by_client and signature_data_uri %}
                             <img src="{{ signature_data_uri }}" class="execution-sig-img" alt="Client Signature" />

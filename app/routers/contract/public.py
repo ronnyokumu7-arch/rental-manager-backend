@@ -262,6 +262,7 @@ async def view_contract_public(request: Request, token: str, db=Depends(get_db))
         total_amount=None if paid_by else price["total"],
         price=None if paid_by else price,
         paid_by=paid_by,
+        hirer=shown.get("company"),
         currency_code=price["currency"],
         invoice_token=invoice_token,
         invoice_status=invoice.status.value if invoice else None,

@@ -18,6 +18,7 @@ from pydantic import BaseModel
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.companies import service as companies, terms as company_terms
 from app.core.limiter import limiter
 from app.db.database import get_db
 from app.dependencies.auth import get_current_user
@@ -137,15 +138,25 @@ def _rejected_reason(notes: Optional[str]) -> Optional[str]:
     return None
 
 
+class OverviewCompanyTerms(BaseModel):
+    signed: bool
+    signed_at: Optional[datetime] = None
+    allowed_reason: Optional[str] = None
+    allowed_by_name: Optional[str] = None
+    allowed_at: Optional[datetime] = None
+
+
 class OverviewReadiness(BaseModel):
     """What Start trip needs. `blockers` lists the unmet ones, in the order
-    Start trip reports them: contract, handover, payment, client, vehicle."""
+    Start trip reports them: contract, handover, payment, company_terms, client, vehicle."""
     contract_signed: bool
     handover_needed: bool
     handover_signed: bool
     payment_recorded: bool
     client_active: bool
     vehicle_available: bool
+    # Only on a trip a company pays for: its terms, or the exception an admin made.
+    company_terms: Optional[OverviewCompanyTerms] = None
     blockers: list[str]
 
 
@@ -229,6 +240,22 @@ def _link_active(token: Optional[str], expires_at: Optional[datetime], now: date
 
 def _money(value: Optional[Decimal]) -> float:
     return float(value or 0)
+
+
+async def _company_terms(db: AsyncSession, booking: Booking) -> Optional[OverviewCompanyTerms]:
+    if booking.company_id is None:
+        return None
+    signed = await company_terms.in_force(db, await companies.load(db, booking.tenant_id, booking.company_id))
+    allowed_by = None
+    if booking.company_terms_waived_by:
+        allowed_by = (
+            await db.execute(select(User.full_name).where(User.id == booking.company_terms_waived_by))
+        ).scalar_one_or_none()
+    return OverviewCompanyTerms(
+        signed=signed is not None, signed_at=signed.signed_at if signed else None,
+        allowed_reason=booking.company_terms_waived_reason, allowed_by_name=allowed_by,
+        allowed_at=booking.company_terms_waived_at,
+    )
 
 
 @router.get("/{booking_id}/overview", response_model=BookingOverviewOut)
@@ -329,6 +356,7 @@ async def booking_overview(
         payment_recorded="payment" not in issues,
         client_active=client_active,
         vehicle_available=vehicle_available,
+        company_terms=await _company_terms(db, booking),
         blockers=blockers,
     )
 

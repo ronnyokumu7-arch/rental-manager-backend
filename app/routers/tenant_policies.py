@@ -16,7 +16,7 @@ from app.db.database import get_db
 from app.core.limiter import limiter
 from app.dependencies.auth import get_current_user
 from app.dependencies.rbac import require_role
-from app.models.tenant_policies import DEFAULT_POLICY_DOCUMENT, TenantPolicy
+from app.models.tenant_policies import DEFAULT_POLICY_DOCUMENT, PolicyCategory, TenantPolicy
 from app.models.users import User, UserRole
 from app.schemas.pagination import PaginatedResponse, paginate_items
 from app.schemas.tenant_policy import (
@@ -78,7 +78,7 @@ async def get_effective_policies(
     current_user: User = Depends(get_current_user),
 ):
     """✅ Merged document (defaults + overrides + custom clauses), in contract order."""
-    doc = await get_effective_policy_document(db, current_user.tenant_id)
+    doc = await get_effective_policy_document(db, current_user.tenant_id, tuple(PolicyCategory))
     return {"categories": category_labels(), "document": doc}
 
 

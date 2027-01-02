@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Company terms · {{ company.name }}</title>
+{#- What a corporate client signs once: app/companies/terms_pdf.py. The contracts' look
+    (contract_formal_2.html), without a vehicle, dates or prices: those are on each trip. -#}
+<style>
+  {% for f in fonts %}@font-face { font-family: "{{ f.family }}"; src: url("{{ f.src }}") format("woff2"); font-weight: {{ f.weight }}; }
+  {% endfor %}
+  @page { size: A4; margin: 14mm 0 20mm; }
+  @page :first { margin-top: 0; }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: "RG Sans", "Liberation Sans", Arial, sans-serif; font-size: 8.8pt; line-height: 1.5; color: #1C1917;
+         -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .doc { position: relative; padding: 0 16mm; }
+  .band { position: absolute; left: 0; top: 0; width: 210mm; z-index: 0; } .band svg { display: block; }
+  .content { position: relative; z-index: 1; }
+  .head { height: 26mm; padding-top: 18mm; box-sizing: content-box; }
+  .head img { display: block; max-height: 13mm; max-width: 56mm; object-fit: contain; }
+  .wordmark { display: inline-flex; align-items: baseline; font-family: "RG Wordmark", "RG Sans", sans-serif; font-weight: 700;
+              letter-spacing: -0.03em; line-height: 1; font-size: 30pt; text-transform: lowercase; }
+  .wordmark .wa { color: #8E8E93; } .wordmark .wb { color: #005B7F; } .wordmark .wi { position: relative; }
+  .wordmark .wi svg { position: absolute; left: 50%; top: 0.085em; width: 0.25em; height: 0.25em; transform: translateX(-10%); }
+  .kicker { font-size: 6.8pt; font-weight: 700; letter-spacing: 0.22em; text-transform: uppercase; color: {{ theme.main }}; }
+  h1 { font-size: 28pt; line-height: 1.05; font-weight: 800; letter-spacing: -0.035em; color: #14121F; margin: 1.6mm 0 2mm; }
+  .sub { font-size: 9pt; color: #57534E; margin-bottom: 7mm; }
+  .label { font-size: 6.6pt; font-weight: 700; letter-spacing: 0.16em; text-transform: uppercase; color: {{ theme.main }}; margin-bottom: 1.8mm; }
+  .parties { display: grid; grid-template-columns: 1fr 1fr; gap: 14mm; padding: 5mm 0 6mm; margin-bottom: 7mm;
+             border-top: 0.15mm solid #57534E; border-bottom: 0.25mm solid {{ theme.rule }}; }
+  .party-name { font-size: 10pt; font-weight: 700; color: #14121F; margin-bottom: 1mm; overflow-wrap: anywhere; }
+  .ln { font-size: 8.2pt; margin-bottom: 1mm; color: #44403C; overflow-wrap: anywhere; } .ln span { color: #8A847D; }
+  .clause { display: grid; grid-template-columns: 10mm 1fr; margin-bottom: 4mm; break-inside: avoid; }
+  .cn { font-family: "RG Mono", monospace; font-size: 8pt; font-weight: 700; color: {{ theme.text }}; padding-top: 0.2mm; }
+  .ct { font-size: 9pt; font-weight: 700; color: #14121F; margin-bottom: 0.8mm; }
+  .cb { color: #44403C; } .cb p + p { margin-top: 1.6mm; } .cb ul, .cb ol { padding-left: 5mm; margin: 1mm 0; }
+  .signing { break-inside: avoid; margin-top: 9mm; padding-top: 4mm; border-top: 0.15mm solid #57534E; }
+  .signs { display: grid; grid-template-columns: 1fr 1fr; gap: 14mm; margin-top: 4mm; }
+  .sig { height: 18mm; display: flex; align-items: flex-end; border-bottom: 0.15mm solid #57534E; margin-bottom: 1.6mm; }
+  .sig img { max-height: 16mm; max-width: 60mm; display: block; }
+  .pending { font-size: 7pt; letter-spacing: 0.14em; text-transform: uppercase; color: #A8A29E; padding-bottom: 1mm; }
+  .who { font-size: 9pt; font-weight: 700; color: #14121F; } .small { font-size: 7.8pt; color: #57534E; }
+  .record { margin-top: 6mm; }
+  .powered { display: flex; align-items: center; gap: 1.6mm; margin-top: 6mm; font-size: 6.8pt; color: #8A847D; }
+  .powered img { height: 3mm; display: block; }
+</style>
+</head>
+<body>
+{% from "document_parts.html" import logo with context %}
+{% macro line(label, value) %}{% if value %}<div class="ln"><span>{{ label }}:</span> {{ value }}</div>{% endif %}{% endmacro %}
+<div class="doc">
+  <div class="band">{{ art_top | safe }}</div>
+  <div class="content">
+    <header class="head">{{ logo(name=False) }}</header>
+    <div class="kicker">Corporate clients</div>
+    <h1>Company Terms</h1>
+    <div class="sub">Version {{ version }} · {% if signed %}Signed {{ signed_on }}{% else %}Waiting for a signature{% endif %}</div>
+
+    <section class="parties">
+      <div>
+        <div class="label">The owner</div>
+        <div class="party-name">{{ agency.name }}</div>
+        {{ line("Address", agency.address) }}{{ line("Phone", agency.phone) }}{{ line("Email", agency.email) }}
+      </div>
+      <div>
+        <div class="label">The company</div>
+        <div class="party-name">{{ company.name }}</div>
+        {{ line("Registration", company.registration_number) }}{{ line("KRA PIN", company.tax_id) }}{{ line("Address", company.address) }}
+      </div>
+    </section>
+
+    {% for clause in clauses %}
+    <div class="clause"><div class="cn">{{ loop.index }}</div>
+      <div><div class="ct">{{ clause.title }}</div><div class="cb">{{ clause.content | markdown_to_html | safe }}</div></div></div>
+    {% endfor %}
+
+    <section class="signing">
+      <div class="label">Signatures</div>
+      <div class="signs">
+        <div>
+          <div class="sig">{% if agency_signature %}<img src="{{ agency_signature }}" alt="">{% else %}<span class="pending">{{ 'Issued electronically' if signed else 'Signature pending' }}</span>{% endif %}</div>
+          <div class="who">{{ agency.name }}</div>
+          <div class="small">For the owner · {{ made_on }}</div>
+        </div>
+        <div>
+          <div class="sig">{% if signature %}<img src="{{ signature }}" alt="">{% else %}<span class="pending">{{ 'Signed electronically' if signed else 'Signature pending' }}</span>{% endif %}</div>
+          <div class="who">{{ signer_name or company.name }}</div>
+          <div class="small">{% if signed %}{{ signer_title }}, for {{ company.name }} · {{ signed_on }}{% else %}For the company{% endif %}</div>
+        </div>
+      </div>
+      {% if signed %}
+      <div class="record small">Signed electronically on {{ signed_at }} (East Africa Time) by {{ signer_name }}, who confirmed being allowed to sign for the company. Fingerprint {{ code }}.</div>
+      {% endif %}
+      <div class="powered">Powered by <img src="{{ platform_wordmark }}" alt="Rental Garage"></div>
+    </section>
+  </div>
+</div>
+</body>
+</html>

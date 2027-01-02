@@ -22,6 +22,7 @@ from typing import Optional
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.companies import terms as company_terms
 from app.core import timeutils
 from app.core.errors import (
     BadRequestError,
@@ -207,6 +208,7 @@ class BookingLifecycleService:
         1. A signed contract.
         2. A signed handover checklist (ONLY if the vehicle has features configured).
         3. At least a partial payment.
+        4. Signed company terms, when a company pays (or an admin's exception for this trip).
         Returns unmet preconditions ([] = clear).
         Manual start surfaces these as friendly errors; auto-start skips silently.
         """
@@ -238,6 +240,10 @@ class BookingLifecycleService:
         )).scalar_one()
         if float(paid or 0) <= 0:
             issues.append("payment")
+
+        # 4. A company pays: has it signed the agency's company terms?
+        if await company_terms.blocks_start(db, booking):
+            issues.append("company_terms")
 
         return issues
 
@@ -312,6 +318,12 @@ class BookingLifecycleService:
             raise ConflictError(
                 title="No Payment Recorded",
                 message="This trip can't start yet because no payment has been recorded. Record at least a partial payment before handing over the vehicle.",
+            )
+
+        if "company_terms" in issues:
+            raise ConflictError(
+                title="Company Terms Not Signed",
+                message=f"{booking.company_name or 'The company'} hasn't signed your company terms yet. Send them from the company's page, or an agency admin can allow this one trip.",
             )
 
         # Client must be active

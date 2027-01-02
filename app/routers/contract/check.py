@@ -81,7 +81,8 @@ async def agreement_data(db, contract: Contract) -> dict:
         "booking_number": getattr(booking, "booking_number", None),
         "vehicle": " ".join(str(x) for x in (car.get("make"), car.get("model")) if x) or None,
         "plate": car.get("plate_number"),
-        "renter": _short_name(client.get("full_name")),
+        # A company that hires is named in full; a person never is.
+        "renter": (shown.get("company") or {}).get("name") or _short_name(client.get("full_name")),
         "pickup_at": period.get("start_date"),
         "return_at": period.get("end_date"),
         "current_version": contract.version or 1,

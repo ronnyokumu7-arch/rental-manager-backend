@@ -32,7 +32,7 @@ async def api(monkeypatch):
 
     tables = ["tenants", "users", "clients", "client_invites", "drivers", "document_registry", "quotations",
               "tenant_profiles", "vehicles", "activity_logs", "companies", "company_contacts", "company_documents",
-              "company_members"]
+              "company_members", "company_terms"]
     async with fresh_database(tables, autoflush=False) as (db, _engine):
         from app.models.clients import Client, ClientStatus
         from app.models.tenants import Tenant

@@ -21,6 +21,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.tenant_policies import (
+    CONTRACT_CATEGORIES,
     DEFAULT_POLICY_DOCUMENT,
     PolicyCategory,
     TenantPolicy,
@@ -31,6 +32,7 @@ CATEGORY_LABELS: Dict[str, str] = {
     PolicyCategory.agency_policies.value: "Agency Policies",
     PolicyCategory.statutory_declaration.value: "Statutory Declaration",
     PolicyCategory.general_conditions.value: "General Terms & Conditions",
+    PolicyCategory.company_terms.value: "Company Terms",
 }
 
 
@@ -84,12 +86,13 @@ def for_service(document: Optional[Dict[str, List[Dict[str, Any]]]], service: Op
 
 
 async def get_effective_policy_document(
-    db: AsyncSession, tenant_id: int
+    db: AsyncSession, tenant_id: int, categories: Tuple[PolicyCategory, ...] = CONTRACT_CATEGORIES
 ) -> Dict[str, List[Dict[str, Any]]]:
     """
     ✅ MERGE for contract rendering + settings preview.
     Missing/inactive override ⇒ default inherited verbatim.
     Inactive custom clause ⇒ hidden.
+    Left as it is, only what a trip's contract shows (never the company terms).
     """
     stmt = (
         select(TenantPolicy)
@@ -112,6 +115,8 @@ async def get_effective_policy_document(
 
     document: Dict[str, List[Dict[str, Any]]] = {}
     for cat, clauses in DEFAULT_POLICY_DOCUMENT.items():
+        if cat not in categories:
+            continue
         merged: List[Dict[str, Any]] = []
 
         # 1. Default clauses, overridden only where an ACTIVE override exists

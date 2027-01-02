@@ -170,6 +170,8 @@ class CompanyListItem(BaseModel):
     admin: Optional[ContactOut]
     staff_count: int
     missing_count: int
+    # Covered by signed company terms, so its trips can start.
+    terms_signed: bool = False
     created_at: datetime
 
 

@@ -28,7 +28,7 @@ async def _nothing(*_a, **_k):
 async def w(monkeypatch):
     """Acme (approved) pays; Jane and Peter drive for it, client 3 doesn't."""
     import app.models.airport_transfer  # noqa: F401
-    from app.companies import router as companies
+    from app.companies import router as companies, terms_router
     from app.core import limiter as _limiter  # noqa: F401
     from app.db.database import get_db
     from app.dependencies.auth import get_current_client, get_current_user
@@ -51,7 +51,7 @@ async def w(monkeypatch):
 
     tables = ["tenants", "users", "clients", "client_invites", "drivers", "document_registry", "quotations", "tasks",
               "tenant_profiles", "tenant_policies", "vehicles", "activity_logs", "companies", "company_contacts",
-              "company_documents", "company_members", "bookings", "invoices", "payments", "refunds", "contracts",
+              "company_documents", "company_members", "company_terms", "bookings", "invoices", "payments", "refunds", "contracts",
               "contract_versions", "contract_originals", "receipt_originals", "booking_charges", "mpesa_configs",
               "bank_account_configs", "airtel_money_configs", "notifications",
               "partners", "partner_trips", "partner_vehicle_assignments", "partner_time_off", "commission_events",
@@ -112,6 +112,7 @@ async def w(monkeypatch):
 
         app = FastAPI()
         app.include_router(companies.router)
+        app.include_router(terms_router.router)
         app.include_router(management_create.router, prefix="/bookings")
         app.include_router(client_portal.router)
         app.include_router(summary.router, prefix="/clients")

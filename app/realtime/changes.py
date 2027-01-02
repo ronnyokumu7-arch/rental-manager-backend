@@ -89,6 +89,7 @@ TRACKED: dict[str, str] = {
     "company_contacts": "companies",
     "company_documents": "companies",
     "company_members": "companies",
+    "company_terms": "companies",
 }
 
 # Short keys keep payloads small: kind, id, tenant, client, partner, booking, user.

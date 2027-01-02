@@ -36,7 +36,7 @@ from app.models.payment_gateways import (
 )
 from app.website.models import WebsiteEnquiry, WebsiteEnquiryStatus, WebsiteKey
 from app.car_share.models import CarShareLink, CatalogueLink
-from app.companies.models import Company, CompanyContact, CompanyDocument, CompanyMember
+from app.companies.models import Company, CompanyContact, CompanyDocument, CompanyMember, CompanyTerms
 from app.partners.models import (
     Partner,
     PartnerAgreement,
@@ -61,6 +61,7 @@ __all__ = [
     "CompanyContact",
     "CompanyDocument",
     "CompanyMember",
+    "CompanyTerms",
     "Driver",
     "DriverEmploymentType",
     "DriverStatus",
@@ -113,4 +114,4 @@ __all__ = [
 from app.models.quotations import Quotation, QuotationStatus
 from app.models.agency_requests import AgencyRequest
 from app.models.client_login_code import ClientLoginCode, ClientTrustedDevice
-from app.companies.models import Company, CompanyContact, CompanyDocument, CompanyMember
+from app.companies.models import Company, CompanyContact, CompanyDocument, CompanyMember, CompanyTerms

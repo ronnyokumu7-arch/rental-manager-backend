@@ -28,6 +28,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import relationship
 
+from app.companies.terms_wording import COMPANY_TERMS
 from app.db.database import Base, AuditMixin
 
 
@@ -55,6 +56,8 @@ class PolicyCategory(str, enum.Enum):
     agency_policies = "agency_policies"
     statutory_declaration = "statutory_declaration"
     general_conditions = "general_conditions"
+    # What a corporate client signs once (app/companies/terms.py). Never on a trip's contract.
+    company_terms = "company_terms"
 
 
 def _clause(key: str, title: str, content: str, order: int) -> dict:
@@ -166,7 +169,13 @@ DEFAULT_POLICY_DOCUMENT = {
             "used to improve our platform and services."
         ), 12),
     ],
+    PolicyCategory.company_terms: [
+        _clause(key, title, content, i) for i, (key, title, content) in enumerate(COMPANY_TERMS, 1)
+    ],
 }
+
+# What a trip's contract is made of: everything but the company terms.
+CONTRACT_CATEGORIES = tuple(c for c in PolicyCategory if c is not PolicyCategory.company_terms)
 
 
 class TenantPolicy(Base, AuditMixin):

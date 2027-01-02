@@ -154,6 +154,8 @@
   .muted { color: #8A847D; }
   .powered { display: flex; align-items: center; gap: 1.6mm; margin-top: 6mm; font-size: 6.8pt; color: #8A847D; }
   .powered img { height: 3mm; display: block; }
+  /* Three parties when a company hires: the owner, the hirer, then whoever travels. */
+  .parties.hired { row-gap: 5mm; }
 </style>
 </head>
 <body>
@@ -203,7 +205,7 @@
 
     <div class="micro">{% for _ in range(9) %}{{ microtext }}{% endfor %}</div>
 
-    <section class="parties">
+    <section class="parties{{ ' hired' if hirer }}">
       <div>
         <div class="label">The owner</div>
         <div class="party-name">{{ agency.name }}</div>
@@ -211,6 +213,16 @@
           {{ line('Address', agency.address) }}{{ line('Phone', agency.phone) }}{{ line('Email', agency.email) }}
         </div>
       </div>
+      {% if hirer %}
+      <div>
+        <div class="label">The hirer</div>
+        <div class="party-name">{{ hirer.name }}</div>
+        <div class="facts">
+          {{ line('Registration', hirer.registration_number) }}{{ line('KRA PIN', hirer.tax_id) }}{{ line('Address', hirer.address) }}
+          {{ line('LPO', hirer.order_number) }}{{ line('Approved by', hirer.approved_by) }}
+        </div>
+      </div>
+      {% endif %}
       <div>
         <div class="label">{{ service.party }}</div>
         <div class="party-name">{{ c.full_name if c and c.full_name else '—' }}</div>
@@ -257,7 +269,7 @@
           <thead><tr><th>Charges</th><th class="r">{% if not paid_by %}Amount ({{ price.currency }}){% endif %}</th></tr></thead>
           <tbody>
             {% if paid_by %}
-            <tr><td colspan="2"><span class="item">Paid by {{ paid_by }}</span><br><span class="detail">Billed to the company. The driver pays nothing for this hire.</span></td></tr>
+            <tr><td colspan="2"><span class="item">Paid by {{ paid_by }}</span><br><span class="detail">Billed to the company. The {{ hirer.person_role if hirer else "driver" }} pays nothing for this hire.</span></td></tr>
             {% else %}
             {% for line in price.lines %}
             <tr><td><span class="item">{{ line.label }}</span>{% if line.detail %}<br><span class="detail">{{ line.detail }}</span>{% endif %}</td>
@@ -298,6 +310,14 @@
     {% endif %}
 
     <div class="clauses">
+      {#- A company hires (hirer): who is who, first. -#}
+      {% if hirer %}
+      {% set ns.n = ns.n + 1 %}
+      <section>
+        <h2><span class="n">{{ ns.n }}</span>Hired by a company</h2>
+        <div class="decl">{% for words in hirer.words %}<p>{{ words }}</p>{% endfor %}</div>
+      </section>
+      {% endif %}
       {% if agency_clauses %}
       {% set ns.n = ns.n + 1 %}{% set policies_no = ns.n %}
       <section>
@@ -307,7 +327,7 @@
           <div><div class="ct">{{ clause.title }}</div><div class="cb">{{ clause.content | markdown_to_html | safe }}</div></div></div>
         {% endfor %}
         <div class="ack">
-          <p class="quote">"I acknowledge and agree to the specific fuel, mileage, and late return liabilities detailed in Section {{ policies_no }} above."</p>
+          <p class="quote">{% if hirer %}"I have read the fuel, mileage and late return rules in Section {{ policies_no }} above. {{ hirer.name }} pays any charges under them."{% else %}"I acknowledge and agree to the specific fuel, mileage, and late return liabilities detailed in Section {{ policies_no }} above."{% endif %}</p>
           <div>
             <div class="sig">{% if contract.signed_by_client and signature_data_uri %}<img src="{{ signature_data_uri }}" alt="Signature">{% else %}<span class="pending">Signature pending</span>{% endif %}</div>
             <div class="sig-line">{{ c.full_name if c else 'Client' }}{% if contract.client_signed_at %} · {{ fmt.day(contract.client_signed_at) }}{% endif %}</div>
@@ -344,7 +364,7 @@
           {% if contract_notes and contract_notes.terms %}
             {{ contract_notes.terms | markdown_to_html | safe }}
           {% else %}
-            <p>This agreement constitutes the complete and legally binding vehicle rental contract between Lessor ({{ tenant.name if tenant else 'Lessor' }}) and Lessee ({{ c.full_name if c else 'Lessee' }}). By affixing digital signatures below, both parties certify acceptance of all terms, schedule rates, and conditions across this document.</p>
+            <p>This agreement constitutes the complete and legally binding vehicle rental contract between Lessor ({{ tenant.name if tenant else 'Lessor' }}) and Lessee ({{ hirer.name if hirer else (c.full_name if c else 'Lessee') }}). By affixing digital signatures below, both parties certify acceptance of all terms, schedule rates, and conditions across this document.</p>
           {% endif %}
           {% if contract_notes and contract_notes.footer %}
             <p style="margin-top: 3mm;"><strong>Additional Notes:</strong></p>

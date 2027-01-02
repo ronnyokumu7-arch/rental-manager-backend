@@ -21,6 +21,7 @@ from typing import Any, Iterable, Optional
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.companies.terms import hirer as company_hirer
 from app.core import timeutils
 from app.models.bookings import Booking
 from app.models.clients import Client
@@ -224,8 +225,10 @@ def _when(value: Optional[datetime]) -> Optional[str]:
     return timeutils.to_platform_iso(value) if value else None
 
 
-def build(booking: Any, client: Any, vehicle: Any, driver: Any, price: dict) -> dict:
+def build(booking: Any, client: Any, vehicle: Any, driver: Any, price: dict, company: Optional[dict] = None) -> dict:
     return {
+        # Only on a trip a company pays for: the company is the hirer (app/companies/terms.py).
+        **({"company": company} if company else {}),
         "booking": {
             **_facts(booking, BOOKING_FIELDS),
             # The exact times win: some edits only move those.
@@ -255,14 +258,16 @@ async def _people(db: AsyncSession, booking: Booking) -> tuple[Any, Any, Any]:
 async def live_snapshot(db: AsyncSession, booking: Booking) -> dict:
     """The booking as a contract would show it now."""
     client, vehicle, driver = await _people(db, booking)
-    return build(booking, client, vehicle, driver, await live_price(db, booking, vehicle, driver))
+    return build(booking, client, vehicle, driver, await live_price(db, booking, vehicle, driver),
+                 await company_hirer(db, booking, client.full_name if client else None))
 
 
 async def snapshot_at_total(db: AsyncSession, booking: Booking, total: Any, currency: str) -> dict:
     """The same with a known total instead of today's invoices (older signed versions)."""
     client, vehicle, driver = await _people(db, booking)
     price = _price(booking, vehicle, driver, total=_dec(total), discount=ZERO, currency=currency)
-    return build(booking, client, vehicle, driver, price)
+    return build(booking, client, vehicle, driver, price,
+                 await company_hirer(db, booking, client.full_name if client else None))
 
 
 def signed_snapshot(contract: Any) -> Optional[dict]:
@@ -317,4 +322,5 @@ def view(snapshot: dict) -> dict:
         "vehicle": _dates(snapshot["vehicle"], ("insurance_expiry",), datetime.fromisoformat),
         "driver": _dates(snapshot["driver"], ("dl_expiry",), date.fromisoformat),
         "price": snapshot["price"],
+        "hirer": snapshot.get("company"),
     }
