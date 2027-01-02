@@ -11,6 +11,7 @@ from sqlalchemy.orm import selectinload
 
 from app.core.config import get_settings
 from app.models.contracts import Contract
+from app.companies.payer import is_company_trip, payer
 from app.models.bookings import Booking
 from app.models.clients import Client
 from app.models.vehicles import Vehicle
@@ -147,7 +148,9 @@ async def generate_contract_pdf(contract: Contract, db: AsyncSession) -> bytes:
     policy_doc = business_policy.for_service(policy_doc, getattr(booking, "service_type", None))
     # The deposit and the car's insurance/excess filled in (frozen once signed).
     terms = contract_terms.terms_for(loaded_contract, booking, vehicle)
-    policy_doc = contract_terms.apply_terms(policy_doc, terms)
+    # A company pays: the driver signs without prices, and the deposit is the company's.
+    paid_by = payer(booking, None).name if is_company_trip(booking) else None
+    policy_doc = contract_terms.apply_terms(policy_doc, {**terms, "deposit": None} if paid_by else terms)
 
     # The price, dates, client, car and driver: as signed, else as they are now.
     shown = contract_price.view(await contract_price.shown(db, loaded_contract, booking))
@@ -156,6 +159,7 @@ async def generate_contract_pdf(contract: Contract, db: AsyncSession) -> bytes:
     context = {
         "contract": loaded_contract,
         **shown,        # booking, client, vehicle, driver, price
+        "paid_by": paid_by,
         "tenant": tenant,
         "tenant_profile": tenant_profile,
         "signature_data_uri": signature_data_uri,

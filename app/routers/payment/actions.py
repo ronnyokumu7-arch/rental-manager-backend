@@ -18,6 +18,7 @@ from app.core.errors import AuthorizationError, BadRequestError, NotFoundError, 
 from app.core.limiter import limiter
 from app.db.database import get_db
 from app.dependencies.subscription import require_active_subscription
+from app.companies.payer import payer
 from app.models.bookings import Booking
 from app.models.invoices import Invoice, InvoiceStatus
 from app.models.payments import Payment, PaymentStatus
@@ -131,7 +132,7 @@ async def confirm_payment(
         booking_stmt = select(Booking).options(selectinload(Booking.client)).where(Booking.id == invoice.booking_id)
         booking = (await db.execute(booking_stmt)).scalars().first()
         if booking and booking.client:
-            client_name = booking.client.full_name
+            client_name = payer(booking, booking.client).name
 
     # ✅ FIX: Fire notification trigger BEFORE commit so it's part of the same atomic transaction.
     # The trigger's internal db.flush() will also assign the notification ID safely.

@@ -1,9 +1,9 @@
 """What the company screens send and receive."""
 from datetime import date, datetime
-from typing import Optional
+from typing import Annotated, Optional
 
 from email_validator import EmailNotValidError, validate_email
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, BeforeValidator, Field, field_validator
 
 from app.companies.countries import DEFAULT_COUNTRY, rules_for
 from app.core.phone import check_phone
@@ -12,6 +12,11 @@ from app.core.standard_text import tax_pin
 
 def _tidy(v):
     return (" ".join(v.split()) or None) if isinstance(v, str) else v
+
+
+# On a company's trip: its own order number (LPO), and who there approved it.
+CompanyOrderNumber = Annotated[Optional[str], BeforeValidator(_tidy), Field(max_length=60)]
+CompanyPerson = Annotated[Optional[str], BeforeValidator(_tidy), Field(max_length=150)]
 
 
 def _email(v):
@@ -225,3 +230,43 @@ class CompanyOptions(BaseModel):
     tax_id_hint: str
     registration_label: str
     types: list[TypeOption]
+
+
+# ─── Trips the company pays for ─────────────────────────────────────────────
+
+class CompanyOwingOut(BaseModel):
+    company_id: int
+    company_name: str
+    owed: float
+    overdue: float
+
+
+class CompanyTripOut(BaseModel):
+    booking_id: int
+    booking_number: Optional[str]
+    client_id: int
+    driver_name: str
+    vehicle_name: str
+    vehicle_plate: Optional[str]
+    pickup_at: datetime
+    return_at: datetime
+    status: str
+    service_type: str
+    order_number: Optional[str]
+    approved_by: Optional[str]
+    currency_code: str
+    billed: float
+    owed: float
+
+
+class CompanyAccountOut(BaseModel):
+    """Everything invoiced, like a client's own page; deposits: the refundable part of it."""
+    billed: float
+    deposits: float
+    paid: float
+    owed: float
+    overdue: float
+    trips_completed: int
+    trips_active: int
+    trips_upcoming: int
+    trips: list[CompanyTripOut]

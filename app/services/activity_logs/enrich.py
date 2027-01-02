@@ -15,6 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.companies.payer import is_company_trip, payer
 from app.models.bookings import Booking
 from app.models.contracts import Contract
 from app.models.invoices import Invoice
@@ -123,12 +124,15 @@ async def enrich_activity(db: AsyncSession, logs: Iterable[ActivityLogOut]) -> N
             _fill(summary, contract_number=contract.contract_number)
 
         if booking is not None and booking.tenant_id == log.tenant_id:
-            client = booking.client
+            # Payments name who pays; trips and contracts name who drives.
+            who = payer(booking, booking.client) if log.action in PAYMENT_ACTIONS else booking.client
+            name = getattr(who, "name", None) or getattr(who, "full_name", None)
             _fill(
                 summary,
                 booking_id=booking.id,
                 booking_number=booking.booking_number,
-                client_name=client.full_name if client else None,
-                client_phone=client.phone if client else None,
+                client_name=name,
+                client_is_company=True if log.action in PAYMENT_ACTIONS and is_company_trip(booking) else None,
+                client_phone=who.phone if who else None,
             )
         log.summary = summary

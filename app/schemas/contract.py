@@ -118,8 +118,10 @@ class PublicContractView(BaseModel):
     billable_days: Optional[int] = None
     version: int = 1
     # What the client is charged for the booking, and how it adds up.
-    total_amount: str
+    # Empty when a company pays (paid_by): the driver who signs sees no money.
+    total_amount: Optional[str] = None
     price: Optional[ContractPrice] = None
+    paid_by: Optional[str] = None
     currency_code: str
     invoice_token: Optional[str] = None
     invoice_status: Optional[str] = None

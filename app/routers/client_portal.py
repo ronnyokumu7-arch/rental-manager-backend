@@ -36,6 +36,7 @@ from app.core.limiter import limiter
 from app.core.phone import check_phone, require_phone
 from app.db.database import get_db
 from app.dependencies.auth import get_current_client
+from app.companies.payer import is_company_trip, payer
 from app.models.bookings import Booking, BookingStatus
 from app.models.clients import Client, ClientStatus, ClientVerificationStatus, IdType
 from app.routers.files import SIGNED_URL_TTL_SECONDS, signed_link_for_own_file
@@ -288,7 +289,9 @@ class PortalBookingOut(BaseModel):
     billable_days: Optional[int] = None
     # A chauffeur booking priced per day: the driver's fee per day (daily_rate is the car's).
     driver_fee_per_day: Optional[Decimal] = None
-    total_amount: Decimal
+    # A company pays for this trip: its name, and every amount below stays empty.
+    paid_by: Optional[str] = None
+    total_amount: Optional[Decimal] = None
     # What the client is charged for it after any discount (no deposit), and that
     # discount: from its invoices (booking_money). None: the figures couldn't be read.
     amount_charged: Optional[Decimal] = None
@@ -356,7 +359,7 @@ def _to_portal_booking(b: Booking, money=None) -> PortalBookingOut:
             full_name=b.client_driver_name, phone=b.client_driver_phone
         )
 
-    return PortalBookingOut(
+    out = PortalBookingOut(
         id=b.id,
         booking_number=b.booking_number,
         client_id=b.client_id,
@@ -388,6 +391,17 @@ def _to_portal_booking(b: Booking, money=None) -> PortalBookingOut:
         driver=portal_driver,
         created_at=b.created_at,
     )
+    return _without_money(out, b) if is_company_trip(b) else out
+
+
+# The amounts a staff driver never sees on a trip their company pays for (user decision 2027-01-02).
+_MONEY_FIELDS = ("daily_rate", "driver_fee_per_day", "total_amount", "amount_charged", "discount_amount",
+                 "price_change", "toll_fees", "parking_fees", "delivery_fee", "paid_back")
+
+
+def _without_money(out: PortalBookingOut, b: Booking) -> PortalBookingOut:
+    blank = {f: PortalBookingOut.model_fields[f].get_default(call_default_factory=True) for f in _MONEY_FIELDS}
+    return out.model_copy(update={**blank, "paid_by": payer(b, None).name})
 
 
 def _my_drivers_query(client: Client):
@@ -850,6 +864,8 @@ async def get_my_booking(
             message="We couldn't find this booking.",
         )
     out = _to_portal_booking(booking, (await _money(db, [booking])).get(booking.id))
+    if is_company_trip(booking):
+        return out
     from app.models.refunds import Refund, RefundKind, RefundStatus
 
     refunds = (

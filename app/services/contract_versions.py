@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.errors import NotFoundError
+from app.companies.payer import is_company_trip
 from app.models.bookings import Booking, BookingStatus
 from app.models.contract_versions import ContractVersion
 from app.models.contracts import Contract, ContractStatus
@@ -150,6 +151,8 @@ async def retire_if_price_changed(
     price. A finished or cancelled booking has nothing left to sign. Flush-only."""
     if booking.status not in (BookingStatus.pending, BookingStatus.confirmed, BookingStatus.active):
         return None
+    if is_company_trip(booking):
+        return None            # the driver signed a contract without prices: nothing they signed changed
     await db.flush()          # sessions here don't flush by themselves
     after = await contract_price.live_snapshot(db, booking)
     if contract_price.same_price(before, after):

@@ -484,10 +484,13 @@
                 <thead>
                     <tr>
                         <th>Itemized Description</th>
-                        <th class="text-right" style="width: 130pt;">Amount ({{ price.currency }})</th>
+                        <th class="text-right" style="width: 130pt;">{% if not paid_by %}Amount ({{ price.currency }}){% endif %}</th>
                     </tr>
                 </thead>
                 <tbody>
+                    {% if paid_by %}
+                    <tr><td colspan="2">Paid by {{ paid_by }}. The driver pays nothing for this hire.</td></tr>
+                    {% else %}
                     {% for line in price.lines %}
                     <tr>
                         <td>{{ line.label }}{% if line.detail %} ({{ line.detail }}){% endif %}</td>
@@ -512,6 +515,7 @@
                         <td>Refundable security deposit (separate from the total)</td>
                         <td class="text-right">{{ '{:,.2f}'.format(price.deposit|float) }}</td>
                     </tr>
+                    {% endif %}
                     {% endif %}
                 </tbody>
             </table>

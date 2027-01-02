@@ -26,6 +26,8 @@ from app.core.errors import AuthorizationError, BadRequestError, NotFoundError
 from app.core.limiter import limiter
 from app.db.database import get_db
 from app.dependencies.auth import get_current_user
+from app.companies.models import Company
+from app.companies.payer import is_company_trip, payer
 from app.models.bookings import Booking
 from app.models.clients import Client
 from app.models.payments import PaymentMethod
@@ -112,6 +114,7 @@ class OwedRefundOut(BaseModel):
     booking_number: Optional[str] = None
     client_id: Optional[int] = None
     client_name: Optional[str] = None
+    company_id: Optional[int] = None  # the company that paid: client_name is its name
     currency_code: str
     amount: float
 
@@ -120,6 +123,7 @@ class RefundListItem(RefundOut):
     booking_number: Optional[str] = None
     client_id: Optional[int] = None
     client_name: Optional[str] = None
+    company_id: Optional[int] = None
 
 
 def _require_owner_or_admin(user: User) -> None:
@@ -153,6 +157,9 @@ def _money_text(currency: str, amount: Decimal) -> str:
 
 
 async def _client_name(db: AsyncSession, booking: Booking) -> Optional[str]:
+    """Who the money goes back to: the company that paid, else the client."""
+    if is_company_trip(booking):
+        return payer(booking, None).name
     return (
         await db.execute(
             select(Client.full_name).where(Client.id == booking.client_id, Client.tenant_id == booking.tenant_id)
@@ -175,6 +182,7 @@ async def list_refunds_owed(
             booking_number=r.booking_number,
             client_id=r.client_id,
             client_name=r.client_name,
+            company_id=r.company_id,
             currency_code=r.currency,
             amount=float(r.amount),
         )
@@ -197,9 +205,10 @@ async def list_refunds(
     tenant_id = current_user.tenant_id
     rows = (
         await db.execute(
-            select(Refund, Booking.booking_number, Client.id, Client.full_name, User.full_name)
+            select(Refund, Booking.booking_number, Client.id, Client.full_name, User.full_name, Company.id, Company.name)
             .outerjoin(Booking, (Booking.id == Refund.booking_id) & (Booking.tenant_id == tenant_id))
             .outerjoin(Client, (Client.id == Booking.client_id) & (Client.tenant_id == tenant_id))
+            .outerjoin(Company, (Company.id == Booking.company_id) & (Company.tenant_id == tenant_id))
             .outerjoin(User, User.id == Refund.recorded_by)
             .where(Refund.tenant_id == tenant_id, Refund.kind == RefundKind.paid)
             .order_by(Refund.paid_at.desc(), Refund.id.desc())
@@ -210,10 +219,11 @@ async def list_refunds(
         RefundListItem(
             **refund_out(refund, recorder).model_dump(),
             booking_number=number,
-            client_id=client_id,
-            client_name=client_name,
+            client_id=None if company_id else client_id,
+            client_name=company_name or client_name,
+            company_id=company_id,
         )
-        for refund, number, client_id, client_name, recorder in rows
+        for refund, number, client_id, client_name, recorder, company_id, company_name in rows
     ]
 
 

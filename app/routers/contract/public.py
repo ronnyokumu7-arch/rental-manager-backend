@@ -33,6 +33,7 @@ from app.core.errors import (
 )
 from app.core.limiter import limiter
 from app.db.database import get_db, set_public_rls_context, set_rls_context
+from app.companies.payer import is_company_trip, payer
 from app.models.bookings import Booking
 from app.models.contracts import Contract, ContractStatus
 from app.models.invoices import Invoice, InvoiceStatus
@@ -182,6 +183,8 @@ async def view_contract_public(request: Request, token: str, db=Depends(get_db))
     contract = (await db.execute(stmt)).scalars().unique().first()
 
     booking = contract.booking
+    # A company pays: the driver who opens this gets no prices and no way to the company's invoice.
+    paid_by = payer(booking, None).name if is_company_trip(booking) else None
     invoice = (await db.execute(
         select(Invoice)
         .where(
@@ -195,7 +198,7 @@ async def view_contract_public(request: Request, token: str, db=Depends(get_db))
         )
         .order_by(Invoice.created_at.desc())
         .with_for_update()
-    )).scalars().first() if booking else None
+    )).scalars().first() if booking and not paid_by else None
     invoice_token = None
     if invoice:
         invoice_token, invoice_changed = _ensure_public_invoice_payment_link(
@@ -222,9 +225,8 @@ async def view_contract_public(request: Request, token: str, db=Depends(get_db))
             policy_doc = await contract_clauses.for_contract(db, contract)  # as signed, else live
             # Only the clauses for this booking's service, as on the PDF.
             policy_doc = business_policy.for_service(policy_doc, getattr(booking, "service_type", None))
-            policy_doc = contract_terms.apply_terms(
-                policy_doc, contract_terms.terms_for(contract, booking, booking.vehicle)
-            )
+            terms = contract_terms.terms_for(contract, booking, booking.vehicle)
+            policy_doc = contract_terms.apply_terms(policy_doc, {**terms, "deposit": None} if paid_by else terms)
             flat = []
             for cat, clauses in (policy_doc or {}).items():
                 for c in (clauses or []):
@@ -257,8 +259,9 @@ async def view_contract_public(request: Request, token: str, db=Depends(get_db))
         end_date=facts["end_date"],
         billable_days=facts.get("billable_days"),
         version=contract.version or 1,
-        total_amount=price["total"],
-        price=price,
+        total_amount=None if paid_by else price["total"],
+        price=None if paid_by else price,
+        paid_by=paid_by,
         currency_code=price["currency"],
         invoice_token=invoice_token,
         invoice_status=invoice.status.value if invoice else None,

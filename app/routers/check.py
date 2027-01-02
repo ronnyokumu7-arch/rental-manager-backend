@@ -26,6 +26,7 @@ from sqlalchemy import select
 from app.core.errors import NotFoundError, ServerError
 from app.core.limiter import limiter
 from app.db.database import get_db, set_public_rls_context, set_rls_context
+from app.companies.payer import is_company_trip, payer
 from app.models.bookings import Booking
 from app.models.clients import Client
 from app.models.contracts import Contract
@@ -99,7 +100,8 @@ async def receipt_data(db, invoice: Invoice) -> dict:
         "agency": (getattr(tenant, "name", None) or "").upper() or None,
         "invoice_number": invoice.invoice_number,
         "booking_number": getattr(booking, "booking_number", None),
-        "payer": _short_name(getattr(client, "full_name", None)),
+        # A company is named in full; a person by initial and surname.
+        "payer": payer(booking, None).name if is_company_trip(booking) else _short_name(getattr(client, "full_name", None)),
         "currency": invoice.currency_code or "KES",
         "state": money_state(invoice),
         "total": _amount(total),

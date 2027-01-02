@@ -84,6 +84,8 @@ class InvoiceOut(BaseModel):
     client_id: Optional[int] = None
     client_name: Optional[str] = None
     client_phone: Optional[str] = None
+    company_id: Optional[int] = None  # the company that pays: the client_ fields are its own
+    traveller_name: Optional[str] = None  # a company's trip: who drives or travels
     vehicle_plate: Optional[str] = None
     vehicle_name: Optional[str] = None
 
@@ -199,6 +201,10 @@ class PublicInvoiceView(BaseModel):
     notes: Optional[str] = None
     client_name: Optional[str] = None
     client_phone: Optional[str] = None
+    # A trip a company pays for (client_name is the company).
+    is_company: bool = False
+    order_label: Optional[str] = None
+    traveller_name: Optional[str] = None
     tenant_name: Optional[str] = None
 
     # Vehicle (split for clean rendering)

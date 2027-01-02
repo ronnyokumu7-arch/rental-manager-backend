@@ -5,6 +5,7 @@ from typing import Any, Optional  # ✅ Added Any
 
 from pydantic import BaseModel, computed_field, Field, field_validator, model_validator
 
+from app.companies.payer import payer
 from app.models.payments import PaymentMethod, PaymentStatus, VerificationStatus
 
 
@@ -76,12 +77,21 @@ class PaymentOut(BaseModel):
     def client_id(self) -> Optional[int]:
         if isinstance(self.invoice, Mapping):
             booking = self.invoice.get("booking")
+            if isinstance(booking, Mapping) and booking.get("company_id"):
+                return None
             client = booking.get("client") if isinstance(booking, Mapping) else None
             return client.get("id") if isinstance(client, Mapping) else None
         if (self.invoice and hasattr(self.invoice, 'booking') and self.invoice.booking
                 and hasattr(self.invoice.booking, 'client') and self.invoice.booking.client):
-            return getattr(self.invoice.booking.client, 'id', None)
+            return payer(self.invoice.booking, self.invoice.booking.client).client_id
         return None
+
+    @computed_field
+    @property
+    def company_id(self) -> Optional[int]:
+        """The company that paid (client_name is then its name, and client_id empty)."""
+        booking = self.invoice.get("booking") if isinstance(self.invoice, Mapping) else getattr(self.invoice, "booking", None)
+        return booking.get("company_id") if isinstance(booking, Mapping) else getattr(booking, "company_id", None)
 
     @computed_field
     @property
@@ -98,11 +108,13 @@ class PaymentOut(BaseModel):
     def client_name(self) -> Optional[str]:
         if isinstance(self.invoice, Mapping):
             booking = self.invoice.get("booking")
+            if isinstance(booking, Mapping) and booking.get("company_id"):
+                return booking.get("company_name")
             client = booking.get("client") if isinstance(booking, Mapping) else None
             return client.get("full_name") if isinstance(client, Mapping) else None
         if (self.invoice and hasattr(self.invoice, 'booking') and self.invoice.booking
                 and hasattr(self.invoice.booking, 'client') and self.invoice.booking.client):
-            return getattr(self.invoice.booking.client, 'full_name', None)
+            return payer(self.invoice.booking, self.invoice.booking.client).name
         return None
 
     model_config = {"from_attributes": True}

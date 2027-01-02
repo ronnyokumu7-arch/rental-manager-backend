@@ -54,6 +54,7 @@
     <div class="label">Received from</div>
     <div class="party-name">{{ client.name }}</div>
     {% if client.pin %}<div class="party-line">PIN {{ client.pin }}</div>{% endif %}
+    {% if client.order %}<div class="party-line">{{ client.order }}</div>{% endif %}
     {% if client.phone %}<div class="party-line">{{ client.phone }}</div>{% endif %}
     {% if client.email %}<div class="party-line">{{ client.email }}</div>{% endif %}
   </div>
@@ -64,6 +65,7 @@
     {% if trip.plate %}<div class="party-line plate">{{ trip.plate }}</div>{% endif %}
     <div class="trip-grid">
       <span class="k">Service</span><span class="v">{{ trip.service }}</span>
+      {% if trip.traveller %}<span class="k">{{ trip.traveller_label }}</span><span class="v">{{ trip.traveller }}</span>{% endif %}
       <span class="k">Pickup</span><span class="v num">{{ trip.start }}</span>
       <span class="k">Return</span><span class="v num">{{ trip.end }}</span>
     </div>

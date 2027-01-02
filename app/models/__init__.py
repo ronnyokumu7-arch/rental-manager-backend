@@ -36,6 +36,7 @@ from app.models.payment_gateways import (
 )
 from app.website.models import WebsiteEnquiry, WebsiteEnquiryStatus, WebsiteKey
 from app.car_share.models import CarShareLink, CatalogueLink
+from app.companies.models import Company, CompanyContact, CompanyDocument, CompanyMember
 from app.partners.models import (
     Partner,
     PartnerAgreement,
@@ -56,6 +57,10 @@ from app.partners.models import (
 __all__ = [
     "CarShareLink",
     "CatalogueLink",
+    "Company",
+    "CompanyContact",
+    "CompanyDocument",
+    "CompanyMember",
     "Driver",
     "DriverEmploymentType",
     "DriverStatus",

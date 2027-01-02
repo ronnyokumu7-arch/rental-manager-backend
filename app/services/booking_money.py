@@ -46,6 +46,7 @@ from typing import Optional
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.companies.models import Company
 from app.models.bookings import Booking, BookingStatus
 from app.models.clients import Client
 from app.models.invoices import Invoice, InvoiceStatus
@@ -265,6 +266,7 @@ class OwedRefund:
     client_name: Optional[str]
     currency: str
     amount: Decimal
+    company_id: Optional[int] = None  # the company that paid: client_name is its name
 
 
 async def refunds_owed(db: AsyncSession, tenant_id: int) -> list[OwedRefund]:
@@ -306,11 +308,13 @@ async def refunds_owed(db: AsyncSession, tenant_id: int) -> list[OwedRefund]:
     )
     rows = (
         await db.execute(
-            select(Booking.id, Booking.booking_number, Booking.currency_code, Client.id, Client.full_name, owed)
+            select(Booking.id, Booking.booking_number, Booking.currency_code, Client.id, Client.full_name,
+                   Company.id, Company.name, owed)
             .select_from(inv)
             .join(Booking, Booking.id == inv.c.booking_id)
             .outerjoin(refunded, refunded.c.booking_id == inv.c.booking_id)
             .outerjoin(Client, (Client.id == Booking.client_id) & (Client.tenant_id == tenant_id))
+            .outerjoin(Company, (Company.id == Booking.company_id) & (Company.tenant_id == tenant_id))
             .where(Booking.tenant_id == tenant_id, owed > 0)
             .order_by(owed.desc(), Booking.id.desc())
         )
@@ -319,10 +323,11 @@ async def refunds_owed(db: AsyncSession, tenant_id: int) -> list[OwedRefund]:
         OwedRefund(
             booking_id=bid,
             booking_number=number,
-            client_id=cid,
-            client_name=cname,
+            client_id=None if company_id else cid,
+            client_name=company_name or cname,
+            company_id=company_id,
             currency=currency or "KES",
             amount=Decimal(amount),
         )
-        for bid, number, currency, cid, cname, amount in rows
+        for bid, number, currency, cid, cname, company_id, company_name, amount in rows
     ]

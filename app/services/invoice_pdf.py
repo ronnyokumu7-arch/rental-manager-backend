@@ -34,6 +34,7 @@ from app.core import timeutils
 from app.core.brand import app_url, current_brand
 from app.core.config import get_settings
 from app.core.free_tenant import is_free_tenant
+from app.companies.payer import is_company_trip, order_label, payer
 from app.models.bookings import Booking
 from app.models.clients import Client
 from app.models.drivers import Driver
@@ -337,7 +338,7 @@ def public_price_lines(invoice: Invoice, booking, vehicle, driver) -> list[dict]
     return _lines(invoice, booking, vehicle, driver, _dec(invoice.amount_due) + discount)
 
 
-def _trip(booking, vehicle) -> Optional[dict]:
+def _trip(booking, vehicle, client=None) -> Optional[dict]:
     if booking is None:
         return None
     car = " ".join(x for x in (getattr(vehicle, "make", None), getattr(vehicle, "model", None)) if x) or "Vehicle"
@@ -350,6 +351,9 @@ def _trip(booking, vehicle) -> Optional[dict]:
         "pickup": booking.pickup_location,
         "destination": booking.destination,
         "booking_number": booking.booking_number,
+        # A company's trip names the person: they drive, or travel with the agency's driver.
+        "traveller": getattr(client, "full_name", None) if is_company_trip(booking) else None,
+        "traveller_label": "Driver" if (booking.service_type or "selfdrive") == "selfdrive" else "Passenger",
     }
 
 
@@ -387,6 +391,7 @@ async def _context(invoice: Invoice, db: AsyncSession) -> dict:
         )
     ).scalars().first()
 
+    who = payer(booking, client)
     state = money_state(invoice)
     total = _dec(invoice.amount_due)
     paid = _dec(invoice.amount_paid)
@@ -440,12 +445,14 @@ async def _context(invoice: Invoice, db: AsyncSession) -> dict:
             "logo": getattr(profile, "logo_url", None),
         },
         "client": {
-            "name": getattr(client, "full_name", None) or "Client",
-            "pin": getattr(client, "tax_pin", None),
-            "email": (getattr(client, "email", None) or "").lower() or None,
-            "phone": getattr(client, "phone", None),
+            "name": who.name or "Client",
+            "pin": who.tax_pin,
+            "email": (who.email or "").lower() or None,
+            "phone": who.phone,
+            # A company's own order number for the trip (LPO).
+            "order": order_label(booking),
         },
-        "trip": _trip(booking, vehicle),
+        "trip": _trip(booking, vehicle, client),
         "lines": [{**ln, "amount": money(ln["amount"])} for ln in _lines(invoice, booking, vehicle, driver, gross)],
         "subtotal": money(gross),
         "discount": money(discount) if has_discount else None,

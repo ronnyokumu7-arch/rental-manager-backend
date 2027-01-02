@@ -28,6 +28,7 @@ from app.core.limiter import limiter
 from app.db.database import get_db
 from app.dependencies.auth import get_current_user
 from app.dependencies.subscription import require_active_subscription
+from app.companies.payer import payer
 from app.models.bookings import Booking
 from app.models.invoices import Invoice, InvoiceStatus
 from app.models.users import User
@@ -58,6 +59,7 @@ def serialize_invoice(invoice: Invoice) -> InvoiceOut:
     booking = invoice.booking
     client = getattr(booking, "client", None) if booking else None
     
+    who = payer(booking, client)
     return InvoiceOut(
         id=invoice.id,
         tenant_id=invoice.tenant_id,
@@ -83,9 +85,11 @@ def serialize_invoice(invoice: Invoice) -> InvoiceOut:
         
         # ✅ Manually set denormalized fields
         booking_number=getattr(booking, "booking_number", None) if booking else None,
-        client_id=client.id if client else None,
-        client_name=getattr(client, "full_name", None) if client else None,
-        client_phone=getattr(client, "phone", None) if client else None,
+        client_id=who.client_id,
+        client_name=who.name,
+        client_phone=who.phone,
+        company_id=who.company_id,
+        traveller_name=getattr(client, "full_name", None) if who.company_id else None,
         vehicle_plate=getattr(booking.vehicle, "plate_number", None) if booking and booking.vehicle else None,
         vehicle_name=f"{booking.vehicle.make} {booking.vehicle.model}" if booking and booking.vehicle else None,
     )

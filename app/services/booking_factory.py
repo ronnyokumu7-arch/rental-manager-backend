@@ -28,6 +28,7 @@ from typing import Any, Dict, Optional
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.companies import booking as company_trips
 from app.core import timeutils
 from app.core.db_locks import hold, hold_car
 from app.core.errors import (
@@ -488,6 +489,10 @@ async def create_booking(db: AsyncSession, intent: BookingCreate, user: User) ->
             message="This client is not active or is archived. Complete verification before creating a booking.",
         )
 
+    # A company pays: approved, and this person drives for it (app/companies/booking.py).
+    company = await company_trips.check_trip(db, user.tenant_id, intent.company_id, client.id) \
+        if intent.company_id is not None else None
+
     # 2. Vehicle + driver
     vehicle = await _load_vehicle(
         db, user.tenant_id, intent.vehicle_id, allow_historical=intent.is_historical,
@@ -545,6 +550,8 @@ async def create_booking(db: AsyncSession, intent: BookingCreate, user: User) ->
     booking_number = await generate_booking_number(db, user.tenant_id)
     db_booking = Booking(
         client_id=client.id, vehicle_id=vehicle.id,
+        **(company_trips.trip_fields(company, intent.company_order_number, intent.company_approved_by)
+           if company else {}),
         destination=intent.destination,
         pickup_location=intent.pickup_location, return_location=intent.return_location,
         start_date=pickup, end_date=ret,

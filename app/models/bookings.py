@@ -6,7 +6,7 @@ from datetime import datetime
 
 from sqlalchemy import (
     Boolean, CheckConstraint, Column, DateTime, Enum, ForeignKey,
-    Integer, Numeric, String, Index, UniqueConstraint, Text, JSON,
+    Integer, Numeric, String, Index, UniqueConstraint, Text, JSON, text,
 )
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
@@ -50,6 +50,12 @@ class Booking(Base, AuditMixin):
     tenant_id = Column(Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
     client_id = Column(Integer, ForeignKey("clients.id", ondelete="CASCADE"), nullable=False, index=True)
     vehicle_id = Column(Integer, ForeignKey("vehicles.id", ondelete="CASCADE"), nullable=False, index=True)
+
+    # The company that pays, when it isn't the client (app/companies/booking.py). Empty: a private trip.
+    company_id = Column(Integer, ForeignKey("companies.id", name="fk_bookings_company"), nullable=True)
+    # The company's own order number (LPO), and who there approved the trip.
+    company_order_number = Column(String(60), nullable=True)
+    company_approved_by = Column(String(150), nullable=True)
 
     driver_id = Column(Integer, ForeignKey("drivers.id", ondelete="SET NULL"), nullable=True, index=True)
     client_provided_driver = Column(Boolean, nullable=False, default=False)
@@ -117,11 +123,20 @@ class Booking(Base, AuditMixin):
     tenant = relationship("Tenant", back_populates="bookings", foreign_keys=[tenant_id])
     client = relationship("Client", back_populates="bookings", foreign_keys=[client_id])
     vehicle = relationship("Vehicle", back_populates="bookings", foreign_keys=[vehicle_id])
+    # Loads with the booking, so its papers never fall back to the driver's name. Costs no
+    # query when no booking in the result has a company.
+    company = relationship("Company", foreign_keys=[company_id], lazy="selectin")
     
     driver = relationship("Driver", back_populates="bookings", foreign_keys=[driver_id])
     invoices = relationship("Invoice", back_populates="booking")
     contract = relationship("Contract", back_populates="booking", uselist=False)
     airport_transfer = relationship("AirportTransfer", back_populates="booking", uselist=False)
+
+    @property
+    def company_name(self):
+        """For lists. Never triggers a query."""
+        company = self.__dict__.get("company")
+        return company.name if company else None
 
     __table_args__ = (
         UniqueConstraint("tenant_id", "booking_number", name="uq_bookings_tenant_booking_number"),
@@ -142,6 +157,7 @@ class Booking(Base, AuditMixin):
         CheckConstraint("parking_fees >= 0", name="ck_bookings_parking_fees_non_negative"),
         CheckConstraint("delivery_fee >= 0", name="ck_bookings_delivery_fee_non_negative"),
         CheckConstraint("scheduled_return_at IS NULL OR pickup_at IS NULL OR scheduled_return_at > pickup_at", name="ck_bookings_valid_schedule"),
+        Index("ix_bookings_company", "company_id", postgresql_where=text("company_id IS NOT NULL")),
         Index("ix_bookings_tenant_dates", "tenant_id", "start_date", "end_date"),
         Index("ix_bookings_tenant_status_created", "tenant_id", "status", "created_at"),
         Index("ix_bookings_tenant_created", "tenant_id", "created_at"),

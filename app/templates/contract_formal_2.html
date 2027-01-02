@@ -254,8 +254,11 @@
       </div>
       <div>
         <table class="lines">
-          <thead><tr><th>Charges</th><th class="r">Amount ({{ price.currency }})</th></tr></thead>
+          <thead><tr><th>Charges</th><th class="r">{% if not paid_by %}Amount ({{ price.currency }}){% endif %}</th></tr></thead>
           <tbody>
+            {% if paid_by %}
+            <tr><td colspan="2"><span class="item">Paid by {{ paid_by }}</span><br><span class="detail">Billed to the company. The driver pays nothing for this hire.</span></td></tr>
+            {% else %}
             {% for line in price.lines %}
             <tr><td><span class="item">{{ line.label }}</span>{% if line.detail %}<br><span class="detail">{{ line.detail }}</span>{% endif %}</td>
                 <td class="r num">{{ fmt.money(line.amount) }}</td></tr>
@@ -267,6 +270,7 @@
             <tr class="total"><td>Total contract value</td><td class="r num">{{ price.currency }} {{ fmt.money(price.total) }}</td></tr>
             {% if deposit %}
             <tr class="after"><td>Refundable security deposit (separate from the total)</td><td class="r num">{{ deposit }}</td></tr>
+            {% endif %}
             {% endif %}
           </tbody>
         </table>

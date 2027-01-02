@@ -11,10 +11,11 @@ settings = get_settings()
 
 async def send_contract_to_client(
     to: str, client_name: str, contract_number: str, vehicle: str,
-    start_date: str, end_date: str, total_amount: str, currency: str, contract_url: str,
-    agency: Optional[Agency] = None, link_expires: str = "",
+    start_date: str, end_date: str, total_amount: Optional[str], currency: str, contract_url: str,
+    agency: Optional[Agency] = None, link_expires: str = "", paid_by: Optional[str] = None,
 ) -> bool:
-    """The agency sends its client the contract to read and sign."""
+    """The agency sends its client the contract to read and sign. paid_by: a company pays,
+    so the driver sees its name instead of the price."""
     who = escape(agency.name) if agency else "We"
     body = (
         greeting(client_name)
@@ -25,7 +26,7 @@ async def send_contract_to_client(
             ("Car", vehicle),
             ("Pick-up", start_date),
             ("Return", end_date),
-            ("Total", _format_currency(total_amount, currency)),
+            ("Paid by", paid_by) if paid_by else ("Total", _format_currency(total_amount, currency)),
         ])
     )
     expiry = f"until <strong>{escape(link_expires)}</strong>" if link_expires else "for 30 days"

@@ -2,11 +2,12 @@
 from fastapi import APIRouter, Depends, File, Request, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.companies import service
+from app.companies import booking as trips, service
 from app.companies.countries import DEFAULT_COUNTRY, rules_for
 from app.companies.models import Company, CompanyDocument, CompanyMember
 from app.companies.schemas import (
-    ClientCompanyOut, CompanyCreate, CompanyListItem, CompanyOptions, CompanyOut, CompanyUpdate,
+    ClientCompanyOut, CompanyAccountOut, CompanyCreate, CompanyListItem, CompanyOptions, CompanyOut, CompanyOwingOut,
+    CompanyUpdate,
     DocumentOption, MemberEmail, MemberLink, MemberOut, ReasonIn, TypeOption,
 )
 from app.core.errors import AuthorizationError, BadRequestError
@@ -78,9 +79,20 @@ async def company_of_client(client_id: int, db: AsyncSession = Depends(get_db), 
     return ClientCompanyOut(company_id=company.id, name=company.name, status=company.status, work_email=member.work_email)
 
 
+@router.get("/money/owing", response_model=list[CompanyOwingOut])
+async def companies_owing(db: AsyncSession = Depends(get_db), user: User = Depends(staff)):
+    return await trips.owing(db, user.tenant_id)
+
+
 @router.get("/{company_id}", response_model=CompanyOut)
 async def get_company(company_id: int, db: AsyncSession = Depends(get_db), user: User = Depends(reader)):
     return await service.detail(db, user.tenant_id, company_id)
+
+
+@router.get("/{company_id}/account", response_model=CompanyAccountOut)
+async def company_account(company_id: int, db: AsyncSession = Depends(get_db), user: User = Depends(staff)):
+    """The trips this company pays for and its money. Never its staff's private trips."""
+    return await trips.account(db, user.tenant_id, company_id)
 
 
 @router.get("/{company_id}/members", response_model=list[MemberOut])
@@ -282,6 +294,7 @@ async def archive(
 ):
     company = await service.load(db, user.tenant_id, company_id, lock=True)
     if not company.is_archived:
+        await trips.assert_no_live_trips(db, company)
         company.is_archived, company.archived_at = True, service.now()
         await service.log(db, company, user.id, "archive_company", "Company Archived")
         await db.commit()

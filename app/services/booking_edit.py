@@ -42,6 +42,7 @@ from app.models.users import User
 from app.models.vehicles import Vehicle
 from app.partners.trips import sync_trip
 from app.services import chauffeur, contract_versions
+from app.companies import booking as company_trips
 from app.services.activity_log import ActivityLogService
 from app.services.booking_factory import (
     AIRPORT_TRANSFER, LIVE_STATUSES, PRO_DRIVER, SELFDRIVE, WEDDING,
@@ -61,9 +62,10 @@ ZERO = Decimal(0)
 # What the contract is about. Places alone don't send it back for signing.
 SIGNED_FACTS = {"client_id", "vehicle_id", "driver_id", "service_type", "service_details", "dates"}
 # What can still change once the trip is over: nothing the price or a partner's earnings hang on.
-AFTER_TRIP = {"pickup_location", "return_location", "destination", "notes", "pickup_mileage", "return_mileage"}
+AFTER_TRIP = {"pickup_location", "return_location", "destination", "notes", "pickup_mileage", "return_mileage",
+              "company_order_number", "company_approved_by"}
 # Never about the price or the contract.
-PAPERWORK = {"notes", "pickup_mileage", "return_mileage"}
+PAPERWORK = {"notes", "pickup_mileage", "return_mileage", "company_order_number", "company_approved_by"}
 FEES = {"delivery_fee": "Delivery fee", "toll_fees": "Tolls", "parking_fees": "Parking"}
 SERVICE_NAMES = {SELFDRIVE: "self-drive", PRO_DRIVER: "with a driver",
                  AIRPORT_TRANSFER: "airport transfer", WEDDING: "wedding service"}
@@ -193,6 +195,8 @@ async def _plan(db: AsyncSession, booking: Booking, data: dict, use_new_rate: Op
     for required in ("client_id", "vehicle_id", "service_type", *FEES, "pickup_mileage", "return_mileage"):
         if data.get(required) is None:
             data.pop(required, None)
+    if booking.company_id is None:
+        data = {k: v for k, v in data.items() if k not in ("company_order_number", "company_approved_by")}
     changed = {k: v for k, v in data.items() if v != getattr(booking, k)}
     if new_p != old_p or new_r != old_r:
         changed["dates"] = (new_p, new_r)
@@ -233,6 +237,8 @@ async def _plan(db: AsyncSession, booking: Booking, data: dict, use_new_rate: Op
         if client is None or client.tenant_id != booking.tenant_id or client.is_archived:
             raise NotFoundError(title="Customer Not Available",
                                 message="That customer is not available. Choose another customer and try again.")
+        if booking.company_id is not None:      # the company's trip stays with the company's staff
+            await company_trips.check_trip(db, booking.tenant_id, booking.company_id, client.id)
     if "dates" in changed or "vehicle_id" in changed:
         try:
             timeutils.validate_order(new_p, new_r)
@@ -391,7 +397,10 @@ async def _plan(db: AsyncSession, booking: Booking, data: dict, use_new_rate: Op
     if contract and contract.status != ContractStatus.void and terms:
         if not contract_versions.client_signed(contract):
             effect = "updates"
-        elif booking.status in LIVE_STATUSES and (delta != 0 or SIGNED_FACTS & terms):
+        # The driver of a company's trip signs without prices, so a new price alone is nothing to sign.
+        elif booking.status in LIVE_STATUSES and (
+            (delta != 0 and booking.company_id is None) or SIGNED_FACTS & terms
+        ):
             effect = "resign"
         else:
             effect = "kept"
@@ -553,6 +562,9 @@ async def _words(db: AsyncSession, booking: Booking, plan: dict) -> str:
                         f"{name} changed from {money_text(cur, was)} to {money_text(cur, now)}")
     if "notes" in changed:
         bits.append("Notes changed")
+    for key, name in (("company_order_number", "LPO number"), ("company_approved_by", "Approved by")):
+        if key in changed:
+            bits.append(f"{name} set to {changed[key]}" if changed[key] else f"{name} removed")
     for key, name in (("pickup_mileage", "Mileage out"), ("return_mileage", "Mileage back")):
         if key in changed:
             bits.append(f"{name} fixed from {getattr(booking, key)} km to {changed[key]} km")

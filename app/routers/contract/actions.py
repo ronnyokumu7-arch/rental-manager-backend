@@ -24,6 +24,7 @@ from app.core.limiter import limiter
 from app.db.database import get_db
 from app.dependencies.auth import get_current_user
 from app.dependencies.subscription import require_active_subscription
+from app.companies.payer import is_company_trip, payer
 from app.models.bookings import Booking
 from app.models.clients import Client
 from app.models.contracts import Contract, ContractStatus
@@ -208,6 +209,7 @@ async def send_contract_to_client_endpoint(
     # The email says what the contract says.
     shown = contract_price.view(await contract_price.shown(db, contract, booking))
     car, price = shown["vehicle"], shown["price"]
+    paid_by = payer(booking, None).name if is_company_trip(booking) else None
 
     share_url = app_url(f"/contracts/view/{contract.share_token}")
     agency = await agency_for_email(db, current_user.tenant_id)
@@ -221,7 +223,8 @@ async def send_contract_to_client_endpoint(
             vehicle=f"{car.make} {car.model} ({car.plate_number})" if car else "N/A",
             start_date=email_when(shown["booking"].start_date),
             end_date=email_when(shown["booking"].end_date),
-            total_amount=price["total"],
+            total_amount=None if paid_by else price["total"],
+            paid_by=paid_by,
             currency=price["currency"],
             contract_url=share_url,
             agency=agency,

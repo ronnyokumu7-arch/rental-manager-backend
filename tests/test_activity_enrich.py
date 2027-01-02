@@ -68,6 +68,7 @@ async def test_fills_payment_and_contract_details_without_overwriting():
     await enrich_activity(Session([payment], [contract]), [pay, signed])
 
     assert pay.summary["client_name"] == "Joseph Abiero"
+    assert "client_is_company" not in pay.summary  # a private booking
     assert pay.summary["amount"] == "KES 5,000.00"
     assert pay.summary["reference"] == "KEPT"  # stored value wins
     assert pay.summary["booking_id"] == 30
@@ -75,6 +76,28 @@ async def test_fills_payment_and_contract_details_without_overwriting():
     assert signed.summary["contract_number"] == "CT-0009"
     assert signed.summary["booking_number"] == "BK-1030"
     assert signed.summary["client_phone"] == "+254713949914"
+
+
+@pytest.mark.asyncio
+async def test_company_payment_names_the_company_and_contract_the_driver():
+    trip = booking()
+    trip.company_id = 4
+    trip.company = SimpleNamespace(id=4, tenant_id=1, name="Savanna Foods Kenya Limited", phone="+254700000004",
+                                   tax_id=None, email=None, contacts=[])
+    payment = SimpleNamespace(
+        id=5, tenant_id=1, currency_code="KES", amount=Decimal("5000"), reference="QWE123",
+        method=PaymentMethod.mpesa, invoice=SimpleNamespace(invoice_number="INV-0007", booking=trip),
+    )
+    contract = SimpleNamespace(id=9, tenant_id=1, contract_number="CT-0009", booking=trip)
+    pay, signed = log(1, "payment_received", 5), log(2, "contract_signed", 9)
+
+    await enrich_activity(Session([payment], [contract]), [pay, signed])
+
+    assert pay.summary["client_name"] == "Savanna Foods Kenya Limited"
+    assert pay.summary["client_is_company"] is True
+    assert pay.summary["client_phone"] == "+254700000004"
+    assert signed.summary["client_name"] == "Joseph Abiero"
+    assert "client_is_company" not in signed.summary
 
 
 @pytest.mark.asyncio

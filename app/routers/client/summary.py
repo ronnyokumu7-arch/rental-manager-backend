@@ -47,7 +47,8 @@ async def clients_owing(
     stmt = (
         select(Booking.client_id, func.sum(left), func.sum(case((late, left), else_=0)))
         .join(Booking, Booking.id == Invoice.booking_id)
-        .where(Invoice.doc_type == "invoice", Invoice.status.in_(OPEN), left > 0)
+        # A company's trips are the company's to pay (/companies/money/owing).
+        .where(Invoice.doc_type == "invoice", Invoice.status.in_(OPEN), left > 0, Booking.company_id.is_(None))
         .group_by(Booking.client_id)
     )
     if scope.tenant_id is not None:
@@ -86,6 +87,7 @@ async def client_summary(
             .join(Booking, Booking.id == Invoice.booking_id)
             .where(
                 Booking.client_id == client.id,
+                Booking.company_id.is_(None),  # the company pays for those
                 Invoice.tenant_id == client.tenant_id,
                 Invoice.doc_type == "invoice",
                 Invoice.status.in_(COUNTED),

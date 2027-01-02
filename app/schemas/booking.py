@@ -4,6 +4,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Optional, Dict, Any, List
 from pydantic import BaseModel, Field, model_validator
+from app.companies.schemas import CompanyOrderNumber, CompanyPerson
 from app.core.money import WholeMoney
 from app.models.bookings import BookingStatus, CancellationReason, EarlyEndReason
 
@@ -52,6 +53,11 @@ class BookingBase(BaseModel):
     # ✅ MILESTONE 3: Service-specific details (JSON)
     service_details: Optional[Dict[str, Any]] = Field(default=None)
 
+    # A company pays (app/companies/booking.py): client_id is then its staff member who travels.
+    company_id: Optional[int] = None
+    company_order_number: CompanyOrderNumber = None
+    company_approved_by: CompanyPerson = None
+
     @model_validator(mode="after")
     def check_dates(self):
         # ✅ STRICT: equality now rejected here (DB constraint is strict;
@@ -88,6 +94,9 @@ class BookingUpdate(BaseModel):
     parking_fees: Optional[WholeMoney] = Field(default=None, ge=0, le=100_000_000)
     # Staff notes; never shown to the client.
     notes: Optional[str] = Field(default=None, max_length=2000)
+    # On a trip a company pays for. Who pays itself can't change.
+    company_order_number: CompanyOrderNumber = None
+    company_approved_by: CompanyPerson = None
     # A mistyped reading fixed (km on the dashboard).
     pickup_mileage: Optional[int] = Field(default=None, ge=0, le=5_000_000)
     return_mileage: Optional[int] = Field(default=None, ge=0, le=5_000_000)
@@ -149,6 +158,11 @@ class BookingOut(BaseModel):
     tenant_id: int
     booking_number: Optional[str] = None
     client_id: int
+    # The company that pays, if any (client_ fields are then the person who travels).
+    company_id: Optional[int] = None
+    company_name: Optional[str] = None
+    company_order_number: Optional[str] = None
+    company_approved_by: Optional[str] = None
     vehicle_id: int
     destination: Optional[str] = None
     pickup_location: Optional[str] = None

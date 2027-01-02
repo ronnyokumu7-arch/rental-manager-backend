@@ -40,6 +40,7 @@ from app.db.database import (
     AsyncSessionLocal,
     set_system_rls_context,
 )
+from app.companies.payer import is_company_trip, order_label, payer
 from app.models.bookings import Booking, BookingStatus, CancellationReason
 from app.models.contracts import Contract, ContractStatus
 from app.models.drivers import Driver
@@ -203,7 +204,9 @@ async def _build_public_view(
     contract_token = None
     contract_signed = None
     contract = booking.contract if booking else None
-    if invoice.doc_type == "invoice" and contract and contract.status != ContractStatus.void:
+    company_trip = is_company_trip(booking)
+    # A company's invoice never leads to the contract: the person who drives signs that, on their own link.
+    if invoice.doc_type == "invoice" and contract and contract.status != ContractStatus.void and not company_trip:
         contract_signed = bool(contract.signed_by_client)
         if not contract_signed:
             now = datetime.now(timezone.utc)
@@ -281,6 +284,7 @@ async def _build_public_view(
             tenant_phone=profile.phone if profile else None,
         )
 
+    who = payer(booking, client)
     return PublicInvoiceView(
         id=invoice.id,
         invoice_number=invoice.invoice_number,
@@ -300,8 +304,11 @@ async def _build_public_view(
         discount_percent=invoice.discount_percent or 0,
         discount_reason=invoice.discount_reason,
         price_lines=public_price_lines(invoice, booking, vehicle, driver),
-        client_name=client.full_name if client else "Valued Client",
-        client_phone=client.phone if client else None,
+        client_name=who.name or "Valued Client",
+        client_phone=who.phone,
+        is_company=company_trip,
+        order_label=order_label(booking),
+        traveller_name=getattr(client, "full_name", None) if company_trip else None,
         tenant_name=tenant.name if tenant else "Unknown Agency",
         tenant_logo_url=profile.logo_url if profile else None,
         tenant_email=profile.email if profile else None,

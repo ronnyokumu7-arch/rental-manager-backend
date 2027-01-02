@@ -3,6 +3,8 @@
 from typing import Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
+from app.companies.payer import is_company_trip, payer
+
 from .service import ActivityLogService
 
 
@@ -19,7 +21,8 @@ def _rel(obj, name: str):
 
 def _get_client(payment):
     """
-    ✅ SAFELY extract client from payment.invoice.booking.client chain.
+    ✅ SAFELY extract who pays from the payment.invoice.booking chain: the client, or the
+    company when it is a company's trip.
     """
     invoice = _rel(payment, "invoice")
     if not invoice:
@@ -27,7 +30,8 @@ def _get_client(payment):
     booking = _rel(invoice, "booking")
     if not booking:
         return None
-    return _rel(booking, "client")
+    client = _rel(booking, "client")
+    return payer(booking, client) if client or is_company_trip(booking) else None
 
 
 def _money(payment) -> str:
@@ -36,7 +40,7 @@ def _money(payment) -> str:
 
 def _parts(payment, client, invoice_number: Optional[str]):
     """Builds the safe, intentional copy fragments (no 'None' leakage)."""
-    who = client.full_name if client else None
+    who = client.name if client else None
     via = f" via {payment.method.value}" if payment.method else ""
     ref = f" (Ref {payment.reference})" if payment.reference else ""
     inv = f" on invoice {invoice_number}" if invoice_number else ""
