@@ -91,6 +91,10 @@ def price_lines(booking: Any, vehicle: Any, driver: Any, gross: Decimal) -> list
     lines = [(label, detail, base)]
     rest = gross - base
 
+    details = getattr(booking, "service_details", None) or {}
+    if service == "pro_driver" and details.get("driver_rate") is not None:
+        return _chauffeur_lines(booking, days, rate, _dec(details["driver_rate"]), gross)
+
     if service == "selfdrive" and driver is not None:
         kind = getattr(driver, "employment_type", None)
         daily = _dec(getattr(driver, "daily_fee", 0))
@@ -118,6 +122,34 @@ def price_lines(booking: Any, vehicle: Any, driver: Any, gross: Decimal) -> list
         detail = f"{days} {plural} × {_money(per_day)}" if per_day == per_day.to_integral_value() else f"{days} {plural}"
         lines[0] = (label, detail, charged)
     elif rest != 0:
+        lines.append(("Price adjustment", None, rest))
+    return [{"label": a, "detail": b, "amount": str(c)} for a, b, c in lines]
+
+
+def _chauffeur_lines(booking: Any, days: int, car_rate: Decimal, driver_rate: Decimal, gross: Decimal) -> list[dict]:
+    """A chauffeur booking priced per day (app/services/chauffeur.py): the car and the
+    driver each per day, then the add-ons. The booking's daily_rate is the car's rate."""
+    plural = "day" if days == 1 else "days"
+    lines = [("Car", f"{days} {plural} × {_money(car_rate)}", car_rate * days)]
+    if driver_rate > 0:
+        lines.append(("Driver", f"{days} {plural} × {_money(driver_rate)}", driver_rate * days))
+    rest = gross - sum(line[2] for line in lines)
+    for name, amount in _fees(booking):
+        if rest <= 0:
+            break
+        lines.append((name, None, amount))
+        rest -= amount
+    hours = int((getattr(booking, "service_details", None) or {}).get("extra_hours") or 0)
+    if rest > 0 and hours:
+        lines.append(("Extra hours", f"{hours} {'hour' if hours == 1 else 'hours'}", rest))
+    elif rest > 0:
+        # A price typed higher is the car's price (user decision 2027-01-01).
+        label, _detail, amount = lines[0]
+        charged = amount + rest
+        per_day = charged / days
+        detail = f"{days} {plural} × {_money(per_day)}" if per_day == per_day.to_integral_value() else f"{days} {plural}"
+        lines[0] = (label, detail, charged)
+    elif rest < 0:
         lines.append(("Price adjustment", None, rest))
     return [{"label": a, "detail": b, "amount": str(c)} for a, b, c in lines]
 

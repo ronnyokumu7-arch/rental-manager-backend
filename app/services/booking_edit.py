@@ -41,7 +41,7 @@ from app.models.invoices import Invoice, InvoiceStatus
 from app.models.users import User
 from app.models.vehicles import Vehicle
 from app.partners.trips import sync_trip
-from app.services import contract_versions
+from app.services import chauffeur, contract_versions
 from app.services.activity_log import ActivityLogService
 from app.services.booking_factory import (
     AIRPORT_TRANSFER, LIVE_STATUSES, PRO_DRIVER, SELFDRIVE, WEDDING,
@@ -124,6 +124,10 @@ def _hire_price(h: _Hire) -> tuple[Decimal, int]:
                               extra_hours=int(d.get("extra_hours") or 0), toll_fees=num("toll_fees"),
                               decoration_fee=num("decoration_fee"),
                               priority_booking_fee=num("priority_booking_fee"), fuel_fee=num("fuel_fee"))
+        elif h.service == PRO_DRIVER and chauffeur.rates(d) is not None:
+            p = chauffeur.price(h.pickup, h.ret, chauffeur.rates(d), d,
+                                overtime_rate=_staff_fee(h.driver, "overtime_hourly_fee"))
+            return p.gross, p.days
         elif h.service == PRO_DRIVER:
             q = quote_prodriver(base_rate=h.base_rate, overtime_hourly_rate=_staff_fee(h.driver, "overtime_hourly_fee"),
                                 extra_hours=int(d.get("extra_hours") or 0),
@@ -265,7 +269,69 @@ async def _plan(db: AsyncSession, booking: Booking, data: dict, use_new_rate: Op
 
     # ---- the price: only the difference this edit makes
     delta, days, rate, choice = ZERO, booking.billable_days, booking.daily_rate, None
-    if {"dates", "vehicle_id", "driver_id", "service_type", "service_details", *FEES} & changed.keys():
+    gross_delta, discount_diff = ZERO, ZERO
+    old_rates = chauffeur.rates(booking.service_details) if old_service == PRO_DRIVER else None
+    sent = changed.get("service_details")
+    typed = isinstance(sent, dict) and any(sent.get(k) not in (None, "") for k in ("car_rate", "driver_rate"))
+    # A chauffeur booking priced per day (chauffeur.py): new ones, ones moved to chauffeur, and older
+    # ones once staff type the rates. Older ones left alone keep their one-package price.
+    per_day = service == PRO_DRIVER and (old_rates is not None or old_service != PRO_DRIVER or typed)
+    if per_day:
+        if new_driver is not None and new_driver.employment_type == DriverEmploymentType.client:
+            sent = {**(sent if isinstance(sent, dict) else booking.service_details or {}), "driver_rate": 0}
+        # Rates count as typed only when this edit sends them; otherwise the booking's own are kept.
+        base = sent if isinstance(sent, dict) else {k: v for k, v in (booking.service_details or {}).items()
+                                                    if k not in chauffeur.RATE_KEYS}
+        keep = old_rates
+        if keep is not None and "driver_id" in changed and base.get("driver_rate") in (None, ""):
+            # Another driver without a typed fee: the new driver's own fee.
+            keep = chauffeur.Rates(car=keep.car, car_file=keep.car_file,
+                                   driver=_staff_fee(new_driver, "daily_fee"))
+        try:
+            agreed_details = chauffeur.agree(
+                {k: v for k, v in base.items() if k != "car_rate_file"},
+                car_file=Decimal(vehicle.daily_rate or 0), driver_file=_staff_fee(new_driver, "daily_fee"),
+                keep=keep, new_car="vehicle_id" in changed)
+        except ValueError as e:
+            raise ValidationFailedError(title="Invalid Rate", message=str(e))
+        if agreed_details == (booking.service_details or {}):
+            changed.pop("service_details", None)
+        else:
+            changed["service_details"] = agreed_details
+    if {"dates", "vehicle_id", "driver_id", "service_type", "service_details", *FEES} & changed.keys() and per_day:
+        fee = lambda key: Decimal(getattr(booking, key) or 0)
+        new_fee = lambda key: Decimal(changed.get(key, getattr(booking, key)) or 0)
+        if old_rates is not None:
+            was = chauffeur.price(old_p, old_r, old_rates, booking.service_details,
+                                  overtime_rate=_staff_fee(old_driver, "overtime_hourly_fee"))
+            before, before_discount = was.gross, was.discount
+        else:
+            agreed = Decimal(booking.daily_rate) if booking.daily_rate else _own_rate(
+                old_service, await _one(db, Vehicle, booking.vehicle_id) or vehicle, old_driver)
+            before, _ = _hire_price(_Hire(old_service, old_p, old_r, agreed, old_driver,
+                                          booking.service_details or {}, booking,
+                                          fee("toll_fees"), fee("parking_fees")))
+            before_discount = ZERO
+        before += fee("delivery_fee")
+        new_rates = chauffeur.rates(agreed_details)
+        if new_rates.car_charged <= 0:
+            raise BadRequestError(title="Rate Not Configured",
+                                  message="This car has no daily rate. Type the car's rate per day, "
+                                          "or ask an administrator to add one.")
+        try:
+            now = chauffeur.price(new_p, new_r, new_rates, agreed_details,
+                                  overtime_rate=_staff_fee(new_driver, "overtime_hourly_fee"))
+        except ValueError as e:
+            raise ValidationFailedError(title="Pricing Failed", message=str(e))
+        gross_delta = now.gross + new_fee("delivery_fee") - before
+        discount_diff = now.discount - before_discount
+        delta, days, rate = gross_delta - discount_diff, now.days, new_rates.car_charged
+        if min(price_now, Decimal(booking.total_amount) - before_discount) + delta < 0:
+            raise BadRequestError(title="Price Below Zero",
+                                  message="This change would take the booking's price below zero. Change the invoice instead.")
+        old_computed = Decimal(booking.computed_total) if booking.computed_total is not None else before
+        computed = old_computed + gross_delta
+    elif {"dates", "vehicle_id", "driver_id", "service_type", "service_details", *FEES} & changed.keys():
         if booking.daily_rate:
             agreed = Decimal(booking.daily_rate)
         else:
@@ -297,6 +363,10 @@ async def _plan(db: AsyncSession, booking: Booking, data: dict, use_new_rate: Op
                 new_rate = own if use_new_rate else agreed
         price, days = after(new_rate)
         delta, rate = price - before, new_rate
+        # Leaving a per-day chauffeur booking: its car discount goes with it.
+        discount_diff = -chauffeur.discount_total(booking.service_details, booking.billable_days) \
+            if old_rates is not None else ZERO
+        gross_delta, delta = delta, delta - discount_diff
         if min(price_now, Decimal(booking.total_amount)) + delta < 0:
             raise BadRequestError(title="Price Below Zero",
                                   message="This change would take the booking's price below zero. Change the invoice instead.")
@@ -321,7 +391,7 @@ async def _plan(db: AsyncSession, booking: Booking, data: dict, use_new_rate: Op
             effect = "kept"
     return {
         "changed": changed, "old_dates": (old_p, old_r), "vehicle": vehicle, "driver": new_driver,
-        "delta": delta, "days": days, "rate": rate, "computed": computed, "choice": choice, "credit": money.refund_owed,
+        "delta": delta, "gross_delta": gross_delta, "discount_diff": discount_diff, "days": days, "rate": rate, "computed": computed, "choice": choice, "credit": money.refund_owed,
         "quote": {
             "changed": sorted(changed),
             "price_before": price_now,
@@ -377,13 +447,19 @@ async def apply_edit(
         booking.scheduled_return_at = booking.end_date = new_r
     booking.daily_rate, booking.billable_days = plan["rate"], plan["days"]
     booking.computed_total = plan["computed"]
-    booking.total_amount = Decimal(booking.total_amount) + delta   # before any invoice discount
+    gross_delta, discount_diff = plan["gross_delta"], plan["discount_diff"]
+    booking.total_amount = Decimal(booking.total_amount) + gross_delta   # before any invoice discount
     if "vehicle_id" in changed:
         await new_car_checklist(db, booking)
 
-    if delta != 0:
-        await match_invoices_to_change(booking, db, delta, credit=plan["credit"], note=f"{words}.")
+    if gross_delta != 0:
+        await match_invoices_to_change(booking, db, gross_delta, credit=plan["credit"], note=f"{words}.")
     await db.flush()          # sessions here don't flush by themselves
+    if discount_diff != 0:
+        r = chauffeur.rates(booking.service_details)
+        await chauffeur.move_discount(db, booking, discount_diff,
+                                      reason=chauffeur.discount_reason(r, cur) if r else None)
+        await db.flush()
     if "dates" in changed:
         await _move_due_date(db, booking)
     if keep > 0:

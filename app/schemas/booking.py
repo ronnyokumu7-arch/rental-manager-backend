@@ -265,6 +265,12 @@ class QuoteLineOut(BaseModel):
     amount: Decimal
 
 
+class ChauffeurRatesOut(BaseModel):
+    car_rate: Decimal
+    car_rate_file: Decimal
+    driver_rate: Decimal
+
+
 class BookingQuoteOut(BaseModel):
     service_type: str
     pickup_at: str            # platform ISO with offset — render as-is
@@ -274,6 +280,9 @@ class BookingQuoteOut(BaseModel):
     lines: List[QuoteLineOut] = []
     total: Decimal
     currency_code: str
+    # A chauffeur booking's rates per day: the car rate agreed, the car's rate on
+    # file and the driver fee (services/chauffeur.py). None for other services.
+    rates: Optional[ChauffeurRatesOut] = None
 
 
 class ChangeSideOut(BaseModel):

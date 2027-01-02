@@ -59,13 +59,13 @@ from app.services.booking_money import booking_money
 from app.services import contract_versions
 from app.services.refund_decisions import check_choice, keep_overpaid
 from app.services.pricing_airport import quote_airport_transfer
-from app.services.pricing_prodriver import quote_prodriver
 from app.services.pricing_selfdrive import quote_selfdrive
 from app.services.pricing_wedding import quote_wedding
 from app.services.activity_logs.booking import BookingActivityLogger
 from app.services.activity_logs.vehicle import VehicleActivityLogger
 from app.partners.time_off import assert_no_time_off
 from app.services.car_hold import holds_car
+from app.services import chauffeur
 
 SELFDRIVE = "selfdrive"
 AIRPORT_TRANSFER = "airport_transfer"
@@ -325,32 +325,32 @@ def _price(
                 title="Driver Required",
                 message="Choose a staff driver for this chauffeur booking before continuing.",
             )
-        details = service_details or {}
-        base_rate = (Decimal(vehicle.daily_rate) if vehicle.daily_rate else Decimal("0.00")) + \
-                    (Decimal(effective_daily_fee) if effective_daily_fee else Decimal("0.00"))
-        if base_rate <= 0:
-            raise BadRequestError(
-                title="Rate Not Configured",
-                message="The chauffeur booking has no rate. Ask an administrator to add a vehicle rate and driver fee.",
-            )
+        # Car + driver, each per day, at the rates agreed for this booking
+        # (services/chauffeur.py). A client's own driver costs the agency nothing.
         try:
-            quote = quote_prodriver(
-                base_rate=base_rate,
-                overtime_hourly_rate=Decimal(effective_ot_fee) if effective_ot_fee else Decimal("0.00"),
-                extra_hours=int(details.get("extra_hours", 0)),
-                accommodation_fee=Decimal(details.get("accommodation_fee", 0)),
-                toll_fees=Decimal(details.get("toll_fees", 0)),
-                parking_fees=Decimal(details.get("parking_fees", 0)),
+            sent = dict(service_details or {})
+            if is_client_driver:
+                sent["driver_rate"] = 0
+            details = chauffeur.agree(
+                sent, car_file=Decimal(vehicle.daily_rate or 0),
+                driver_file=Decimal(effective_daily_fee or 0),
             )
+            rates = chauffeur.rates(details)
+            if rates.car_charged <= 0:
+                raise BadRequestError(
+                    title="Rate Not Configured",
+                    message="This car has no daily rate. Type the car's rate per day for this booking, "
+                            "or ask an administrator to add one.",
+                )
+            p = chauffeur.price(pickup, ret, rates, details,
+                                overtime_rate=Decimal(effective_ot_fee) if effective_ot_fee else Decimal("0"))
         except ValueError as e:
             raise ValidationFailedError(title="Pricing Failed", message=str(e))
-            
-        lines = _lines_payload(quote)
-        computed_total = quote.total
-        lines, computed_total = _append_delivery(lines, computed_total)
-        
-        return {"daily_rate": base_rate, "billable_days": 1,
-                "computed_total": computed_total, "lines": lines}
+        lines, computed_total = _append_delivery(list(p.lines), p.gross)
+        return {"daily_rate": rates.car_charged, "billable_days": p.days,
+                "computed_total": computed_total, "lines": lines,
+                "service_details": details, "discount": p.discount,
+                "discount_reason": chauffeur.discount_reason(rates) if p.discount > 0 else None}
 
     # ✅ SELF-DRIVE: vehicle rate × days (the business rule, untouched)
     if not vehicle.daily_rate or Decimal(vehicle.daily_rate) <= 0:
@@ -382,16 +382,27 @@ def _price(
 
 
 def _quote_payload(service_type, pickup, ret, price) -> Dict[str, Any]:
-    return {
+    lines, total = list(price["lines"]), price["computed_total"]
+    discount = Decimal(price.get("discount") or 0)
+    if discount > 0:
+        # A chauffeur car rate agreed below the rate on file (services/chauffeur.py).
+        lines.append({"description": "Discount", "quantity": price.get("discount_reason") or "", "amount": -discount})
+        total = total - discount
+    payload = {
         "service_type": service_type,
         "pickup_at": timeutils.to_platform_iso(pickup),
         "scheduled_return_at": timeutils.to_platform_iso(ret),
         "billable_days": price["billable_days"],
         "daily_rate": price["daily_rate"],
-        "lines": price["lines"],
-        "total": price["computed_total"],
+        "lines": lines,
+        "total": total,
         "currency_code": "KES",
     }
+    if price.get("service_details") is not None:
+        rates = chauffeur.rates(price["service_details"])
+        if rates:
+            payload["rates"] = {"car_rate": rates.car, "car_rate_file": rates.car_file, "driver_rate": rates.driver}
+    return payload
 
 
 # =============================================================================
@@ -536,7 +547,7 @@ async def create_booking(db: AsyncSession, intent: BookingCreate, user: User) ->
         start_date=pickup, end_date=ret,
         pickup_at=pickup, scheduled_return_at=ret,
         actual_return_at=actual_return,
-        service_type=intent.service_type, service_details=intent.service_details,
+        service_type=intent.service_type, service_details=price.get("service_details", intent.service_details),
         driver_id=driver.id if driver else None,
         toll_fees=intent.toll_fees, parking_fees=intent.parking_fees,
         delivery_fee=intent.delivery_fee,  # ✅ NEW: Persist delivery fee
@@ -563,6 +574,9 @@ async def create_booking(db: AsyncSession, intent: BookingCreate, user: User) ->
     await db.flush()
 
     await ensure_invoice_for_booking(db_booking, db)
+    if price.get("discount"):
+        await chauffeur.move_discount(db, db_booking, price["discount"], reason=price.get("discount_reason"))
+        await db.flush()
     await ensure_contract_for_booking(db_booking, db)
 
     # Backfilled ongoing rentals become active and mark the vehicle rented;
@@ -702,6 +716,29 @@ async def _reprice_change(db: AsyncSession, booking: Booking, new_p: datetime, n
     old_p = timeutils.normalize(booking.pickup_at or booking.start_date)
     old_r = timeutils.normalize(booking.scheduled_return_at or booking.end_date)
 
+    rates = chauffeur.rates(booking.service_details) if booking.service_type == PRO_DRIVER else None
+    if rates is not None:
+        # Chauffeur per day: the booking's own agreed rates, extra days included
+        # (user decision 2027-01-02). A lower car rate stays a discount on them.
+        driver = (await db.execute(select(Driver).where(Driver.id == booking.driver_id))).scalars().first() \
+            if booking.driver_id else None
+        overtime = Decimal(driver.overtime_hourly_fee or 0) if driver and \
+            driver.employment_type != DriverEmploymentType.client else Decimal("0")
+        try:
+            before = chauffeur.price(old_p, old_r, rates, booking.service_details, overtime_rate=overtime)
+            after = chauffeur.price(new_p, new_r, rates, booking.service_details, overtime_rate=overtime)
+        except ValueError as e:
+            raise ValidationFailedError(title="Pricing Failed", message=str(e))
+        baseline = Decimal(booking.computed_total) if booking.computed_total is not None else before.gross
+        delta = after.gross - before.gross
+        lines = list(after.lines)
+        already = baseline + delta - after.gross
+        if already:
+            lines.append({"description": "Delivery and other amounts already in the price",
+                          "quantity": "1", "amount": already})
+        return {"new_days": after.days, "new_engine_total": baseline + delta, "delta": delta, "lines": lines,
+                "discount_diff": after.discount - before.discount}
+
     if booking.service_type != SELFDRIVE:
         return {"new_days": booking.billable_days or 1,
                 "new_engine_total": booking.computed_total or booking.total_amount,
@@ -786,7 +823,11 @@ async def quote_change(
 
     re = await _reprice_change(db, booking, new_p, new_r)
     current_total = Decimal(booking.total_amount)
-    delta = re["delta"]
+    # What the client is charged more or less: the booking's price change, less any
+    # change in a chauffeur car discount (it moves with the days).
+    gross_delta = re["delta"]
+    discount_diff = Decimal(re.get("discount_diff") or 0)
+    delta = gross_delta - discount_diff
 
     # What happens to the money and the contract (the window shows this before saving).
     money = await booking_money(db, booking)
@@ -825,8 +866,11 @@ async def quote_change(
         },
         "delta_days": (re["new_days"] or 0) - (booking.billable_days or 0),
         "delta_amount": delta,
+        "gross_delta": gross_delta,
+        "discount_diff": discount_diff,
         "direction": "charge" if delta > 0 else ("credit" if delta < 0 else "none"),
-        "new_total": current_total + delta,
+        # The booking's price (before any invoice discount).
+        "new_total": current_total + gross_delta,
         "currency_code": booking.currency_code or "KES",
         "money": {
             "kept": money.kept,
@@ -877,13 +921,18 @@ async def apply_change(
     booking.scheduled_return_at = new_r
     booking.start_date = new_p          # keep legacy mirror in sync (Gantt/availability)
     booking.end_date = new_r
-    if booking.service_type == SELFDRIVE:
+    chauffeur_rates = booking.service_type == PRO_DRIVER and chauffeur.rates(booking.service_details)
+    if booking.service_type == SELFDRIVE or chauffeur_rates:
         booking.billable_days = payload["new"]["billable_days"]
         booking.computed_total = payload["new"]["total"]
     booking.total_amount = payload["new_total"]
 
     delta = Decimal(payload["delta_amount"])
-    await match_invoices_to_change(booking, db, delta, credit=credit)
+    await match_invoices_to_change(booking, db, Decimal(payload["gross_delta"]), credit=credit)
+    if payload["discount_diff"]:
+        await db.flush()
+        await chauffeur.move_discount(db, booking, Decimal(payload["discount_diff"]),
+                                      reason=chauffeur.discount_reason(chauffeur_rates))
     if delta == 0:
         # Same price: an unpaid invoice still follows the new return date.
         open_invoice = (

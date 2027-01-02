@@ -286,6 +286,8 @@ class PortalBookingOut(BaseModel):
     currency_code: str
     daily_rate: Optional[Decimal] = None
     billable_days: Optional[int] = None
+    # A chauffeur booking priced per day: the driver's fee per day (daily_rate is the car's).
+    driver_fee_per_day: Optional[Decimal] = None
     total_amount: Decimal
     # What the client is charged for it after any discount (no deposit), and that
     # discount: from its invoices (booking_money). None: the figures couldn't be read.
@@ -334,6 +336,14 @@ async def _money(db: AsyncSession, bookings) -> dict:
         return {}
 
 
+def _driver_fee_per_day(b: Booking) -> Optional[Decimal]:
+    """The agreed driver fee of a per-day chauffeur booking (services/chauffeur.py), else None."""
+    from app.services import chauffeur
+
+    r = chauffeur.rates(b.service_details) if b.service_type == "pro_driver" else None
+    return r.driver if r is not None else None
+
+
 def _to_portal_booking(b: Booking, money=None) -> PortalBookingOut:
     vehicle = b.vehicle
     driver = b.driver
@@ -365,6 +375,7 @@ def _to_portal_booking(b: Booking, money=None) -> PortalBookingOut:
         currency_code=b.currency_code,
         daily_rate=b.daily_rate,
         billable_days=b.billable_days,
+        driver_fee_per_day=_driver_fee_per_day(b),
         total_amount=b.total_amount,
         amount_charged=money.booking_charged if money else None,
         discount_amount=money.discount if money else Decimal("0"),
