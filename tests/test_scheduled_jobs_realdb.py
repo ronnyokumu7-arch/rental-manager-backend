@@ -95,8 +95,11 @@ async def _statuses(db):
     return {tid: status.value for tid, status in rows.all()}
 
 
-async def test_an_ended_subscription_never_touches_the_free_tenant(db, emails):
+async def test_an_ended_subscription_never_touches_the_free_tenant(db, emails, monkeypatch):
+    from app.core import free_period
     from app.jobs.subscription_jobs import run_subscription_lifecycle
+
+    monkeypatch.setattr(free_period, "billing_paused", lambda now=None: False)  # after the free period
 
     await _ended_subscriptions(db)
     await run_subscription_lifecycle()

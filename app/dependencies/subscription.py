@@ -104,6 +104,11 @@ async def get_subscription_warning(
 
     if not current_user.tenant_id or is_free_tenant(current_user.tenant_id):
         return None
+
+    # Everyone is free for now (app/core/free_period.py): no trial or past-due warnings.
+    from app.core.free_period import billing_paused
+    if billing_paused():
+        return None
     
     # ✅ CACHED: Check Redis first (5-minute TTL)
     cached_warning = await get_cached_subscription_warning(current_user.tenant_id)

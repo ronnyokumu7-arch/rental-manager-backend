@@ -75,7 +75,10 @@ async def test_unpaid_commission_never_locks_the_free_tenant(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_the_free_tenant_sees_no_payment_warning(monkeypatch):
+    from app.core import free_period
     from app.dependencies import subscription
+
+    monkeypatch.setattr(free_period, "billing_paused", lambda now=None: False)  # after the free period
 
     async def nothing(*_a):
         return None

@@ -31,6 +31,12 @@ async def run_subscription_lifecycle():
     Uses a Redis distributed lock to prevent duplicate execution across multiple workers/pods.
     Fail-soft: if Redis is unavailable, the job skips with a warning (does not crash).
     """
+    # Everyone is free until FREE_UNTIL: no trial emails, nobody moved on or locked out.
+    from app.core.free_period import FREE_UNTIL, billing_paused
+    if billing_paused():
+        logger.info("Subscription lifecycle paused: everyone is free until %s.", FREE_UNTIL.date())
+        return
+
     # This job can lock agencies out, and the free tenant must never be. Without the
     # setting that says which agency that is, don't run at all.
     if get_settings().free_tenant_id is None:
